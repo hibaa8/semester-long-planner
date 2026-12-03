@@ -1,0 +1,236 @@
+import React, { useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import './styles.css';
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const content = await response.text();
+  let data;
+  try { data = JSON.parse(content); }
+  catch { data = { detail: content || 'The server returned an empty response.' }; }
+  const runId = response.headers.get('X-Planner-Run-ID');
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map(item => `${item.loc?.slice(1).join('.')}: ${item.msg}`).join('; ')
+      : data.detail;
+    throw Object.assign(new Error(detail || 'The request failed.'), { runId });
+  }
+  return { data, runId };
+}
+
+function Metrics({ entries }) {
+  return <dl className="metrics">{entries.map(([label, value]) =>
+    <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+}
+
+function TraceSteps({ steps, parent = null }) {
+  return <ol className="trace-steps">{steps.filter(step => step.parent_id === parent).map(step =>
+    <li key={step.id}>
+      <details className="trace-step">
+        <summary><span className={`kind ${step.kind}`}>{step.kind}</span>
+          <span>{step.name}</span><span className="step-time">{step.status === 'error' ? 'Error · ' : ''}{step.duration_ms} ms</span>
+        </summary>
+        <div className="step-body">
+          {step.context && <><h4>Context passed</h4><pre>{JSON.stringify(step.context, null, 2)}</pre></>}
+          <h4>Recorded details</h4>
+          {Object.keys(step.metadata || {}).length || step.error_type
+            ? <pre>{JSON.stringify({ ...step.metadata, ...(step.error_type ? { error_type: step.error_type } : {}) }, null, 2)}</pre>
+            : <p className="muted">No additional detail recorded.</p>}
+        </div>
+      </details>
+      <TraceSteps steps={steps} parent={step.id} />
+    </li>)}</ol>;
+}
+
+function Trace({ runId, label = 'View trace' }) {
+  const [report, setReport] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  async function load(event) {
+    if (!event.currentTarget.open || report || loading) return;
+    setLoading(true);
+    setError('');
+    try { setReport((await api(`/v1/traces/${runId}`)).data); }
+    catch (err) { setError(err.message); }
+    finally { setLoading(false); }
+  }
+  return <details className="trace" onToggle={load}>
+    <summary>{label}<span className="trace-id">{runId.slice(0, 8)}</span></summary>
+    {loading && <p role="status">Loading trace…</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+    {report && <>
+      <Metrics entries={[[ 'Total', `${report.duration_ms} ms` ], [ 'Status', report.http_status ], [ 'Steps', report.steps.length ]]} />
+      <p className="muted trace-note">Expand a step to see recorded context and outputs. Private inputs are summarized.</p>
+      {report.steps.length ? <TraceSteps steps={report.steps} /> : <p className="muted">No agent steps recorded.</p>}
+      <a className="download" href={`/v1/traces/${runId}`} download={`${runId}.json`}>Download JSON</a>
+    </>}
+  </details>;
+}
+
+function Schedule({ result, onTrace }) {
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const { candidate, citations, rationale, score } = result.recommended;
+  async function select() {
+    setSaving(true);
+    try {
+      const response = await api(`/v1/plans/${result.plan_id}/selection`, {
+        candidate_id: candidate.id, expected_revision: 0, idempotency_key: crypto.randomUUID(),
+      });
+      setNotice('Schedule selected. You can now ask about your saved courses.');
+      setSaved(true);
+      if (response.runId) onTrace(response.runId);
+    } catch (err) { setNotice(err.message); }
+    finally { setSaving(false); }
+  }
+  const displayTime = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
+  return <>
+    <div className="result-heading"><h3>Recommended schedule</h3>{result.demo && <span className="mode">Demo data</span>}</div>
+    <Metrics entries={[[ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', score.toFixed(3) ]]} />
+    <ul className="courses">{candidate.sections.map(section => {
+      const meetings = [...new Set((section.meetings || []).map(m => displayTime.format(new Date(m.start))))];
+      return <li key={section.id}><div><span className="course-code">{section.course_id}</span><strong>{section.title}</strong>
+        <p>{meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span>{section.credits} cr</span></li>;
+    })}</ul>
+    {rationale?.length > 0 && <details className="notes"><summary>Why this schedule?</summary><ul>{rationale.map(line => <li key={line}>{line}</li>)}</ul></details>}
+    {citations?.length > 0 && <details className="notes"><summary>Sources ({citations.length})</summary>
+      <ul>{citations.map(s => <li key={s.id}>{s.url && /^https?:\/\//i.test(s.url)
+        ? <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : s.title}</li>)}</ul></details>}
+    {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
+    <button className="secondary select" type="button" disabled={saving || saved} onClick={select}>{saving ? 'Selecting…' : saved ? 'Schedule selected' : 'Select schedule'}</button>
+    {notice && <p role="status">{notice}</p>}
+  </>;
+}
+
+const defaults = { term: '2027-spring', major: 'SEAS-CS-BS', year: '2', graduation_term: '2029-spring',
+  min_credits: '12', max_credits: '16', completed_courses: '', interests: '' };
+const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
+function Profile({ onSubmit, pending, mode }) {
+  const [form, setForm] = useState(defaults);
+  const field = (name, label, attrs = {}) => <label>{label}<input name={name} value={form[name]}
+     onChange={event => setForm({ ...form, [name]: event.target.value })} {...attrs} /></label>;
+  function example() {
+    setForm({ ...defaults, completed_courses: mode === 'live'
+      ? 'COMS W1004, COMS W3134, ENGI E1006, MATH UN1101, MATH UN1102' : '',
+      interests: mode === 'live' ? 'AI, machine learning' : 'systems' });
+  }
+  function submit(event) {
+    event.preventDefault();
+    onSubmit({ term: form.term, profile: {
+      major: form.major, year: Number(form.year), graduation_term: form.graduation_term,
+      min_credits: Number(form.min_credits), max_credits: Number(form.max_credits),
+      completed_courses: split(form.completed_courses), interests: split(form.interests),
+    } });
+  }
+  return <section className="panel profile" aria-labelledby="profile-heading">
+    <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2><button type="button" className="text-button" onClick={example}>Load example</button></div>
+    <form className="profile-fields" onSubmit={submit}>
+      {field('term', 'Target term', { required: true })}
+      {field('major', 'Major', { required: true })}
+      {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
+      {field('graduation_term', 'Graduation term', { required: true })}
+      {field('min_credits', 'Min credits', { type: 'number', min: 1, max: 40, required: true })}
+      {field('max_credits', 'Max credits', { type: 'number', min: 1, max: 40, required: true })}
+      <div className="wide">{field('completed_courses', 'Completed courses', { placeholder: 'Course codes, separated by commas' })}</div>
+      <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
+      <button className="primary wide" disabled={pending}>Generate schedule</button>
+    </form>
+  </section>;
+}
+
+function App() {
+  const [input, setInput] = useState('');
+  const [conversation, setConversation] = useState(null);
+  const [turns, setTurns] = useState([]);
+  const [runs, setRuns] = useState([]);
+  const [pending, setPending] = useState(false);
+  const [mode, setMode] = useState(null);
+  const [backendError, setBackendError] = useState('');
+
+  async function refreshRuns() {
+    try { setRuns((await api('/v1/traces')).data); }
+    catch { /* The active message still has its own trace link. */ }
+  }
+  useEffect(() => {
+    api('/health').then(({ data }) => setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot'))
+      .catch(() => setBackendError('Could not reach the planner backend.'));
+    refreshRuns();
+  }, []);
+
+  async function send(message, profile) {
+    if (pending || !message.trim()) return;
+    const id = crypto.randomUUID();
+    setTurns(previous => [...previous, { id, message }]);
+    setPending(true);
+    setInput('');
+    try {
+      const { data, runId } = await api('/v1/chat/messages', {
+        message, client_message_id: id,
+        ...(conversation ? { conversation_id: conversation } : {}),
+        ...(profile ? { plan_input: profile } : {}),
+      });
+      setConversation(data.conversation_id);
+      setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, runId } : t));
+    } catch (err) {
+      setTurns(previous => previous.map(t => t.id === id ? { ...t, error: err.message, runId: err.runId } : t));
+    } finally {
+      await refreshRuns();
+      setPending(false);
+    }
+  }
+
+  return <div className="shell">
+    <header className="topbar">
+      <div className="brand"><span className="brand-mark" aria-hidden="true">SP</span><h1>Semester Planner</h1></div>
+      <span className="mode">{mode === 'live' ? 'Live Columbia data' : mode === 'demo' ? 'Demo data' : mode === 'snapshot' ? 'Local snapshot' : 'Local workspace'}</span>
+    </header>
+    {backendError && <p role="alert" className="error">{backendError}</p>}
+    <main className="layout">
+      <section className="panel chat" aria-labelledby="chat-heading">
+        <div className="panel-heading"><h2 id="chat-heading">Chat</h2><button className="text-button" type="button" disabled={pending || !turns.length}
+          onClick={() => { setConversation(null); setTurns([]); }}>New chat</button></div>
+        <div className="thread" aria-live="polite">
+          {!turns.length && <div className="empty"><p>Start with a question or use the planning profile to test a schedule.</p>
+            <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
+              <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
+          {turns.map(turn => <article className="turn" key={turn.id}>
+            <div className="user-message">{turn.message}</div>
+            <div className="answer">
+              {turn.error && <p role="alert" className="error">{turn.error}</p>}
+              {turn.result?.type === 'schedule_result'
+                ? <Schedule result={turn.result} onTrace={refreshRuns} />
+                : turn.result && <>
+                  <p>{turn.result.message}</p>
+                  {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
+                  {turn.result.citations?.map(s => s.url && /^https?:\/\//i.test(s.url)
+                    ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
+                </>}
+              {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
+              {turn.runId && <Trace runId={turn.runId} />}
+            </div>
+          </article>)}
+        </div>
+        <form className="composer" onSubmit={event => { event.preventDefault(); send(input); }}>
+          <input aria-label="Message" placeholder="Ask the semester planner…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
+          <button className="primary" disabled={pending || !input.trim()}>Send</button>
+        </form>
+      </section>
+      <aside>
+        <Profile onSubmit={profile => send('Generate a schedule from this profile', profile)} pending={pending} mode={mode} />
+        <section className="panel history" aria-labelledby="runs-heading">
+          <div className="panel-heading"><h2 id="runs-heading">Recent runs</h2><button type="button" className="text-button" onClick={refreshRuns}>Refresh</button></div>
+          {!runs.length && <p className="muted">Completed runs appear here.</p>}
+          {runs.map(run => <Trace key={run.run_id} runId={run.run_id}
+            label={run.operation.replace('/v1/', '') + ' · ' + new Date(run.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} />)}
+        </section>
+      </aside>
+    </main>
+  </div>;
+}
+
+createRoot(document.getElementById('root')).render(<App />);
