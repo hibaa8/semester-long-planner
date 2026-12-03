@@ -42,9 +42,18 @@ def course_code(text: str) -> str | None:
 def prerequisites(block, code):
     if block.select_one(".coreq"):
         return None
+    if code == "COMS W4721":
+        # DSI's course description requires linear algebra plus probability/statistics.
+        # SEAS lists MATH UN2015 as satisfying both areas.
+        return [["MATH UN2015"]] + [
+            [linear, probability]
+            for linear in ("MATH UN2010", "MATH UN2020", "COMS W3251", "APMA E2101", "APMA E3101")
+            for probability in ("STAT UN1201", "STAT GU4001", "IEOR E3658")
+        ]
     prerequisite = block.select_one(".prereq")
     if not prerequisite:
-        return []
+        description = block.select_one(".courseblockdesc")
+        return [] if description and description.get_text(" ", strip=True) else None
     sentence = prerequisite.get_text(" ", strip=True)
     values = list(dict.fromkeys(course_code(link.get_text(" ", strip=True))
                                 for link in prerequisite.select("a.bubblelink")))
@@ -56,6 +65,11 @@ def prerequisites(block, code):
         return [values]
     if code == "COMS W3157" and set(values) == {"COMS W3134", "COMS W3137"}:
         return [[value] for value in values]
+    if code == "COMS W4701" and "any course on probability" in sentence.casefold() and set(values) == {
+        "COMS W3134", "COMS W3136", "COMS W3137"
+    }:
+        return [[structures, probability] for structures in values
+                for probability in ("MATH UN2015", "STAT UN1201", "STAT GU4001", "IEOR E3658")]
     if code in {"COMS W4170", "COMS W4705"} and set(values) == {
         "COMS W3134", "COMS W3136", "COMS W3137"
     }:

@@ -13,6 +13,17 @@ from .schema import (
 )
 
 
+def matches_interest(section, interest):
+    tokens = re.findall(r"[a-z0-9]+", interest.casefold())
+    wanted = " ".join(tokens)
+    if wanted == "ai":
+        wanted = "artificial intelligence"
+    if wanted == "ml":
+        wanted = "machine learning"
+    title = " ".join(re.findall(r"[a-z0-9]+", section.title.casefold()))
+    return bool(wanted and (wanted in section.topics or f" {wanted} " in f" {title} "))
+
+
 class PreferencesAgent:
     def order(self, request: PlanInput, snapshot: TermSnapshot) -> list[list[Section]]:
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
@@ -29,7 +40,7 @@ class PreferencesAgent:
 
         def key(group):
             course = group[0].course_id
-            matched = bool(interests.intersection(topic.casefold() for topic in group[0].topics))
+            matched = any(matches_interest(group[0], interest) for interest in interests)
             possible = any(
                 s.status == "open" and s.meetings is not None and s.prerequisites is not None
                 and (not s.prerequisites or any(set(group) <= completed for group in s.prerequisites))
@@ -39,7 +50,11 @@ class PreferencesAgent:
             priorities = (course not in needed, course not in preferred, not matched) if urgent else (
                 course not in preferred, not matched, course not in needed
             )
-            return (not possible, course in completed, *priorities, course)
+            sophomore_foundation = (
+                request.profile.major == "SEAS-CS-BS" and request.profile.year == 2
+                and course in {"COMS W3157", "COMS W3203", "MATH UN2015"}
+            )
+            return (not possible, course in completed, not sophomore_foundation, *priorities, course)
 
         return sorted(groups.values(), key=key)
 
@@ -223,7 +238,7 @@ class EvaluationAgent:
             rationale.append("No additional requirements matched in this snapshot.")
         matches = sorted({
             s.course_id for s in candidate.sections
-            if s.course_id in preferred or interests.intersection(topic.casefold() for topic in s.topics)
+            if s.course_id in preferred or any(matches_interest(s, interest) for interest in interests)
         })
         if matches:
             rationale.append("Matches your stated preferences: " + ", ".join(matches) + ".")
@@ -243,9 +258,10 @@ class EvaluationAgent:
         workload = None
         if request.workload_target is not None and len(section_workloads) == len(candidate.sections):
             workload = max(0.0, 1 - abs(sum(section_workloads) - request.workload_target) / len(candidate.sections))
-        offered_topics = {topic.casefold() for section in candidate.sections for topic in section.topics}
         preference_count = len(preferred) + len(interests)
-        preference_hits = len(preferred & courses) + len(interests & offered_topics)
+        preference_hits = len(preferred & courses) + sum(
+            any(matches_interest(section, interest) for section in candidate.sections) for interest in interests
+        )
         components = {
             "graduation_progress": min(1, gained / min(remaining, request.profile.max_credits)) if remaining else None,
             "preference_match": preference_hits / preference_count if preference_count else None,

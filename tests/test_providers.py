@@ -18,15 +18,17 @@ from planner.calendar import GoogleCalendar, SCOPE, TOKEN_URL, FREEBUSY_URL
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
 from planner.schema import EmailDraft, PlanInput
-from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for
+from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for, prerequisites
+from bs4 import BeautifulSoup
 from planner.storage import SQLiteStore
-from planner.workflow import PlanningWorkflow
+from planner.workflow import PlanningWorkflow, matches_interest
 
 
 def course(index, day):
     return f"""
     <div class="courseblock">
       <p class="courseblocktitle">COMS W100{index} Sample course. 3.00 points.</p>
+      <p class="courseblockdesc">An introductory course.</p>
       <table class="scheduletbl">
         <tr><td class="desc_sched_header" colspan="6">Fall 2026: COMS W100{index}</td></tr>
         <tr><td>COMS 100{index}</td><td>001/0000{index}</td><td>M 9:00am - 9:50am</td><td>Wrong Term</td><td>3</td><td>1/20</td></tr>
@@ -38,6 +40,17 @@ def course(index, day):
 
 
 class Sources(unittest.TestCase):
+    def test_blank_catalog_does_not_waive_ai_preparation(self):
+        block = BeautifulSoup("<div></div>", "html.parser").div
+        self.assertIsNone(prerequisites(block, "COMS W4995"))
+        options = prerequisites(block, "COMS W4721")
+        self.assertFalse(any(set(option) <= {"COMS W3134", "MATH UN1101"} for option in options))
+        self.assertIn(["MATH UN2015"], options)
+        section = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))[0]
+        section = section.model_copy(update={"title": "Artificial Intelligence"})
+        self.assertTrue(matches_interest(section, "AI"))
+        self.assertFalse(matches_interest(section, "machine learning"))
+
     def test_term_boundaries_and_recess(self):
         sections = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))
         self.assertEqual([record.id for record in sections], ["2027-spring:10001"])
