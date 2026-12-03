@@ -858,6 +858,12 @@ class PlanningWorkflow:
             )
         policy = load_guidance(request.profile.major)
         warnings = list(snapshot.warnings)
+        if not snapshot.demo and request.profile.major.endswith(("-CS-BS", "-CS-BA")):
+            major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
+            completed = set(request.profile.completed_courses)
+            if major_courses - completed and not any(s.course_id in major_courses for s in winner.candidate.sections):
+                warnings.insert(0, "This schedule has no CS department courses or verified CS area foundations. "
+                                   "Review the term’s section availability, your completed courses, and scheduling constraints before saving.")
         priorities = {rule.source.id: requirement_priority(rule) for rule in snapshot.requirements}
         if snapshot.requirements and not any(
             priorities.get(source.id, 0) >= 3 for source in winner.citations

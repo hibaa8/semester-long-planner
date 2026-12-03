@@ -10,6 +10,8 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
+from planner.fixture import demo_snapshot
+from planner.schema import Citation, Requirement
 from planner.transcripts import TranscriptTimeout, parse_course_rows
 
 
@@ -68,6 +70,44 @@ class Profiles(unittest.TestCase):
         self.assertEqual(plan.inputs.profile.completed_courses, ["COMS W3134"])
         self.owner = uuid4()
         self.assertIsNone(self.client.get("/v1/profile").json())
+
+    def test_cs_sophomore_can_supply_course_history_in_chat(self):
+        fixture = demo_snapshot()
+        codes = ["COMS W1004", "COMS W3157", "COMS W3203", "COMS W3261",
+                 "ECON GU4630", "IEOR E4012", "MATH UN2015", "IEOR E4511"]
+        sections = [section.model_copy(update={"course_id": code}) for section, code in zip(fixture.sections, codes)]
+        sections[1].prerequisites = [["COMS W3134"]]
+        sections[2].prerequisites = [["COMS W1004"]]
+        sections[3].status = "closed"
+        snapshot = fixture.model_copy(update={"demo": False, "sections": sections, "requirements": [
+            Requirement(source=Citation(id=f"seas-cs-core-{index}", kind="requirement", title=code), courses=[code], count=1)
+            for index, code in enumerate(codes[:4], 1)
+        ]})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.owner
+        client = TestClient(app)
+        profile = {"school": "SEAS", "major": "CS", "year": 2, "term": "2027-spring",
+                   "graduation_term": "2029-spring", "max_credits": 18}
+        self.assertEqual(client.put("/v1/profile", json=profile).status_code, 200)
+
+        def chat(message, conversation_id=None):
+            response = client.post("/v1/chat/messages", json={
+                "message": message, "conversation_id": conversation_id, "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        for reply, expected in (("COMS W1004, COMS W3134", {"COMS W3157", "COMS W3203"}),
+                                ("none", {"COMS W1004"})):
+            initial = chat("Plan my schedule")
+            self.assertEqual(initial["result"]["type"], "needs_input")
+            self.assertEqual(initial["result"]["fields"], ["completed_courses"])
+            result = chat(reply, initial["conversation_id"])["result"]
+            self.assertEqual(result["type"], "schedule_result")
+            picked = {section["course_id"] for section in result["recommended"]["candidate"]["sections"]}
+            self.assertEqual(picked.intersection(codes[:4]), expected)
+        self.assertEqual(len(app.state.store.for_owner("plans", self.owner)), 2)
 
     def test_transcript_extracts_titles_and_flags_in_progress_without_saving(self):
         response = self.client.post("/v1/transcripts/extract", content=sample_pdf())

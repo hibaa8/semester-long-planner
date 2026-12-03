@@ -63,6 +63,13 @@ def prerequisites(block, code):
     if not prerequisite:
         description = block.select_one(".courseblockdesc")
         text = description.get_text(" ", strip=True) if description else ""
+        if not text and description:
+            # Some Bulletin descriptions are rendered in a sibling paragraph.
+            sibling = description.find_next_sibling()
+            if sibling and "closed" in sibling.get("class", []):
+                prose = sibling.get_text(" ", strip=True)
+                if re.search(r"\b(?:assumes no prior programming background|no prerequisites)\.", prose, re.I):
+                    return []
         if not text or re.search(r"prerequisites? (?:vary|differ)", text, re.I):
             return None
         return []

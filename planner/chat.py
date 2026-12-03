@@ -352,10 +352,13 @@ class ChatRouter:
                 with span("skill", "Route by local keywords"):
                     intent = self._offline_intent(message, snapshot, draft, has_selected_plan)
             query = message.casefold()
+            history = stated_course_history(message, awaiting_history=True) if draft.get("term") and "completed_courses" not in draft else None
             # An existing-schedule request should not enter intake, even if the model
             # mistakes a mention of a course or schedule for a new planning request.
             if intent.action == "unsupported":
                 pass
+            elif history is not None and not MANAGE_PLAN.search(query):
+                intent = intent.model_copy(update={"action": "planning", "completed_courses": history})
             elif has_selected_plan and (ANOTHER_SCHEDULE.search(query) or DIVERSIFY_SCHEDULE.search(query)) and not requested_term(message):
                 intent = intent.model_copy(update={"action": "revise"})
             elif NEW_PLAN.search(query) and (intent.action != "revise" or FRESH_PLAN.search(query)):

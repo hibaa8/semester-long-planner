@@ -51,6 +51,16 @@ class Sources(unittest.TestCase):
         self.assertTrue(matches_interest(section, "AI"))
         self.assertFalse(matches_interest(section, "machine learning"))
 
+    def test_lecture_description_in_sibling_can_verify_intro_has_no_prerequisites(self):
+        html = course(4, "M").replace("<p class=\"courseblockdesc\">An introductory course.</p>",
+                                     '<p class="courseblockdesc"></p>'
+                                     '<p class="closed">Assumes no prior programming background.</p>')
+        section, = bulletin_sections(html, PROGRAM, "2027-spring")
+        self.assertEqual(section.prerequisites, [])
+        unknown, = bulletin_sections(html.replace("Assumes no prior programming background.", "A course."),
+                                     PROGRAM, "2027-spring")
+        self.assertIsNone(unknown.prerequisites)
+
     def test_term_boundaries_and_recess(self):
         sections = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))
         self.assertEqual([record.id for record in sections], ["2027-spring:10001"])

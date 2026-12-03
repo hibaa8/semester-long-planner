@@ -895,6 +895,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome = NeedsInput(fields=["term"], message="Which term should I plan for? For example, Spring 2027.")
                         agent["summary"] = "Asked for a specific target term before generating a schedule."
                     elif saved is not None:
+                        if not explicit and "completed_courses" not in conversation.draft and not FRESH_PLAN.search(body.message):
+                            explicit = conversation.draft.get("term")
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
@@ -910,7 +912,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 changes = {**intent.model_dump(include=fields, exclude_none=True), **updates}
                                 try:
                                     profile = type(outcome.profile).model_validate({**outcome.profile.model_dump(), **changes})
-                                    inputs = outcome.model_copy(update={"term": explicit or saved.term, "profile": profile})
+                                    if ((use_live or not snapshot.demo) and profile.year >= 2
+                                            and profile.major.endswith(("-CS-BS", "-CS-BA"))
+                                            and not profile.completed_courses and intent.completed_courses is None):
+                                        conversation.draft = {"term": explicit or saved.term}
+                                        outcome = NeedsInput(fields=["completed_courses"], message=(
+                                            "Which courses have you already completed? I’ll use them to check which CS "
+                                            "courses you can take this term. If you have no completed courses, say “none”."
+                                        ))
+                                        agent["summary"] = "Asked for course history before checking Computer Science prerequisites."
+                                    else:
+                                        inputs = outcome.model_copy(update={"term": explicit or saved.term, "profile": profile})
                                 except ValueError:
                                     outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
                     else:
