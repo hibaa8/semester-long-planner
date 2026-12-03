@@ -1,40 +1,80 @@
 from collections import Counter, defaultdict
 from hashlib import sha256
 from itertools import combinations
-import re
 from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
-from .programs import needs_college_seminar_permission
+from .preference_evidence import matches_interest, same_instructor, supports_style
+from .programs import CORE_PREREQUISITES, needs_college_seminar_permission
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
 )
 
 
-def matches_interest(section, interest):
-    tokens = re.findall(r"[a-z0-9]+", interest.casefold())
-    wanted = " ".join(tokens)
-    if wanted == "ai":
-        wanted = "artificial intelligence"
-    if wanted == "ml":
-        wanted = "machine learning"
-    title = " ".join(re.findall(r"[a-z0-9]+", section.title.casefold()))
-    return bool(wanted and (wanted in section.topics or f" {wanted} " in f" {title} "))
+def requirement_assignment(requirements, completed, planned=()):
+    """Assign a course to one requirement slot, rematching overlapping choices as needed."""
+    choices = defaultdict(list)
+    for rule_index, rule in enumerate(requirements):
+        for slot in range(rule.count):
+            for course in rule.courses:
+                choices[course].append((rule_index, slot))
+    assignment = {}
+
+    def place(course, visited, allowed_slots):
+        for slot in allowed_slots:
+            if slot not in assignment and slot not in visited:
+                assignment[slot] = course
+                return True
+        for slot in allowed_slots:
+            if slot in visited:
+                continue
+            visited.add(slot)
+            previous = assignment[slot]
+            options = choices[previous] if previous != "MATH UN2015" else [
+                option for option in choices[previous] if requirements[option[0]].source.id.startswith("seas-cs-math-")
+            ]
+            if place(previous, visited, options):
+                assignment[slot] = course
+                return True
+        return False
+
+    for course in [*sorted(completed, key=lambda value: (len(choices[value]), value)), *planned]:
+        options = choices[course]
+        if course == "MATH UN2015":
+            math_options = [option for option in options if requirements[option[0]].source.id.startswith("seas-cs-math-")]
+            if math_options:
+                for option in math_options:
+                    place(course, set(), [option])
+                continue
+        place(course, set(), options)
+    return assignment
 
 
 class PreferencesAgent:
     def order(self, request: PlanInput, snapshot: TermSnapshot) -> list[list[Section]]:
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
-        interests = {item.casefold() for item in request.profile.interests}
+        interests = set(request.profile.interests)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
-        needed = {
-            course for rule in snapshot.requirements
-            if len(completed.intersection(rule.courses)) < rule.count
-            for course in rule.courses if course not in completed
+        assigned = requirement_assignment(snapshot.requirements, completed)
+        needed = defaultdict(int)
+        for index, rule in enumerate(snapshot.requirements):
+            if sum(rule_index == index for rule_index, _ in assigned) >= rule.count:
+                continue
+            priority = 1 if rule.source.id.startswith("cc-core-") else 2
+            for course in rule.courses:
+                needed[course] = max(needed[course], priority)
+        unlocks = {
+            next(iter(missing))
+            for section in snapshot.sections
+            if section.course_id not in completed and section.status == "open" and section.meetings
+            and not needs_college_seminar_permission(section.course_id)
+            and (section.course_id in preferred or any(matches_interest(section, interest) for interest in interests))
+            for option in (section.prerequisites or [])
+            if len(missing := set(option) - completed) == 1
         }
         groups = defaultdict(list)
         for section in snapshot.sections:
@@ -42,27 +82,27 @@ class PreferencesAgent:
 
         def key(group):
             course = group[0].course_id
-            matched = any(matches_interest(group[0], interest) for interest in interests)
+            match = max((matches_interest(s, interest) for s in group for interest in interests), default=0)
+            teacher = any(same_instructor(s.instructor, name) for s in group
+                          for name in request.profile.preferred_instructors)
             possible = any(
                 s.status == "open" and s.meetings is not None and s.prerequisites is not None
                 and (not s.prerequisites or any(set(group) <= completed for group in s.prerequisites))
                 for s in group
             )
-            urgent = request.profile.year >= 3 or request.profile.graduation_term == request.term
-            priorities = (course not in needed, course not in preferred, not matched) if urgent else (
-                course not in preferred, not matched, course not in needed
-            )
             sophomore_foundation = (
                 request.profile.major == "SEAS-CS-BS" and request.profile.year == 2
                 and course in {"COMS W3157", "COMS W3203", "MATH UN2015"}
             )
-            return (not possible, course in completed, not sophomore_foundation, *priorities, course)
+            return (not possible, course in completed, not sophomore_foundation,
+                    -needed[course], course not in preferred, not teacher, -match, course not in unlocks, course)
 
         return sorted(groups.values(), key=key)
 
 
 class SchedulingAgent:
-    def generate(self, groups, request: PlanInput, *, limit=10, previous=(), use_load_target=False):
+    def generate(self, groups, request: PlanInput, *, limit=10, previous=(), use_load_target=False,
+                 requirements=()):
         """Generate bounded hypotheses. The independent validator decides validity."""
         start = monotonic()
         examined = 0
@@ -87,12 +127,21 @@ class SchedulingAgent:
             choices = sorted(choices.values(), key=lambda bundle: (
                 any(s.status != "open" for s in bundle),
                 not any(s.id in preferred_order for s in bundle),
+                not any(same_instructor(s.instructor, name) for s in bundle
+                        for name in request.profile.preferred_instructors),
                 tuple(s.id for s in bundle),
             ))
             bundles.append(choices)
 
         limited = False
         guided = use_load_target or request.profile.course_count is not None
+        memberships = defaultdict(list)
+        for index, rule in enumerate(requirements):
+            for course in rule.courses:
+                memberships[course].append(index)
+        exclusive = {course: indices[0] for course, indices in memberships.items()
+                     if len(indices) == 1 and requirements[indices[0]].count == 1}
+        group_slots = [exclusive.get(group[0].course_id) for group in groups]
 
         def visit(index, sections, credits, target, meetings):
             nonlocal examined, limited
@@ -108,7 +157,11 @@ class SchedulingAgent:
                 remaining = target - count_courses(sections)
                 if remaining <= 0 or len(bundles) - index < remaining:
                     return
-            for i in range(index, len(bundles)):
+            used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
+            indices = range(index, len(bundles))
+            if used:
+                indices = sorted(indices, key=lambda i: group_slots[i] in used)
+            for i in indices:
                 for bundle in bundles[i]:
                     total = credits + sum(s.credits for s in bundle)
                     if total > request.profile.max_credits or limited:
@@ -120,11 +173,15 @@ class SchedulingAgent:
                     yield from visit(i + 1, [*sections, *bundle], total, target, [*meetings, *next_meetings])
 
         def proposals(target):
+            roots = [(i, bundle) for i, choices in enumerate(bundles) for bundle in choices]
+            if guided:
+                # Give each course a first look before spending the budget on other sections of it.
+                roots = [(i, choices[option]) for option in range(max(map(len, bundles), default=0))
+                         for i, choices in enumerate(bundles) if option < len(choices)]
             active = [
                 visit(i + 1, list(bundle), sum(s.credits for s in bundle), target,
                       [m for s in bundle for m in (s.meetings or [])] if guided else [])
-                for i, choices in enumerate(bundles)
-                for bundle in choices
+                for i, bundle in roots
                 if sum(s.credits for s in bundle) <= request.profile.max_credits
             ]
             while active and not limited:
@@ -193,6 +250,10 @@ class Validator:
         for section in candidate.sections:
             if needs_college_seminar_permission(section.course_id):
                 codes.add("INSTRUCTOR_PERMISSION_UNVERIFIED")
+            if request.profile.major.startswith("CC-") and not set(
+                CORE_PREREQUISITES.get(section.course_id, ())
+            ) <= completed:
+                codes.add("PREREQ_UNMET")
             if section.course_id in completed:
                 codes.add("ALREADY_COMPLETED")
             if section.prerequisites is None:
@@ -242,8 +303,8 @@ class TeacherAgent:
         }
 
 
-RUBRIC = {"graduation_progress": .32, "course_load": .18, "preference_match": .18,
-          "instructor_fit": .22, "workload_balance": .10}
+RUBRIC = {"graduation_progress": .38, "course_load": .12, "preference_match": .22,
+          "instructor_fit": .20, "workload_balance": .08}
 
 
 class EvaluationAgent:
@@ -256,29 +317,31 @@ class EvaluationAgent:
         for section in snapshot.sections:
             credits_by_course[section.course_id] = max(credits_by_course[section.course_id], section.credits)
         candidate_credits = {section.course_id: section.credits for section in candidate.sections if section.credits}
-        remaining = gained = 0.0
-        counted = set()
-        assigned_completed = set()
+        rules = snapshot.requirements
+        remaining = 0.0
+        completed_slots = requirement_assignment(rules, completed)
+        planned_slots = requirement_assignment(
+            rules, completed, sorted(candidate_credits, key=lambda c: (-candidate_credits[c], c)),
+        )
         citations = {s.source.id: s.source for s in candidate.sections}
         rationale = []
-        for rule in snapshot.requirements:
-            math_rule = rule.source.id.startswith("seas-cs-math-")
-            shared = {"MATH UN2015"} if math_rule else set()
-            options = set(rule.courses)
-            matched_completed = sorted(options & completed - (assigned_completed - shared))[:rule.count]
-            assigned_completed.update(matched_completed)
-            outstanding = max(0, rule.count - len(matched_completed))
-            eligible = options - completed
-            remaining += sum(sorted((credits_by_course[c] for c in eligible), reverse=True)[:outstanding])
-            applied = sorted(eligible & courses - (counted - shared),
-                             key=lambda c: (-candidate_credits.get(c, 0), c))[:outstanding]
-            credits = sum(candidate_credits.get(course, 0) for course in set(applied) - counted)
-            counted.update(applied)
-            gained += credits
+        counted = set()
+        for index, rule in enumerate(rules):
+            outstanding = rule.count - sum(rule_index == index for rule_index, _ in completed_slots)
+            remaining += sum(sorted((credits_by_course[c] for c in set(rule.courses) - completed),
+                                    reverse=True)[:outstanding])
+            applied = sorted({course for (rule_index, _), course in planned_slots.items()
+                              if rule_index == index and course in candidate_credits})
             if applied:
+                credits = sum(candidate_credits[course] for course in set(applied) - counted)
+                counted.update(applied)
                 citations[rule.source.id] = rule.source
                 detail = f"{credits:g} credits toward" if credits else "also satisfies"
                 rationale.append(f"{', '.join(applied)}: {detail} {rule.source.title}.")
+        gained = sum(candidate_credits[course] for course in counted)
+        redundant = (courses & {course for rule in rules for course in rule.courses}) - counted
+        if redundant:
+            rationale.append(f"{', '.join(sorted(redundant))} adds no separate requirement credit in this plan.")
         if not gained:
             rationale.append("No additional requirements matched in this snapshot.")
         matches = sorted({
@@ -305,12 +368,37 @@ class EvaluationAgent:
             workload = max(0.0, 1 - abs(sum(section_workloads) - request.workload_target) / len(candidate.sections))
         preference_count = len(preferred) + len(interests)
         preference_hits = len(preferred & courses) + sum(
-            any(matches_interest(section, interest) for section in candidate.sections) for interest in interests
+            max((matches_interest(section, interest) for section in candidate.sections), default=0) / 2
+            for interest in interests
         )
+        for interest in sorted(interests):
+            catalog_matches = sorted({s.course_id for s in candidate.sections if matches_interest(s, interest) == 1})
+            if catalog_matches:
+                rationale.append(f"Catalog description mentions {interest}: {', '.join(catalog_matches)}.")
+        instructor_signals = []
+        if request.profile.preferred_instructors:
+            preferred_names = request.profile.preferred_instructors
+            named_matches = {
+                name for name in preferred_names
+                if any(same_instructor(s.instructor, name) for s in candidate.sections)
+            }
+            instructor_signals.append(len(named_matches) / len(preferred_names))
+            rationale.append("Preferred professors on this schedule: " + (", ".join(sorted(named_matches)) or "none") + ".")
+        if request.profile.preferred_teaching_styles:
+            styles = request.profile.preferred_teaching_styles
+            matched_styles = [style for style in styles if any(supports_style(r.summary, style) for r in reviews)]
+            if matched_styles:
+                instructor_signals.append(len(matched_styles) / len(styles))
+                rationale.append("Teaching styles supported by matched reviews: " + ", ".join(matched_styles) + ".")
+            else:
+                rationale.append("Matched reviews do not establish the requested teaching styles.")
+        instructor_fit = (sum(instructor_signals) / len(instructor_signals) if instructor_signals else
+                          sum(section_fit) / len(section_fit)
+                          if section_fit and not request.profile.preferred_teaching_styles else None)
         components = {
             "graduation_progress": min(1, gained / min(remaining, request.profile.max_credits)) if remaining else None,
             "preference_match": preference_hits / preference_count if preference_count else None,
-            "instructor_fit": sum(section_fit) / len(section_fit) if section_fit else None,
+            "instructor_fit": instructor_fit,
             "workload_balance": workload,
         }
         policy = load_guidance(request.profile.major)
@@ -350,11 +438,15 @@ class EvaluationAgent:
 
         def key(result):
             candidate = result.candidate
+            degree_advance = any(source.kind == "requirement" and not source.id.startswith("cc-core-")
+                                 for source in result.citations)
+            core_advance = any(source.id.startswith("cc-core-") for source in result.citations)
+            progress_tier = 0 if degree_advance else 1 if core_advance else 2
             if not previous:
-                return 0, 0, -result.score, candidate.id
+                return 0, 0, progress_tier, -result.score, candidate.id
             courses = {s.course_id for s in candidate.sections}
             sections = {s.id for s in candidate.sections}
-            return len(old_courses ^ courses), len(old_sections ^ sections), -result.score, candidate.id
+            return len(old_courses ^ courses), len(old_sections ^ sections), progress_tier, -result.score, candidate.id
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
@@ -363,6 +455,8 @@ class EvaluationAgent:
             for item in alternatives:
                 if key(item)[:2] > key(winner)[:2]:
                     explanation = "Would change more of the current schedule."
+                elif key(item)[2] > key(winner)[2]:
+                    explanation = "The recommended schedule advances more directly toward the published degree requirements."
                 elif item.score < winner.score:
                     comparable = [name for name in RUBRIC if item.components.get(name) is not None
                                   and winner.components.get(name) is not None
@@ -375,7 +469,7 @@ class EvaluationAgent:
                 item.ranking_reason = explanation
             details["scores"] = [
                 {"candidate_id": item.candidate.id, "score": round(item.score, 4),
-                 "components": item.components, "rank_key": key(item)[:3]}
+                 "components": item.components, "rank_key": key(item)[:-1]}
                 for item in scored
             ]
             details["winner"] = winner.candidate.id
@@ -434,13 +528,18 @@ class PlanningWorkflow:
                         [s for s in group if s.course_id not in completed and s.status == "open"
                          and s.meetings is not None and s.prerequisites is not None
                          and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
-                         and not needs_college_seminar_permission(s.course_id) and available(s)]
+                         and not needs_college_seminar_permission(s.course_id)
+                         and (not request.profile.major.startswith("CC-")
+                              or set(CORE_PREREQUISITES.get(s.course_id, ())) <= completed)
+                         and available(s)]
                         for group in groups
                     ]
                     groups = [group for group in groups if group]
                     details.update(eligible_sections=sum(map(len, groups)), source_sections=original)
             with span("tool", "Generate bounded section combinations") as details:
-                candidates, limited = self.scheduling.generate(groups, request, previous=previous, use_load_target=not snapshot.demo)
+                candidates, limited = self.scheduling.generate(groups, request, previous=previous,
+                                                               use_load_target=not snapshot.demo,
+                                                               requirements=snapshot.requirements)
                 details.update(candidate_ids=[c.id for c in candidates], search_limited=limited)
             shapes = ", ".join(f"{count_courses(c.sections)} courses/{c.credits:g} credits" for c in candidates)
             agent["summary"] = (
@@ -523,13 +622,42 @@ class PlanningWorkflow:
             )
         policy = load_guidance(request.profile.major)
         warnings = list(snapshot.warnings)
+        if snapshot.requirements and not any(
+            source.kind == "requirement" and not source.id.startswith("cc-core-") for source in winner.citations
+        ):
+            completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+            major_rules = [rule for rule in snapshot.requirements if not rule.source.id.startswith("cc-core-")]
+            assigned = requirement_assignment(major_rules, completed)
+            outstanding = {
+                course for i, rule in enumerate(major_rules)
+                if sum(j == i for j, _ in assigned) < rule.count
+                for course in rule.courses if course not in completed
+            }
+            offerings = [section for section in snapshot.sections if section.course_id in outstanding]
+            blockers = Counter()
+            for section in offerings:
+                if section.status != "open":
+                    blockers["closed or unconfirmed"] += 1
+                elif needs_college_seminar_permission(section.course_id):
+                    blockers["require instructor permission"] += 1
+                elif section.prerequisites is None:
+                    blockers["have unverified prerequisites"] += 1
+                elif section.prerequisites and not any(set(option) <= completed for option in section.prerequisites):
+                    blockers["have unmet prerequisites"] += 1
+            if any(source.id.startswith("cc-core-") for source in winner.citations):
+                warnings.append("This schedule makes verified Core progress. The candidate search could not verify additional major progress.")
+            else:
+                warnings.append("The candidate search could not verify new major or Core progress. Check remaining requirements and options with your advisor.")
+            if blockers:
+                warnings.append("Published sections for outstanding major requirements include: " +
+                                "; ".join(f"{count} {reason}" for reason, count in blockers.most_common()) + ".")
         if policy and winner.candidate.credits < policy["average_credits"]:
             warnings.append(
                 f"This schedule is below the school's {policy['average_credits']:g}-credit average for eight-term "
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v3", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v4", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=RUBRIC,
                               load_guidance=policy["description"] if policy else None)

@@ -39,6 +39,8 @@ class Profile(StrictModel):
     interests: list[ShortText] = Field(default_factory=list, max_length=20)
     goals: list[ShortText] = Field(default_factory=list, max_length=20)
     preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
+    preferred_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
+    preferred_teaching_styles: list[ShortText] = Field(default_factory=list, max_length=10)
     earliest_start: time | None = None
     course_count: int | None = Field(default=None, ge=1, le=10)
 
@@ -116,6 +118,7 @@ class Section(StrictModel):
     # An OR of AND groups. Empty means no prerequisite; null means unknown.
     prerequisites: list[list[str]] | None
     topics: list[str] = Field(default_factory=list)
+    description: str = ""
     instructor: str | None = None
     source: Citation
 

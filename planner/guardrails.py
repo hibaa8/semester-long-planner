@@ -71,8 +71,10 @@ PUBLIC_SOURCE_PATHS = {
     "bulletin.columbia.edu": (
         "/columbia-engineering/academic-departments-programs/",
         "/columbia-college/departments-instruction/",
+        "/columbia-college/core-curriculum/",
     ),
     "academic.cuit.columbia.edu": ("/opendataservice/doc/json",),
+    "psychology.columbia.edu": ("/content/special-elective",),
     "culpa.info": ("/api/course/search", "/api/professor/search"),
 }
 

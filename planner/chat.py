@@ -83,6 +83,8 @@ class ChatIntent(StrictModel):
     interests: list[str] | None
     goals: list[str] | None
     preferred_courses: list[str] | None
+    preferred_instructors: list[str] | None
+    preferred_teaching_styles: list[str] | None
 
 
 class SemesterAgent:
@@ -269,6 +271,8 @@ class ChatRouter:
                 "Classify the student's current academic planning request. Return the schema only. "
                 "For planning, extract facts explicitly stated by the student. Never guess required facts. "
                 "Use null for unstated facts and [] only for an explicitly empty list. "
+                "For planning, capture explicitly preferred professor names in preferred_instructors and "
+                "teaching approaches in preferred_teaching_styles (e.g. discussion-based, hands-on, clear explanations). "
                 "Use SEAS-CS-BS for Columbia Engineering Computer Science BS, CC-PSYC-BA for Columbia College "
                 "Psychology, and CC-POLS-BA for Columbia College Political Science. "
                 "Normalize explicitly named terms to YYYY-spring, YYYY-summer, or YYYY-fall. "

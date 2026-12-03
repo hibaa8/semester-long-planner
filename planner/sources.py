@@ -13,7 +13,9 @@ import httpx
 
 from .directory import directory_rows, merge_directory
 from .guardrails import public_evidence_get
-from .programs import COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, college_rules
+from .preference_evidence import normalized_name, same_instructor
+from .programs import (COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, CORE, CORE_COURSES,
+                       PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules, college_rules)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -131,6 +133,12 @@ def bulletin_sections(html: str, url: str, term: str):
         title = COURSE.sub("", raw_title, count=1).strip()
         title = re.split(r"\.\s+\d+(?:\.\d+)?\s+(?:points?|credits?)", title, maxsplit=1, flags=re.I)[0]
         prereqs = prerequisites(block, code)
+        description = block.select_one(".courseblockdesc")
+        # Exclude prerequisite mentions from interest matching.
+        if description:
+            for note in description.select(".prereq, .coreq"):
+                note.decompose()
+        description_text = description.get_text(" ", strip=True) if description else ""
         for table in block.select("table.scheduletbl"):
             current = False
             for row in table.select("tr"):
@@ -159,6 +167,7 @@ def bulletin_sections(html: str, url: str, term: str):
                     id=id_, course_id=code, title=title, credits=credits, status=status,
                     meetings=times, prerequisites=prereqs, instructor=texts[3] or None,
                     topics=sorted(set(re.findall(r"[a-z]{3,}", title.casefold()))),
+                    description=description_text,
                     source=Citation(id=id_, kind="section", title=f"{code} section {section[1]}", url=url),
                 )
 
@@ -266,7 +275,10 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
 
     if major in COLLEGE_PROGRAMS:
         urls = [COLLEGE_PROGRAMS[major], *(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS
-                                          if f"{COLLEGE}/{subject}/" != COLLEGE_PROGRAMS[major])]
+                                          if f"{COLLEGE}/{subject}/" != COLLEGE_PROGRAMS[major]),
+                *(f"{CORE}/{page}/" for page in CORE_COURSES)]
+        if major == "CC-PSYC-BA":
+            urls.append(PSYCHOLOGY_SPECIAL_ELECTIVE)
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -283,16 +295,25 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
     requirements = program_requirements(results[0]) if major == "SEAS-CS-BS" else []
     sections = {}
+    special_electives = set()
     offset = 1 if major == "SEAS-CS-BS" else 0
     for url, html in zip(urls[offset:], results[offset:]):
         if isinstance(html, str):
+            if url == PSYCHOLOGY_SPECIAL_ELECTIVE:
+                special_electives = {
+                    code for cell in BeautifulSoup(html, "html.parser").select("main article dd, main article td")
+                    if (code := course_code(cell.get_text(" ", strip=True)))
+                }
+                continue
             for section in bulletin_sections(html, url, term):
                 sections.setdefault(section.id, section)
     if not sections:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
     section_records = merge_directory(sections.values(), rows, term, meetings_for) if rows else list(sections.values())
     requirements.extend(elective_rules(section_records) if major == "SEAS-CS-BS"
-                        else college_rules(major, section_records))
+                        else college_rules(major, section_records, special_electives=special_electives))
+    if major in COLLEGE_PROGRAMS:
+        requirements.extend(college_core_rules())
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",
         "postgres_snapshot": f"Using the most recent stored Directory snapshot, dated {directory_date.date() if directory_date else 'unknown'}. Verify current availability in Vergil.",
@@ -314,13 +335,6 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                             *["An additional Bulletin subject page was unavailable." for item in results[2:]
                               if isinstance(item, BaseException)],
                         ])
-
-
-def normalized_name(text):
-    parts = text.split(",", 1)
-    if len(parts) == 2:
-        text = f"{parts[1]} {parts[0]}"
-    return " ".join(re.findall(r"[\w]+", text.casefold()))
 
 
 def workload_rating(text) -> bool | None:
@@ -362,10 +376,14 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
         nonlocal errors
         code, instructor = pair
         try:
-            courses, people = await asyncio.gather(search("course", code), search("professor", instructor))
+            name = normalized_name(instructor).split()
+            if len(name) < 2:
+                return []
+            query = f"{name[0]} {name[-1]}"
+            courses, people = await asyncio.gather(search("course", code), search("professor", query))
             names = [person["professor_header"] for person in people if "professor_header" in person]
             people_ids = {p["professor_id"] for p in names
-                          if normalized_name(f"{p['first_name']} {p['last_name']}") == normalized_name(instructor)}
+                          if same_instructor(instructor, f"{p['first_name']} {p['last_name']}")}
             course_ids = list(dict.fromkeys(row["course_header"]["course_id"] for row in courses
                                            if "course_header" in row and
                                            course_code(row["course_header"]["course_code"]) == code))[:3]

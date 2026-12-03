@@ -10,8 +10,42 @@ from fastapi.testclient import TestClient
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
 from planner.fixture import demo_snapshot
-from planner.schema import PlanInput, ScheduleResult
-from planner.workflow import PlanningWorkflow
+from planner.schema import Candidate, Citation, PlanInput, Requirement, Review, ScheduleResult
+from planner.workflow import EvaluationAgent, PlanningWorkflow, TeacherAgent, requirement_assignment
+
+
+class ScheduleRanking(unittest.TestCase):
+    def test_reassigns_overlapping_requirements_and_keeps_statistics_alternatives_exclusive(self):
+        def rule(id_, courses):
+            return Requirement(source=Citation(id=id_, kind="requirement", title=id_), courses=courses, count=1)
+
+        rules = [rule("distribution", ["PSYC UN2235", "PSYC UN3220"]), rule("seminar", ["PSYC UN3220"]),
+                 rule("statistics", ["STAT UN1101", "STAT UN1201"])]
+        result = requirement_assignment(rules, {"PSYC UN3220"}, ["PSYC UN2235", "STAT UN1101", "STAT UN1201"])
+        self.assertEqual(result, {(0, 0): "PSYC UN2235", (1, 0): "PSYC UN3220", (2, 0): "STAT UN1101"})
+
+    def test_catalog_description_and_verified_professor_preferences_affect_ranking(self):
+        source = demo_snapshot().sections[0]
+        john = source.model_copy(update={"id": "one", "title": "Special topics", "topics": [],
+                                         "description": "Applications of artificial intelligence.",
+                                         "instructor": "PARK, JOHN M"})
+        jane = john.model_copy(update={"id": "two", "instructor": "Jane Park"})
+        offered = [Candidate(id=s.id, sections=[s], credits=s.credits) for s in (john, jane)]
+        review_source = Citation(id="review", kind="review", title="Review")
+        snapshot = demo_snapshot().model_copy(update={"sections": [john, jane], "requirements": [], "reviews": [
+            Review(source=review_source, section_id="one", summary="The class was discussion-based."),
+            Review(source=review_source, section_id="two", summary="It was not discussion-based.", fit=1),
+        ]})
+        inputs = request()
+        inputs.profile.interests = ["AI"]
+        inputs.profile.preferred_instructors = ["John Park"]
+        inputs.profile.preferred_teaching_styles = ["discussion-based"]
+        evidence = TeacherAgent().enrich(offered, snapshot)
+        winner, alternatives = EvaluationAgent().choose(offered, evidence, inputs, snapshot)
+        self.assertEqual(winner.candidate.id, "one")
+        self.assertEqual(winner.components["preference_match"], .5)
+        self.assertEqual(winner.components["instructor_fit"], 1)
+        self.assertEqual(alternatives[0].components["instructor_fit"], 0)
 
 
 def request():

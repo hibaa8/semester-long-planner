@@ -726,7 +726,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         else:
                             with span("skill", "Use saved profile"):
                                 fields = {"year", "completed_courses", "graduation_term", "interests", "goals",
-                                          "preferred_courses", "min_credits", "max_credits"}
+                                          "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
+                                          "min_credits", "max_credits"}
                                 changes = intent.model_dump(include=fields, exclude_none=True)
                                 try:
                                     profile = type(outcome.profile).model_validate({**outcome.profile.model_dump(), **changes})
