@@ -2,6 +2,7 @@
 
 From the repository root: PYTHONPATH=. .venv/bin/python evaluations/columbia.py
 """
+import argparse
 import asyncio
 from datetime import datetime, time, timezone
 from hashlib import sha256
@@ -206,4 +207,6 @@ async def benchmark(output):
 
 
 if __name__ == "__main__":
-    asyncio.run(benchmark(Path(".planner/evaluation/columbia-results.json")))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=Path(".planner/evaluation/columbia-results.json"))
+    asyncio.run(benchmark(parser.parse_args().output))
