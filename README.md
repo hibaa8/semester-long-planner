@@ -37,6 +37,8 @@ Scroll below chat to see the **One Shot prompt**. Once you have a planner schedu
 
 The localhost runner uses `.planner/web-test.sqlite3` for student data and a local test identity. The signed-in service uses Supabase Auth and the private Postgres `planner` schema. Use the localhost runner for development on your own machine.
 
+In the planning profile, **Preferred workflow** describes the work you want in your courses, such as projects or problem sets. **Preferred workload** sets a target for the mix of demanding courses. The recommendation's rubric shows both scores and explains how much evidence was available.
+
 ### Run from Terminal
 
 ```sh
@@ -75,3 +77,7 @@ flowchart TD
 - **Data and evidence** come from the Columbia Bulletin, Course Directory, stored catalog snapshots when needed, and CULPA. **One Shot** generates a separate proposal, and the **Blind Judge** compares the two schedules against the same rubric after validation.
 
 See [system architecture, database schema, and guardrails](docs/planner-system.md) and the [20-profile evaluation](docs/columbia-evaluation-degree-fit.md).
+
+## Deploy on Vercel Hobby
+
+Import the repository with its root directory set to the repository root. The FastAPI entry point serves the React build and the API from one origin. Leave Fluid Compute enabled. See the [Vercel setup and verification guide](docs/vercel-deployment.md) for the required environment variables, database migrations and Google sign-in setup.

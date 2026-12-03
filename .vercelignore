@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+.venv
+.planner
+traces
+frontend/node_modules
+frontend/dist
+__pycache__
+*.pyc

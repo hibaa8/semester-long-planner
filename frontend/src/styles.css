@@ -27,6 +27,8 @@ button:disabled { cursor: default; opacity: .5; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 
 .shell { width: min(100%, 1220px); margin-inline: auto; padding-inline: 28px; padding-bottom: 28px; }
+.sign-in { max-width: 420px; padding-top: 12vh; }
+.sign-in .primary, .sign-in p { margin-top: 14px; }
 .topbar, .topbar-actions, .panel-heading, .result-heading {
   display: flex;
   align-items: center;

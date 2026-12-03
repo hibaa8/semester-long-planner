@@ -2,12 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
+let accessToken = null;
+
 async function api(path, body, { method = "POST", raw = false, signal } = {}) {
-  const response = await fetch(path, body === undefined ? {} : {
-    method,
+  const headers = {};
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  if (body !== undefined) headers['Content-Type'] = raw ? 'application/octet-stream' : 'application/json';
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : method,
     signal,
-    headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
-    body: raw ? body : JSON.stringify(body),
+    headers,
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
   });
   const content = await response.text();
   let data;
@@ -59,6 +64,14 @@ function Trace({ runId, label = 'View trace' }) {
     catch (err) { setError(err.message); }
     finally { setLoading(false); }
   }
+  function download() {
+    const file = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = file;
+    link.download = `${runId}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(file), 1000);
+  }
   return <details className="trace" onToggle={load}>
     <summary>{label}<span className="trace-id">{runId.slice(0, 8)}</span></summary>
     {loading && <p role="status">Loading trace…</p>}
@@ -71,7 +84,7 @@ function Trace({ runId, label = 'View trace' }) {
       <details className="notes"><summary>Recorded steps and context</summary>
         {report.steps.length ? <TraceSteps steps={report.steps} /> : <p className="muted">No agent steps recorded.</p>}
       </details>
-      <a className="download" href={`/v1/traces/${runId}`} download={`${runId}.json`}>Download JSON</a>
+      <button type="button" className="text-button download" onClick={download}>Download JSON</button>
     </>}
   </details>;
 }
@@ -81,7 +94,8 @@ const plannerCriteria = {
   course_load: ['Course load', 'How closely this schedule reaches the school’s credit and course-count targets.'],
   preference_match: ['Student preferences', 'Match to requested courses and interests.'],
   instructor_fit: ['Professor fit', 'Match to requested professors and teaching styles, with exact course and instructor reviews when available.'],
-  workload_balance: ['Workload balance', 'Fit to the requested workload when reviews cover the schedule.'],
+  workload_balance: ['Workload fit', 'Estimated fit to your workload preference, with coverage from matched reviews.'],
+  coursework_fit: ['Coursework format', 'Share of courses with catalog or matched review evidence for your preferred work.'],
 };
 const rejectionText = {
   COURSE_COUNT_MISMATCH: 'Different course count than requested',
@@ -214,7 +228,10 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
-  graduation_term: '2029-spring', max_credits: '18', interests: '' };
+  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workflow: '', preferred_workload: '' };
+const workflowOptions = { projects: 'Projects', labs: 'Labs and programming assignments', problem_sets: 'Problem sets',
+  exams: 'Exams', writing: 'Papers and essays', discussion: 'Discussions and presentations' };
+const workloadOptions = { light: 'Light', balanced: 'Balanced', challenging: 'Challenging' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
 function termLabel(value) {
@@ -222,7 +239,7 @@ function termLabel(value) {
   return `${seasonNames[season] || season} ${year}`;
 }
 
-function Profile({ pending, mode, planningTerms }) {
+function Profile({ pending, mode, planningTerms, uploadConfig }) {
   const [form, setForm] = useState(defaults);
   const [courses, setCourses] = useState([]);
   const [notice, setNotice] = useState('');
@@ -244,7 +261,7 @@ function Profile({ pending, mode, planningTerms }) {
   function applySaved(profile) {
     if (!profile) return;
     const { completed_course_codes, interests, ...fields } = profile;
-    setForm({ ...fields, interests: interests.join(', ') });
+    setForm({ ...defaults, ...fields, interests: interests.join(', ') });
     setCourses(completed_course_codes.map(code => ({ code, selected: true })));
   }
 
@@ -263,7 +280,7 @@ function Profile({ pending, mode, planningTerms }) {
     onChange={event => update(name, event.target.value)} {...attrs} /></label>;
   const select = (name, label, options) => <label>{label}<select name={name} value={form[name]}
     onChange={event => update(name, event.target.value)}>
-      {options.map(value => <option key={value} value={value}>{termLabel(value)}</option>)}
+      {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
     </select></label>;
 
   function example() {
@@ -281,8 +298,8 @@ function Profile({ pending, mode, planningTerms }) {
     if (!file) return;
     setError('');
     setNotice('');
-    if (file.size > 12 * 1024 * 1024) {
-      setError('Upload one transcript up to 12 MB.');
+    if (file.size > uploadConfig.transcript_limit) {
+      setError(`Upload one transcript up to ${uploadConfig.transcript_ocr ? 12 : 4} MB.`);
       return;
     }
     const controller = new AbortController();
@@ -329,6 +346,8 @@ function Profile({ pending, mode, planningTerms }) {
         year: Number(form.year),
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
+        preferred_workflow: form.preferred_workflow || null,
+        preferred_workload: form.preferred_workload || null,
         completed_course_codes: courses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
       setLoadError('');
@@ -344,19 +363,22 @@ function Profile({ pending, mode, planningTerms }) {
     <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2>
       <button type="button" className="text-button" onClick={example} disabled={!loaded || !!busy}>Load example</button></div>
     <form className="profile-fields" onSubmit={submit}>
-      {select('term', 'Target term', targetTerms)}
-      {select('graduation_term', 'Graduation term', graduationTerms)}
+      {select('term', 'Target term', targetTerms.map(term => [term, termLabel(term)]))}
+      {select('graduation_term', 'Graduation term', graduationTerms.map(term => [term, termLabel(term)]))}
       {field('school', 'School', { placeholder: 'SEAS', required: true, maxLength: 160 })}
       {field('major', 'Major', { placeholder: 'Computer Science, Psychology, or Political Science', required: true, maxLength: 160 })}
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
+      {select('preferred_workflow', 'Preferred workflow', [['', 'Any format'], ...Object.entries(workflowOptions)])}
+      {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
       <div className="wide transcript-upload">
         <label>Upload Transcript
-          <input type="file" accept="application/pdf,image/*,.heic,.tif,.tiff" onChange={upload}
+          <input type="file" accept={uploadConfig.transcript_ocr ? 'application/pdf,image/*,.heic,.tif,.tiff' : 'application/pdf'} onChange={upload}
             disabled={!loaded || !!busy} aria-describedby="transcript-help" />
         </label>
-        <p className="muted" id="transcript-help">One PDF or image, up to 12 MB.</p>
+        <p className="muted" id="transcript-help">{uploadConfig.transcript_ocr
+          ? 'One PDF or image, up to 12 MB.' : 'One PDF with selectable text, up to 4 MB.'}</p>
         {busy === 'uploading' && <div className="transcript-progress">
           <p role="status" className="muted">Reading {readingFile} locally. Images and scanned PDFs take longer.</p>
           <button className="text-button" type="button" onClick={() => activeUpload.current?.abort()}>Cancel upload</button>
@@ -535,6 +557,8 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
         {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
         {!!profile.preferred_instructors?.length && <p>Preferred professors: {profile.preferred_instructors.join(', ')}</p>}
         {!!profile.preferred_teaching_styles?.length && <p>Teaching styles: {profile.preferred_teaching_styles.join(', ')}</p>}
+        {profile.preferred_workflow && <p>Preferred workflow: {workflowOptions[profile.preferred_workflow]}</p>}
+        {profile.preferred_workload && <p>Preferred workload: {workloadOptions[profile.preferred_workload]}</p>}
         {!!profile.excluded_courses?.length && <p>Courses to avoid: {profile.excluded_courses.join(', ')}</p>}
         {!!profile.excluded_instructors?.length && <p>Professors to avoid: {profile.excluded_instructors.join(', ')}</p>}
         {profile.earliest_start && <p>Earliest start: {profile.earliest_start}</p>}
@@ -574,7 +598,7 @@ function runLabel(operation) {
   return runLabels[operation] || 'Planner run';
 }
 
-function App() {
+function App({ uploadConfig, onSignOut }) {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -636,6 +660,7 @@ function App() {
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
           onClick={() => { setConversation(null); setTurns([]); setSelectedPlan(null); }}>New chat</button>
+        {onSignOut && <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>}
       </div>
     </header>
     {backendError && <p role="alert" className="error">{backendError}</p>}
@@ -677,7 +702,7 @@ function App() {
         <Benchmark report={comparisonReference?.benchmark} />
       </div>
       <aside className="sidebar" aria-label="Planning controls">
-        <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
+        <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
         <details className="history">
           <summary>Recent runs</summary>
           <button type="button" className="text-button" onClick={refreshRuns}>Refresh runs</button>
@@ -692,4 +717,64 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+function SessionGate() {
+  const [config, setConfig] = useState(null);
+  const [client, setClient] = useState(null);
+  const [session, setSession] = useState(undefined);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let subscription;
+    let active = true;
+    api('/v1/session/config').then(async ({ data }) => {
+      if (!active) return;
+      setConfig(data);
+      if (data.sign_in_required) {
+        const { createClient } = await import('@supabase/supabase-js');
+        if (!active) return;
+        const authClient = createClient(data.supabase_url, data.supabase_key, { auth: { flowType: 'pkce' } });
+        setClient(authClient);
+        const result = authClient.auth.onAuthStateChange((_, nextSession) => {
+          accessToken = nextSession?.access_token || null;
+          setSession(nextSession);
+        });
+        subscription = result.data.subscription;
+      }
+    }).catch(err => { if (active) setError(err.message); });
+    return () => { active = false; subscription?.unsubscribe(); accessToken = null; };
+  }, []);
+
+  async function signIn() {
+    setBusy(true);
+    setError('');
+    try {
+      const { error: issue } = await client.auth.signInWithOAuth({
+        provider: 'google', options: { redirectTo: new URL('/', window.location.origin).toString() },
+      });
+      if (issue) throw issue;
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  async function signOut() {
+    const { error: issue } = await client.auth.signOut({ scope: 'local' });
+    if (issue) setError(issue.message);
+  }
+
+  if (config && !config.sign_in_required) return <App uploadConfig={config} />;
+  if (session) return <>
+    {error && <p className="shell error" role="alert">{error}</p>}
+    <App key={session.user.id} uploadConfig={config} onSignOut={signOut} />
+  </>;
+  return <main className="shell sign-in">
+    <h1>Semester Planner</h1>
+    {client && session === null
+      ? <button className="primary" onClick={signIn} disabled={busy}>{busy ? 'Connecting…' : 'Sign in with Google'}</button>
+      : !error && <p role="status">Loading planner…</p>}
+    {error && <p role="alert" className="error">{error}</p>}
+  </main>;
+}
+
+createRoot(document.getElementById('root')).render(<SessionGate />);
