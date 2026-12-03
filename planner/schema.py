@@ -1,0 +1,248 @@
+from datetime import datetime, time
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Interval(StrictModel):
+    start: datetime
+    end: datetime
+
+    @model_validator(mode="after")
+    def check_range(self):
+        if self.start.utcoffset() is None or self.end.utcoffset() is None:
+            raise ValueError("Meeting and busy times require a UTC offset.")
+        if self.start >= self.end:
+            raise ValueError("End must be after start.")
+        return self
+
+    def overlaps(self, other: "Interval") -> bool:
+        return self.start < other.end and other.start < self.end
+
+
+Code = Annotated[str, Field(min_length=1, max_length=50)]
+ShortText = Annotated[str, Field(min_length=1, max_length=160)]
+
+
+class Profile(StrictModel):
+    major: Code
+    year: int = Field(ge=1, le=8)
+    completed_courses: list[Code] = Field(max_length=200)
+    graduation_term: Code
+    min_credits: float = Field(gt=0, le=40)
+    max_credits: float = Field(gt=0, le=40)
+    interests: list[ShortText] = Field(default_factory=list, max_length=20)
+    goals: list[ShortText] = Field(default_factory=list, max_length=20)
+    preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
+    earliest_start: time | None = None
+
+    @model_validator(mode="after")
+    def credit_range(self):
+        if self.min_credits > self.max_credits:
+            raise ValueError("Minimum credits must not exceed maximum credits.")
+        return self
+
+
+class PlanInput(StrictModel):
+    term: Code
+    profile: Profile
+    busy_blocks: list[Interval] = Field(default_factory=list, max_length=500)
+    workload_target: int | None = Field(default=None, ge=0, le=12)
+    google_calendar_ids: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=10)
+
+
+class Citation(StrictModel):
+    id: str
+    kind: Literal["section", "requirement", "review", "policy"]
+    title: str
+    url: str | None = None
+
+
+class Section(StrictModel):
+    id: str
+    course_id: str
+    title: str
+    credits: float = Field(ge=0, le=40)
+    status: Literal["open", "closed", "unknown"]
+    meetings: list[Interval] | None
+    linked_section_ids: list[str] = Field(default_factory=list)
+    # An OR of AND groups. Empty means no prerequisite; null means unknown.
+    prerequisites: list[list[str]] | None
+    topics: list[str] = Field(default_factory=list)
+    instructor: str | None = None
+    source: Citation
+
+
+class Requirement(StrictModel):
+    source: Citation
+    courses: list[str]
+    count: int = Field(gt=0)
+
+
+class Review(StrictModel):
+    source: Citation
+    section_id: str
+    fit: float | None = Field(default=None, ge=0, le=1)
+    heavy: bool | None = None
+    summary: str
+    workload: str | None = None
+
+
+class PolicyRecord(StrictModel):
+    source: Citation
+    topics: list[str]
+    text: str
+
+
+class TermSnapshot(StrictModel):
+    id: str
+    term: str
+    major: str
+    as_of: datetime
+    demo: bool
+    sections: list[Section]
+    requirements: list[Requirement]
+    reviews: list[Review] = Field(default_factory=list)
+    policies: list[PolicyRecord] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+class Candidate(StrictModel):
+    id: str
+    sections: list[Section]
+    credits: float
+
+
+class Rejection(StrictModel):
+    candidate_id: str
+    codes: list[str]
+
+
+class ReviewContext(StrictModel):
+    section_id: str
+    reviews: list[Review]
+
+
+class ScoredCandidate(StrictModel):
+    candidate: Candidate
+    instructor_context: list[ReviewContext]
+    score: float
+    components: dict[str, float | None]
+    citations: list[Citation]
+    rationale: list[str]
+    instructor_coverage: float = Field(ge=0, le=1)
+
+
+class ScheduleResult(StrictModel):
+    type: Literal["schedule_result"] = "schedule_result"
+    plan_id: UUID
+    snapshot_id: str
+    source_as_of: datetime
+    scoring_version: str = "columbia-rubric-v2"
+    warnings: list[str] = Field(default_factory=list)
+    demo: bool
+    recommended: ScoredCandidate
+    generated_count: int
+    validated_count: int
+    search_limited: bool
+
+
+class Blocked(StrictModel):
+    type: Literal["blocked"] = "blocked"
+    snapshot_id: str | None = None
+    codes: list[str]
+    message: str
+    rejections: list[Rejection] = Field(default_factory=list)
+    search_limited: bool = False
+    suggested_change: str | None = None
+
+
+class Message(StrictModel):
+    type: Literal["message"] = "message"
+    message: str
+    citations: list[Citation] = Field(default_factory=list)
+
+
+class NeedsInput(StrictModel):
+    type: Literal["needs_input"] = "needs_input"
+    fields: list[str]
+    message: str
+
+
+class ChatInput(StrictModel):
+    message: str = Field(min_length=1, max_length=4000)
+    client_message_id: UUID
+    conversation_id: UUID | None = None
+    plan_input: PlanInput | None = None
+
+
+class ChatResult(StrictModel):
+    conversation_id: UUID
+    message_id: UUID
+    result: Message | NeedsInput | ScheduleResult | Blocked
+
+
+class Selection(StrictModel):
+    candidate_id: str
+    expected_revision: int = Field(ge=0)
+    idempotency_key: UUID
+
+
+class PlanView(StrictModel):
+    plan: ScheduleResult
+    revision: int
+    selected_candidate_id: str | None = None
+    pending_repair: ScheduleResult | None = None
+
+
+class RepairInput(StrictModel):
+    expected_revision: int = Field(ge=0)
+    unavailable_section_ids: list[Code] = Field(default_factory=list, max_length=100)
+    new_busy_blocks: list[Interval] = Field(default_factory=list, max_length=100)
+
+
+class SemesterEvent(StrictModel):
+    idempotency_key: UUID
+    kind: Literal["office_hours", "deadline", "feedback", "email_draft"]
+    title: ShortText
+    details: str = Field(max_length=4000)
+    when: Interval | None = None
+    plan_id: UUID | None = None
+
+
+class SemesterUpdate(StrictModel):
+    type: Literal["semester_update"] = "semester_update"
+    id: UUID
+    event: SemesterEvent
+    conflicting_section_ids: list[str]
+    message: str
+
+
+class EmailRequest(StrictModel):
+    to: list[Annotated[str, Field(pattern=r"^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$", max_length=254)]] = Field(
+        min_length=1, max_length=10
+    )
+    purpose: str = Field(min_length=1, max_length=1200)
+
+
+class EmailContent(StrictModel):
+    subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class EmailDraft(StrictModel):
+    id: UUID
+    to: list[str]
+    content: EmailContent
+    approval_digest: str
+    status: Literal["draft", "sending", "sent", "delivery_unknown"] = "draft"
+    provider_id: str | None = None
+
+
+class EmailApproval(StrictModel):
+    approval_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
