@@ -26,7 +26,7 @@ FRESH_PLAN = re.compile(r"\b(?:new schedule|next (?:term|semester)|from scratch|
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"
-    r"|what classes (?:are|do|on)|next class|upcoming classes|who teaches|why (?:was|were|is)|workload|hardest|calendar|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
+    r"|what classes (?:am i taking|are|do|on)|next class|upcoming classes|who teaches|why (?:was|were|is)|workload|hardest|calendar|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
 )
 
 

@@ -161,7 +161,7 @@ class Api(unittest.TestCase):
             "candidate_id": chosen, "expected_revision": 0, "idempotency_key": str(uuid4()),
         })
         self.assertEqual(response.status_code, 200)
-        for query in ("I want to manage my courses", "Show my schedule", "Help me swap a class"):
+        for query in ("I want to manage my courses", "Show my schedule", "Help me swap a class", "What classes am I taking?"):
             response = self.client.post("/v1/chat/messages", json={
                 "message": query, "client_message_id": str(uuid4()),
             })
@@ -173,6 +173,38 @@ class Api(unittest.TestCase):
             "message": "Build a new schedule for next semester", "client_message_id": str(uuid4()),
         })
         self.assertEqual(response.json()["result"]["type"], "needs_input")
+
+    def test_active_selection_restores_and_accepts_a_validated_alternative(self):
+        self.enable_test_identity()
+        profile = request().model_dump(mode="json")
+        first = self.client.post("/v1/plans", json=profile).json()
+        newer = self.client.post("/v1/plans", json=profile).json()
+        self.assertIsNone(self.client.get("/v1/plans/selected").json())
+
+        def approval(candidate, revision):
+            return {"candidate_id": candidate["id"], "expected_revision": revision, "idempotency_key": str(uuid4())}
+
+        newer_path = f"/v1/plans/{newer['plan_id']}/selection"
+        self.assertEqual(self.client.post(newer_path, json=approval(newer["recommended"]["candidate"], 0)).status_code, 200)
+        first_path = f"/v1/plans/{first['plan_id']}/selection"
+        original = first["recommended"]["candidate"]
+        self.assertEqual(self.client.post(first_path, json=approval(original, 0)).status_code, 200)
+        restored = self.client.get("/v1/plans/selected")
+        self.assertEqual(restored.headers["cache-control"], "private, no-store")
+        self.assertEqual(restored.json()["plan"]["plan_id"], first["plan_id"])
+
+        alternative = first["alternatives"][0]["candidate"]
+        change = approval(alternative, restored.json()["revision"])
+        changed = self.client.post(first_path, json=change)
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertEqual(changed.json()["selected_candidate_id"], alternative["id"])
+        self.assertEqual(self.client.get("/v1/plans/selected").json(), changed.json())
+        self.assertEqual(self.client.post(first_path, json=change).json(), changed.json())
+        self.assertEqual(self.client.post(first_path, json=approval(original, 1)).status_code, 409)
+        self.assertIn(original["id"], {item["candidate"]["id"] for item in changed.json()["plan"]["alternatives"]})
+        self.user = uuid4()
+        self.assertIsNone(self.client.get("/v1/plans/selected").json())
+        self.assertEqual(self.client.post(first_path, json=change).status_code, 404)
 
     def test_explicit_management_stays_in_semester_even_when_model_suggests_planning(self):
         self.app = create_app(router=ChatRouter(model="test-model"))

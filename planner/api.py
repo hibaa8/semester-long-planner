@@ -153,6 +153,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(404, "Plan not found.")
         return record
 
+    def selected_plan_for(user):
+        plan_id = store.get("active_plan", user, "current")
+        if plan_id is not None:
+            record = store.get("plans", user, plan_id)
+            if record is not None and record.selected is not None:
+                return record
+        # Schedules selected before the active-plan pointer can still be restored.
+        return next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+
     async def inputs_with_availability(user, inputs):
         if not inputs.google_calendar_ids:
             return inputs
@@ -503,6 +512,18 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         result, source = await build_plan(user, body)
         return persist_plan(user, body, result, source)
 
+    @api.get("/v1/plans/selected")
+    async def selected_plan(response: Response, user: Student) -> PlanView | None:
+        response.headers["Cache-Control"] = "private, no-store"
+        record = await run_in_threadpool(cloud_operation, selected_plan_for, user)
+        if record is not None:
+            return record.view()
+        if cloud_students and catalog:
+            saved = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
+            if saved is not None:
+                return PlanView(plan=saved, revision=0, selected_candidate_id=saved.recommended.candidate.id)
+        return None
+
     @api.get("/v1/plans/{plan_id}")
     async def get_plan(plan_id: UUID, user: Student) -> PlanView:
         return plan_for(user, plan_id).view()
@@ -652,13 +673,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if record.revision != body.expected_revision or record.revision != initial.revision:
                 raise HTTPException(409, "This plan changed. Review the current revision.")
             result, inputs, source = record.pending or (record.result, record.inputs, record.snapshot)
-            if body.candidate_id != result.recommended.candidate.id:
+            choices = [result.recommended, *result.alternatives]
+            selected = next((item for item in choices if item.candidate.id == body.candidate_id), None)
+            if selected is None:
                 raise HTTPException(404, "Candidate not found in this plan revision.")
             with span("validator", "Revalidate schedule before approval") as details:
-                codes = workflow.validator.errors(result.recommended.candidate, review_inputs, source)
+                codes = workflow.validator.errors(selected.candidate, review_inputs, source)
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation.")
+            if selected is not result.recommended:
+                result = result.model_copy(update={
+                    "recommended": selected.model_copy(update={"ranking_reason": None}),
+                    "alternatives": [item.model_copy(update={"ranking_reason": None})
+                                     for item in choices if item.candidate.id != body.candidate_id],
+                    "revision_note": None,
+                })
             if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 cloud_operation(catalog.save_schedule, user, inputs, result, selected=True,
                                 connection=store.connection.get())
@@ -668,6 +698,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             response = record.view()
             record.approvals[body.idempotency_key] = (body, response)
             store.put("plans", user, plan_id, record)
+            store.put("active_plan", user, "current", plan_id)
             return response
 
     @api.post("/v1/semester/events")
@@ -755,7 +786,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 if conversation.plan_id:
                     recent = store.get("plans", user, conversation.plan_id)
                 if recent is None:
-                    recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+                    recent = selected_plan_for(user)
                 details["has_schedule_context"] = recent is not None
             current = (recent.selected or recent.result) if recent else None
             local_changes = local_schedule_changes(body.message, current.recommended.candidate if current else None)
@@ -865,8 +896,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}) as agent:
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
-                        current_plan = (recent.selected or recent.result) if recent else None
-                        current_profile = recent.inputs if recent else conversation.profile
+                        active = selected_plan_for(user) if conversation.plan_id else recent
+                        context_plan = active or recent
+                        current_plan = (context_plan.selected or context_plan.result) if context_plan else None
+                        current_profile = context_plan.inputs if context_plan else conversation.profile
                         if current_plan is None and cloud_students and catalog:
                             current_plan = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
                             if current_plan and current_profile is None:

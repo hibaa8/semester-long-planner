@@ -42,6 +42,7 @@ class Conversation(StrictModel):
 class SQLiteStore:
     adapters = {
         "plans": TypeAdapter(PlanRecord),
+        "active_plan": TypeAdapter(UUID),
         "one_shots": TypeAdapter(OneShotResult),
         "profiles": TypeAdapter(ProfileSettings),
         "conversations": TypeAdapter(Conversation),
