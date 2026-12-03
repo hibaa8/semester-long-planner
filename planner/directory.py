@@ -73,7 +73,7 @@ async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stor
         return (rows, "local_backup", as_of) if rows else ([], "bulletin", None)
 
 
-def merge_directory(sections, rows, term, expand_meetings, *, templates=None):
+def merge_directory(sections, rows, term, expand_meetings, *, templates=None, live=True):
     """Enrich or add sections using term and call number plus a verified course rule."""
     result = {section.id: section for section in sections}
     by_course = {**(templates or {}), **{section.course_id: section for section in result.values()}}
@@ -81,7 +81,7 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None):
     for code in by_course:
         subject, number = code.split()
         by_number[subject, number[-4:]].append(code)
-    for row in rows:
+    for row in matching_rows(rows, term):
         course = re.fullmatch(r"([A-Z]{4})(\d{4})([A-Z])(\d{3})", str(row.get("Course", "")))
         call = str(row.get("CallNumber", ""))
         if not course or not re.fullmatch(r"\d{5}", call):
@@ -104,6 +104,12 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None):
         status = {"O": "open", "F": "closed", "C": "closed", "B": "closed"}.get(
             row.get("EnrollmentStatus"), "unknown"
         )
+        enrolled, capacity = (str(row.get(key, "")).strip() for key in ("NumEnrolled", "MaxSize"))
+        if (enrolled.isascii() and enrolled.isdecimal() and capacity.isascii() and capacity.isdecimal()
+                and 0 < int(capacity) <= int(enrolled)):
+            status = "closed"
+        if not live and previous and previous.status == "closed":
+            status = "closed"
         invalid_metadata = (row.get("Approval") or row.get("SubtermCode")
                             or row.get("TypeCode") not in {"LC", "SM", "CL"})
         fixed = str(row.get("NumFixedUnits", ""))

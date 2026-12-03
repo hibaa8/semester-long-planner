@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import re
+from time import monotonic
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
@@ -386,7 +387,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                 continue
             for section in bulletin_sections(html, url, term, course_templates=templates):
                 sections.setdefault(section.id, section)
-    section_records = merge_directory(sections.values(), rows, term, meetings_for, templates=templates) if rows else list(sections.values())
+    section_records = (merge_directory(sections.values(), rows, term, meetings_for, templates=templates,
+                                       live=method == "live_api") if rows else list(sections.values()))
     # These section designations belong to different undergraduate schools.
     other_school = {"CC", "GS"} - ({"GS"} if major.startswith("GS-") else {"CC"})
     section_records = [section for section in section_records if section.course_id.split()[1][:2] not in other_school]
@@ -553,29 +555,34 @@ class LivePlanner:
         self.stored = stored
         self.snapshots = {}
 
+    async def load_snapshot(self, request):
+        term, major = request.term, request.profile.major
+        key = term, major
+        with span("skill", "Load term sections and program rules", term=term) as details:
+            cached = self.snapshots.get(key)
+            if cached and monotonic() < cached[0]:
+                snapshot = cached[1]
+                details["cache_hit"] = True
+            else:
+                async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=True,
+                                             transport=self.transport) as client:
+                    snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored)
+                self.snapshots[key] = (monotonic() + 300, snapshot)
+                details["cache_hit"] = False
+            details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)
+            details["summary"] = snapshot.warnings[0] if snapshot.warnings else "Used the verified term snapshot."
+            return snapshot
+
     async def plan(self, request, snapshot=None, previous=(), *, focus=None):
-        from time import monotonic
         from .schema import Blocked
 
+        if snapshot is None:
+            try:
+                snapshot = await self.load_snapshot(request)
+            except SourceUnavailable as exc:
+                return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
         async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=True,
                                      transport=self.transport) as client:
-            if snapshot is None:
-                term, major = request.term, request.profile.major
-                key = term, major
-                cached = self.snapshots.get(key)
-                try:
-                    with span("skill", "Load term sections and program rules", term=term) as details:
-                        if cached and monotonic() < cached[0]:
-                            snapshot = cached[1]
-                            details["cache_hit"] = True
-                        else:
-                            snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored)
-                            self.snapshots[key] = (monotonic() + 300, snapshot)
-                            details["cache_hit"] = False
-                        details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)
-                        details["summary"] = snapshot.warnings[0] if snapshot.warnings else "Used the verified term snapshot."
-                except SourceUnavailable as exc:
-                    return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
             prepared = self.workflow.prepare(request, snapshot, previous, focus=focus)
             if isinstance(prepared, Blocked):
                 return prepared, snapshot

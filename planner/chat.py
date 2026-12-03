@@ -36,6 +36,8 @@ GRADUATION = re.compile(r"\b(?:graduat(?:e|es|ing|ion)(?:\s+term)?|expected grad
 UNSPECIFIED_TERM = re.compile(r"\b(?:next|a different|another)\s+(?:term|semester)\b", re.I)
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 ANOTHER_SCHEDULE = re.compile(r"\b(?:another|different|alternative) (?:schedule|plan)\b", re.I)
+DIVERSIFY_SCHEDULE = re.compile(r"\b(?:diversify (?:my|the|this) (?:schedule|plan)|"
+                               r"more (?:variety|diversity|diverse (?:schedule|plan)))\b", re.I)
 REVISION_LIST_FIELDS = ("interests", "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
                         "excluded_courses", "excluded_instructors")
 REVISION_FIELDS = (*REVISION_LIST_FIELDS, "course_count", "min_credits", "max_credits",
@@ -162,7 +164,7 @@ def local_schedule_changes(message, candidate=None):
                          r"([\w -]+?)(?=\s+(?:and|with|please)\b|[.,!?]|$)", message, re.I)
     if not interest and not any(fields.values()):
         interest = re.search(r"\b(?:i(?:'d| would)? prefer)\s+([\w -]+?)(?:\s+(?:classes|courses))?[.!?]?$", message, re.I)
-    if (interest and not name and not style and not courses
+    if (interest and not name and not style and not courses and not DIVERSIFY_SCHEDULE.search(message)
             and re.search(r"\b(?:prefer|want|add|interested|focus|more)\b", message, re.I)
             and not set(interest[1].casefold().split()) <= {"classes", "courses"}):
         fields["interests"] = [interest[1].strip()]
@@ -354,7 +356,7 @@ class ChatRouter:
             # mistakes a mention of a course or schedule for a new planning request.
             if intent.action == "unsupported":
                 pass
-            elif has_selected_plan and ANOTHER_SCHEDULE.search(query) and not requested_term(message):
+            elif has_selected_plan and (ANOTHER_SCHEDULE.search(query) or DIVERSIFY_SCHEDULE.search(query)) and not requested_term(message):
                 intent = intent.model_copy(update={"action": "revise"})
             elif NEW_PLAN.search(query) and (intent.action != "revise" or FRESH_PLAN.search(query)):
                 intent = intent.model_copy(update={"action": "planning"})
@@ -377,7 +379,7 @@ class ChatRouter:
             graduation, target_term = target_term, None
         if NEW_PLAN.search(query):
             action = "planning"
-        elif has_selected_plan and (changes or ANOTHER_SCHEDULE.search(query)):
+        elif has_selected_plan and (changes or ANOTHER_SCHEDULE.search(query) or DIVERSIFY_SCHEDULE.search(query)):
             action = "revise"
         elif MANAGE_PLAN.search(query):
             action = "semester"

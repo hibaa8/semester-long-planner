@@ -23,7 +23,7 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake,
+from .chat import (ANOTHER_SCHEDULE, DIVERSIFY_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake,
                    SemesterAgent, local_schedule_changes, requested_term)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
@@ -34,7 +34,7 @@ from .schema import (
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
-from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews, normalized_name
+from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fetch_reviews, normalized_name
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
@@ -662,6 +662,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             review_inputs = await inputs_with_availability(user, original_conditions)
         except CalendarUnavailable as exc:
             raise HTTPException(409, str(exc)) from exc
+        current_catalog = None
+        if live_planner:
+            try:
+                current_catalog = await live_planner.load_snapshot(review_inputs)
+            except SourceUnavailable as exc:
+                raise HTTPException(503, "The term catalog is unavailable. Try again before selecting this schedule.") from exc
         with store.transaction():
             record = plan_for(user, plan_id)
             earlier = record.approvals.get(body.idempotency_key)
@@ -679,9 +685,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 raise HTTPException(404, "Candidate not found in this plan revision.")
             with span("validator", "Revalidate schedule before approval") as details:
                 codes = workflow.validator.errors(selected.candidate, review_inputs, source)
+                if current_catalog is not None and not codes:
+                    codes = workflow.validator.current_section_errors(selected.candidate, review_inputs, current_catalog)
                 details["codes"] = codes
             if codes:
-                raise HTTPException(409, "This schedule no longer passes validation.")
+                raise HTTPException(409, "This schedule no longer passes validation. Ask for an updated schedule and review the new sections.")
             if selected is not result.recommended:
                 result = result.model_copy(update={
                     "recommended": selected.model_copy(update={"ranking_reason": None}),
@@ -727,8 +735,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         except CalendarUnavailable as exc:
             return Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
         source = recent.snapshot
+        if live_planner and not source.demo:
+            try:
+                source = await live_planner.load_snapshot(effective)
+            except SourceUnavailable as exc:
+                return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
         earlier = []
-        reviews = {(review.section_id, review.source.id): review for review in source.reviews}
+        reviews = {(review.section_id, review.source.id): review for review in recent.snapshot.reviews}
         for plan_id in prior_ids:
             record = store.get("plans", user, plan_id)
             if record and record.snapshot.id == source.id:
@@ -795,7 +808,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                                has_selected_plan=recent is not None)
             except Exception as exc:
                 logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
-                if not current or not (local_changes or ANOTHER_SCHEDULE.search(body.message)):
+                if not current or not (local_changes or ANOTHER_SCHEDULE.search(body.message)
+                                       or DIVERSIFY_SCHEDULE.search(body.message)):
                     raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
                 intent = await ChatRouter(model="").classify(body.message, snapshot, conversation.draft,
                                                              has_selected_plan=True)
@@ -814,8 +828,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if intent:
             requested = intent.term or (requested if requested != intent.graduation_term else None)
         another = bool(intent and intent.action == "revise" and ANOTHER_SCHEDULE.search(body.message))
+        diversify = bool(intent and intent.action == "revise" and DIVERSIFY_SCHEDULE.search(body.message))
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
-                        and (updates or another) and requested in (None, recent.inputs.term)
+                        and (updates or another or diversify) and requested in (None, recent.inputs.term)
                         and not FRESH_PLAN.search(body.message))
         if revision:
             previous = current_recommendation.recommended.candidate
@@ -825,6 +840,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 instructors=tuple(updates.get("preferred_instructors", [])),
                 styles=tuple(updates.get("preferred_teaching_styles", [])),
                 workload=updates.get("preferred_workload"),
+                min_departments=(len({section.course_id.split()[0] for section in previous.sections
+                                      if section.credits}) + 1 if diversify else None),
                 excluded_candidate=previous.id if another else None,
             )
             with span("agent", "Schedule revision triage") as details:

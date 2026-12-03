@@ -1,6 +1,11 @@
 """Course workload evidence from matched reviews and public discussion."""
 
+import re
+
 from .preference_evidence import same_instructor
+
+COURSE_LEVEL_GUIDE = "https://bulletin.columbia.edu/general-studies/courses/key-to-course-listings/"
+LEVEL_INTENSITY = (.12, .24, .38, .55, .69, .81, .88, .93, .97)
 
 COMMUNITY = {
     "COMS W3157": [
@@ -28,6 +33,44 @@ def community_evidence(sections):
     entries = {(s.course_id, entry["url"]): {"course": s.course_id, **entry}
                for s in sections for entry in forum_notes(s)}
     return [entries[key] for key in sorted(entries)]
+
+
+def course_level(course_id):
+    match = re.fullmatch(r"[A-Z]{2,5}\s+[A-Z]{1,2}([1-9])[0-9]{3}", course_id)
+    return int(match[1]) * 1000 if match else None
+
+
+def estimated_workload_fit(candidate, contexts, preference):
+    """Estimate a preference fit using course levels only for unrated courses."""
+    if not preference:
+        return None, []
+    reviews = {group.section_id: [review.heavy for review in group.reviews if review.heavy is not None]
+               for group in contexts}
+    academic = {s.course_id: s for s in candidate.sections if s.credits}
+    signals = []
+    estimated = []
+    for course, section in academic.items():
+        ratings = reviews.get(section.id)
+        level = course_level(course)
+        if ratings:
+            signals.append(sum(ratings) / len(ratings))
+        elif level:
+            signals.append(LEVEL_INTENSITY[level // 1000 - 1])
+            estimated.append(f"{course} ({level}-level)")
+        else:
+            return None, []
+    if not estimated:
+        return None, []
+    intensity = sum(signals) / len(signals)
+    if preference == "challenging":
+        fit = min(1.0, intensity / .5)
+    else:
+        cap = .25 if preference == "light" else .5
+        fit = 1.0 - max(0.0, intensity - cap) / (1.0 - cap)
+    return fit, [
+        f"Estimated {preference} workload fit: {fit:.0%}. Course numbers were used for {', '.join(estimated)}. "
+        "Course level is a planning heuristic. Workload can vary by instructor and section."
+    ]
 
 
 def assess_workload(candidate, contexts, preference, workload_target=None):

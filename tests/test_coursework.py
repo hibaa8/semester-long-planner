@@ -4,10 +4,11 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
-from planner.coursework import assess_workload, community_evidence
+from planner.coursework import assess_workload, community_evidence, estimated_workload_fit
 from planner.fixture import demo_snapshot
 from planner.schema import Candidate, Citation, PlanInput, ProfileSettings, Review, ReviewContext
-from planner.workflow import PreferencesAgent, score_rubric
+from planner.sources import program_rule
+from planner.workflow import EvaluationAgent, PreferencesAgent, score_rubric
 
 
 def profile(**fields):
@@ -16,6 +17,36 @@ def profile(**fields):
 
 
 class WorkloadPreferences(unittest.TestCase):
+    def test_course_levels_estimate_workload_without_displacing_a_requirement(self):
+        snapshot = demo_snapshot()
+        light = profile(preferred_workload="light").to_plan_input()
+        sections = [
+            snapshot.sections[index].model_copy(update={"course_id": code, "credits": 3})
+            for index, code in enumerate(("COMS W3100", "COMS W4100", "COMS E6100"))
+        ]
+        candidates = [Candidate(id=section.course_id, sections=[section], credits=3) for section in sections]
+        estimates = [estimated_workload_fit(candidate, [], "light")[0] for candidate in candidates]
+        self.assertGreater(estimates[0], estimates[1])
+        self.assertGreater(estimates[1], estimates[2])
+        self.assertIsNone(assess_workload(candidates[0], [], "light")[0])
+        evaluator = EvaluationAgent()
+        source = Citation(id="review", kind="review", title="Matched workload")
+        rated = ReviewContext(section_id=sections[2].id, reviews=[
+            Review(source=source, section_id=sections[2].id, heavy=False, summary="Light workload.")
+        ])
+        score = evaluator.score(candidates[2], [rated], light, snapshot)
+        self.assertEqual(score.components["workload_balance"], 1.0)
+        self.assertFalse(any("Course numbers were used" in reason for reason in score.rationale))
+        snapshot = snapshot.model_copy(update={
+            "sections": sections,
+            "requirements": [program_rule("core-advanced", "Required advanced course", ["COMS W4100"])],
+        })
+        contexts = {candidate.id: [ReviewContext(section_id=candidate.sections[0].id, reviews=[])]
+                    for candidate in candidates[:2]}
+        best, _ = evaluator.choose(candidates[:2], contexts, light, snapshot)
+        self.assertEqual(best.candidate.id, "COMS W4100")
+        self.assertTrue(any("Course numbers were used" in reason for reason in best.rationale))
+
     def test_saved_workload_is_used_and_legacy_workflow_is_ignored(self):
         snapshot = demo_snapshot()
         app = create_app(snapshot=snapshot)

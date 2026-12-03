@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
-from .coursework import assess_workload
+from .coursework import COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit
 from .preference_evidence import matches_interest, review_supports_style, same_instructor
 from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, major_course_codes,
                        needs_college_seminar_permission, requirement_priority, sequence_courses)
@@ -45,7 +45,7 @@ def eligible_sections(sections, request):
         and (not section.course_id[-4:].isdigit() or int(section.course_id[-4:]) < 5000
              or section.course_id in preferred)
         and not section_excluded(section, profile)
-        and section.meetings is not None and section.prerequisites is not None
+        and section.meetings and section.prerequisites is not None
         and (not section.prerequisites or any(set(option) <= completed for option in section.prerequisites))
         and not needs_college_seminar_permission(section.course_id)
         and (not profile.major.startswith("CC-") or set(CORE_PREREQUISITES.get(section.course_id, ())) <= completed)
@@ -72,6 +72,7 @@ class RevisionFocus:
     instructors: tuple[str, ...] = ()
     styles: tuple[str, ...] = ()
     workload: str | None = None
+    min_departments: int | None = None
     excluded_candidate: str | None = None
 
     def section_priority(self, section):
@@ -84,6 +85,8 @@ class RevisionFocus:
         sections = candidate.sections
         codes = {s.course_id.upper().replace(" ", "") for s in sections}
         workload, _ = assess_workload(candidate, contexts, self.workload)
+        if workload is None:
+            workload, _ = estimated_workload_fit(candidate, contexts, self.workload)
         return [
             *(f"course {value}" for value in self.courses if value.upper().replace(" ", "") not in codes),
             *(f"subject {value}" for value in self.interests if not any(matches_interest(s, value) for s in sections)),
@@ -91,6 +94,8 @@ class RevisionFocus:
             *(f"review evidence for {value}" for value in self.styles
               if not any(review_supports_style(review, value) for item in contexts for review in item.reviews)),
             *(["requested workload fit"] if self.workload and workload != 1.0 else []),
+            *(["more subject areas"] if self.min_departments and
+              len({section.course_id.split()[0] for section in sections if section.credits}) < self.min_departments else []),
             *(["a different schedule"] if candidate.id == self.excluded_candidate else []),
         ]
 
@@ -188,8 +193,9 @@ class PreferencesAgent:
             )
             return (not possible, course in completed, course not in preferred,
                     not (course in sequence and needed[course] >= 3), needed[course] != 4,
-                    not teacher, course not in major_courses, -needed[course],
-                    course not in unlocks, -match, course)
+                    not teacher, needed[course] < 2, course not in major_courses, -needed[course],
+                    course not in unlocks, -match,
+                    (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0, course)
 
         return sorted(groups.values(), key=key)
 
@@ -275,7 +281,11 @@ class SchedulingAgent:
             used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
             scheduled = {s.course_id for s in sections}
             choices = list(enumerate(indices))
-            if used:
+            if focus and focus.min_departments:
+                departments = {course.split()[0] for course in scheduled}
+                choices.sort(key=lambda entry: (group_slots[entry[1]] in used,
+                                                groups[entry[1]][0].course_id.split()[0] in departments))
+            elif used:
                 choices.sort(key=lambda entry: group_slots[entry[1]] in used)
             for position, i in choices:
                 if limited or (phase and (examined > phase[0] or monotonic() > phase[1])):
@@ -379,7 +389,23 @@ class SchedulingAgent:
 
 
 class Validator:
+    def current_section_errors(self, candidate, request, snapshot):
+        current = {section.id: section for section in snapshot.sections}
+        sections = []
+        for saved in candidate.sections:
+            offered = current.get(saved.id)
+            if offered is None or offered.status != "open":
+                return ["SECTION_NOT_OFFERED"]
+            if (offered.course_id, offered.instructor, offered.credits, offered.meetings) != (
+                saved.course_id, saved.instructor, saved.credits, saved.meetings
+            ):
+                return ["SECTION_CHANGED"]
+            sections.append(offered)
+        return self.errors(candidate.model_copy(update={"sections": sections}), request, snapshot)
+
     def errors(self, candidate: Candidate, request: PlanInput, snapshot: TermSnapshot) -> list[str]:
+        if request.term != snapshot.term:
+            return ["SECTION_NOT_OFFERED"]
         canonical = {section.id: section for section in snapshot.sections}
         if any(canonical.get(s.id) != s or s.status != "open" for s in candidate.sections):
             return ["SECTION_NOT_OFFERED"]
@@ -420,7 +446,7 @@ class Validator:
                 codes.add("PREREQ_UNMET")
             if not set(section.linked_section_ids) <= section_ids:
                 codes.add("LINKED_SECTION_MISSING")
-            if section.meetings is None:
+            if not section.meetings:
                 codes.add("MEETING_TIME_UNKNOWN")
             else:
                 intervals.extend(section.meetings)
@@ -545,6 +571,13 @@ class EvaluationAgent:
             candidate, evidence, request.profile.preferred_workload, request.workload_target,
         )
         rationale.extend(fit_notes)
+        if workload is None:
+            workload, estimate_notes = estimated_workload_fit(candidate, evidence, request.profile.preferred_workload)
+            rationale.extend(estimate_notes)
+            if estimate_notes:
+                source = Citation(id="columbia-course-levels", kind="policy",
+                                  title="Columbia course numbering", url=COURSE_LEVEL_GUIDE)
+                citations[source.id] = source
         preference_count = len(preferred) + len(interests)
         preference_hits = len(preferred & courses) + sum(
             max((matches_interest(section, interest) for section in candidate.sections), default=0) / 2
@@ -635,13 +668,17 @@ class EvaluationAgent:
             )
             progress_tier = (
                 -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
-                -levels[4], -len(courses & preferred), -professors, -len(courses & major_courses),
-                -levels[3], -levels[2], -levels[1],
+                -levels[4], -len(courses & preferred), -professors, -levels[3], -levels[2],
+                -len(courses & major_courses), -levels[1],
             )
+            elective_departments = {course.split()[0] for course in courses - major_courses
+                                    if credited.get(course, 0) <= 1}
+            elective_variety = min(3, len(elective_departments))
             if not previous:
-                return missing[candidate.id], progress_tier, 0, 0, -result.score, candidate.id
+                return missing[candidate.id], progress_tier, 0, 0, -result.score, -elective_variety, candidate.id
             sections = {s.id for s in candidate.sections}
-            return missing[candidate.id], progress_tier, len(old_courses ^ courses), len(old_sections ^ sections), -result.score, candidate.id
+            return (missing[candidate.id], progress_tier, len(old_courses ^ courses), len(old_sections ^ sections),
+                    -result.score, -elective_variety, candidate.id)
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
@@ -857,7 +894,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v7", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v8", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None)

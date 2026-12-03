@@ -113,6 +113,27 @@ class Api(unittest.TestCase):
         response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
         self.assertEqual(response.status_code, 401)
 
+    def test_live_selection_rejects_a_section_closed_since_the_plan_was_generated(self):
+        snapshot = demo_snapshot().model_copy(update={"demo": False})
+        app = create_app(live=True, router=ChatRouter(model=""))
+        app.dependency_overrides[identity] = lambda: self.user
+        with TestClient(app) as client, patch("planner.sources.LivePlanner.load_snapshot", new_callable=AsyncMock) as load:
+            load.return_value = snapshot
+            draft = client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+            self.assertEqual(draft["type"], "schedule_result")
+            candidate = draft["recommended"]["candidate"]
+            closed_id = candidate["sections"][0]["id"]
+            load.return_value = snapshot.model_copy(update={
+                "id": "updated-catalog",
+                "sections": [s.model_copy(update={"status": "closed"}) if s.id == closed_id else s
+                             for s in snapshot.sections],
+            })
+            response = client.post(f"/v1/plans/{draft['plan_id']}/selection", json={
+                "candidate_id": candidate["id"], "expected_revision": 0, "idempotency_key": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 409, response.text)
+            self.assertIsNone(client.get("/v1/plans/selected").json())
+
     def test_guest_style_intake_accepts_completed_courses_and_graduation_over_multiple_turns(self):
         self.enable_test_identity()
         conversation = {}

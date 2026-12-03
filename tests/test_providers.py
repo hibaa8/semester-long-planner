@@ -100,12 +100,18 @@ class Sources(unittest.TestCase):
         </div>"""
         term = "2027-spring"
         self.assertEqual(list(bulletin_sections(html, PROGRAM, term, course_templates=templates)), [])
-        row = {"Course": "MATH2015W001", "DivisionCode": "IF", "CallNumber": "10026", "TypeCode": "LC",
+        row = {"Term": "20271", "Course": "MATH2015W001", "DivisionCode": "IF", "CallNumber": "10026", "TypeCode": "LC",
                "EnrollmentStatus": "O", "NumFixedUnits": "040", "Meets1": "TR 11:40A-12:55P"}
         added, = merge_directory([], [row], term, meetings_for, templates=templates)
         self.assertEqual((added.course_id, added.status, added.credits), ("MATH UN2015", "open", 4))
         self.assertEqual(added.prerequisites, [])
         self.assertEqual(merge_directory([], [dict(row, DivisionCode="GS")], term, meetings_for, templates=templates), [])
+        self.assertEqual(merge_directory([], [dict(row, Term="20273")], term, meetings_for, templates=templates), [])
+        full, = merge_directory([], [dict(row, NumEnrolled="025", MaxSize="025")],
+                                 term, meetings_for, templates=templates)
+        self.assertEqual(full.status, "closed")
+        stale, = merge_directory([full], [row], term, meetings_for, templates=templates, live=False)
+        self.assertEqual(stale.status, "closed")
 
     def test_registration_distinguishes_advance_and_last_add(self):
         with TestClient(create_app(router=ChatRouter(model=""))) as client:

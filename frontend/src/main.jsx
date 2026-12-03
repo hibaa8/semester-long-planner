@@ -96,7 +96,7 @@ const plannerCriteria = {
   course_load: ['Course load', 'How closely this schedule reaches the school’s credit and course-count targets.'],
   preference_match: ['Student preferences', 'Match to requested courses and interests.'],
   instructor_fit: ['Professor fit', 'Match to requested professors and teaching styles, with exact course and instructor reviews when available.'],
-  workload_balance: ['Workload fit', 'Estimated fit to your workload preference, with coverage from matched reviews.'],
+  workload_balance: ['Workload fit', 'Uses matched reviews when they establish fit. Course levels provide a rough estimate when reviews are sparse.'],
   coursework_fit: ['Coursework format', 'Share of courses with catalog or matched review evidence for your preferred work.'],
 };
 const rejectionText = {
