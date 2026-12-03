@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 import httpx
 
 from .directory import directory_rows, merge_directory
+from .programs import COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, college_rules
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -34,7 +35,9 @@ class SourceUnavailable(Exception):
     pass
 
 
-def course_code(text: str) -> str | None:
+def course_code(text: str | None) -> str | None:
+    if not text:
+        return None
     found = COURSE.search(text.upper())
     return f"{found[1]} {found[2]}{found[3]}" if found else None
 
@@ -245,8 +248,8 @@ def elective_rules(sections):
 
 
 async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
-    if major != "SEAS-CS-BS":
-        raise SourceUnavailable("Live catalog support currently covers Columbia Engineering Computer Science BS.")
+    if major != "SEAS-CS-BS" and major not in COLLEGE_PROGRAMS:
+        raise SourceUnavailable("Live catalog support covers SEAS Computer Science, Columbia College Psychology and Political Science.")
     if term not in TERM_DATES:
         if not re.fullmatch(r"20\d{2}-(spring|summer|fall)", term):
             raise SourceUnavailable("Specify a term such as Spring 2027.")
@@ -259,6 +262,10 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS),
             "https://bulletin.columbia.edu/columbia-college/departments-instruction/mathematics/",
             "https://bulletin.columbia.edu/columbia-college/departments-instruction/statistics/"]
+
+    if major in COLLEGE_PROGRAMS:
+        urls = [COLLEGE_PROGRAMS[major], *(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS
+                                          if f"{COLLEGE}/{subject}/" != COLLEGE_PROGRAMS[major])]
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -273,16 +280,18 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     rows, method, directory_date = directory if isinstance(directory, tuple) else ([], "bulletin", None)
     if isinstance(results[0], BaseException) or isinstance(results[1], BaseException):
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
-    requirements = program_requirements(results[0])
+    requirements = program_requirements(results[0]) if major == "SEAS-CS-BS" else []
     sections = {}
-    for url, html in zip(urls[1:], results[1:]):
+    offset = 1 if major == "SEAS-CS-BS" else 0
+    for url, html in zip(urls[offset:], results[offset:]):
         if isinstance(html, str):
             for section in bulletin_sections(html, url, term):
                 sections.setdefault(section.id, section)
     if not sections:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
     section_records = merge_directory(sections.values(), rows, term, meetings_for) if rows else list(sections.values())
-    requirements.extend(elective_rules(section_records))
+    requirements.extend(elective_rules(section_records) if major == "SEAS-CS-BS"
+                        else college_rules(major, section_records))
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",
         "postgres_snapshot": f"Using the most recent stored Directory snapshot, dated {directory_date.date() if directory_date else 'unknown'}. Verify current availability in Vergil.",
@@ -396,7 +405,7 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                                          heavy=workload_rating(review.get("workload")),
                                          workload=" ".join(str(review.get("workload") or "").split())[:180] or None))
             return result
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             errors += 1
             return []
 

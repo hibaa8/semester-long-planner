@@ -344,7 +344,7 @@ function Profile({ pending, mode, planningTerms }) {
       {select('term', 'Target term', targetTerms)}
       {select('graduation_term', 'Graduation term', graduationTerms)}
       {field('school', 'School', { placeholder: 'SEAS', required: true, maxLength: 160 })}
-      {field('major', 'Major', { placeholder: 'Computer Science', required: true, maxLength: 160 })}
+      {field('major', 'Major', { placeholder: 'Computer Science, Psychology, or Political Science', required: true, maxLength: 160 })}
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>

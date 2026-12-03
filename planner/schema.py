@@ -73,11 +73,15 @@ class ProfileSettings(StrictModel):
         seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
                           "fufoundationschoolofengineeringandappliedscience"}
         cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
-        if not (seas and cs):
+        college = school in {"cc", "columbiacollege"}
+        code = ("SEAS-CS-BS" if seas and cs else
+                "CC-PSYC-BA" if college and major in {"psychology", "psyc", "cc-psyc-ba"} else
+                "CC-POLS-BA" if college and major in {"politicalscience", "polisci", "pols", "cc-pols-ba"} else None)
+        if code is None:
             return None
         return PlanInput(term=self.term, profile=Profile(
-            major="SEAS-CS-BS", year=self.year, graduation_term=self.graduation_term,
-            min_credits=12, max_credits=self.max_credits, interests=self.interests,
+            major=code, year=self.year, graduation_term=self.graduation_term,
+            min_credits=12, max_credits=min(self.max_credits, 18) if college else self.max_credits, interests=self.interests,
             completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
         ))
 

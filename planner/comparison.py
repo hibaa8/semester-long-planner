@@ -12,6 +12,7 @@ from pydantic import Field
 
 from .schema import Candidate, StrictModel
 from .course_load import load_guidance
+from .programs import COLLEGE_PROGRAMS
 from .tracing import span
 
 RUBRIC = {
@@ -110,7 +111,13 @@ def preferences_context(inputs, snapshot):
             "Columbia Engineering CS sophomore plan: Data Structures and Discrete Math, "
             "then Advanced Programming plus linear algebra or probability; choose courses "
             "according to the student's completed prerequisites."
-            if profile.major == "SEAS-CS-BS" and profile.year == 2 else None
+            if profile.major == "SEAS-CS-BS" and profile.year == 2 else
+            "Begin with introductory psychology, then statistics before research methods. Complete both by the "
+            "end of junior year where feasible, and reserve advanced seminars for later study."
+            if profile.major == "CC-PSYC-BA" else
+            "Complete two Columbia introductory courses, then balance the primary and secondary subfields, "
+            "approved research methods by the end of junior year, and two permission-based seminars with one in the primary subfield."
+            if profile.major == "CC-POLS-BA" else None
         ),
     }
 
@@ -169,7 +176,10 @@ def judge_payload(candidates, inputs, snapshot, reviews, community=None):
     payload = preferences_context(inputs, snapshot)
     payload["rubric"] = RUBRIC
     payload["common_sources"] = {
-        "columbia_sequence": "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/computer-science/undergraduate-programs/computer-science-bs/",
+        "columbia_sequence": COLLEGE_PROGRAMS.get(
+            inputs.profile.major,
+            "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/computer-science/undergraduate-programs/computer-science-bs/",
+        ),
         "community": community or [],
     }
     payload["schedules"] = {}

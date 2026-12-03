@@ -91,35 +91,37 @@ class SchedulingAgent:
             bundles.append(choices)
 
         limited = False
+        guided = use_load_target or request.profile.course_count is not None
 
-        def visit(index, sections, credits, target, credit_floor, meetings):
+        def visit(index, sections, credits, target, meetings):
             nonlocal examined, limited
             examined += 1
             if examined > 20_000 or monotonic() - start > 0.5:
                 limited = True
                 return
-            if credits >= credit_floor and (target is None or count_courses(sections) == target):
+            if credits >= request.profile.min_credits and (target is None or count_courses(sections) == target):
                 key = "\n".join(sorted(s.id for s in sections))
                 yield Candidate(id=sha256(key.encode()).hexdigest()[:20],
                                 sections=sections, credits=credits)
-            if target is not None and count_courses(sections) >= target:
-                return
+            if target is not None:
+                remaining = target - count_courses(sections)
+                if remaining <= 0 or len(bundles) - index < remaining:
+                    return
             for i in range(index, len(bundles)):
                 for bundle in bundles[i]:
                     total = credits + sum(s.credits for s in bundle)
                     if total > request.profile.max_credits or limited:
                         continue
-                    next_meetings = [m for s in bundle for m in (s.meetings or [])] if target else []
+                    next_meetings = [m for s in bundle for m in (s.meetings or [])] if guided else []
                     # Keep the targeted search focused on compatible partial combinations.
                     if any(a.overlaps(b) for a in next_meetings for b in meetings):
                         continue
-                    yield from visit(i + 1, [*sections, *bundle], total, target, credit_floor,
-                                     [*meetings, *next_meetings])
+                    yield from visit(i + 1, [*sections, *bundle], total, target, [*meetings, *next_meetings])
 
-        def proposals(target, credit_floor):
+        def proposals(target):
             active = [
-                visit(i + 1, list(bundle), sum(s.credits for s in bundle), target, credit_floor,
-                      [m for s in bundle for m in (s.meetings or [])] if target else [])
+                visit(i + 1, list(bundle), sum(s.credits for s in bundle), target,
+                      [m for s in bundle for m in (s.meetings or [])] if guided else [])
                 for i, choices in enumerate(bundles)
                 for bundle in choices
                 if sum(s.credits for s in bundle) <= request.profile.max_credits
@@ -135,16 +137,16 @@ class SchedulingAgent:
                         yield candidate
                 active = remaining
 
-        minimum = request.profile.min_credits
         policy = load_guidance(request.profile.major)
         target = request.profile.course_count
         if target:
-            active = [proposals(target, minimum)]
-        elif use_load_target and policy and request.profile.max_credits >= policy["average_credits"]:
-            active = [proposals(policy["targets"][0], policy["average_credits"]),
-                      proposals(None, minimum)]
+            active = [proposals(target)]
+        elif use_load_target and policy:
+            # Produce a feasible lightweight candidate before spending the bounded
+            # search on the school's preferred number of courses.
+            active = [proposals(None), proposals(policy["targets"][0])]
         else:
-            active = [proposals(None, minimum)]
+            active = [proposals(None)]
 
         candidates = {}
         # Give both the recommended load and lighter options a chance in the same run.
@@ -416,10 +418,20 @@ class PlanningWorkflow:
                 with span("tool", "Find open, eligible sections") as details:
                     completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
                     original = sum(map(len, groups))
+                    earliest = request.profile.earliest_start
+                    zone = ZoneInfo("America/New_York")
+
+                    def available(section):
+                        if earliest and any(m.start.astimezone(zone).time() < earliest.replace(tzinfo=None)
+                                            for m in section.meetings):
+                            return False
+                        return not any(m.overlaps(block) for m in section.meetings for block in request.busy_blocks)
+
                     groups = [
                         [s for s in group if s.course_id not in completed and s.status == "open"
                          and s.meetings is not None and s.prerequisites is not None
-                         and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))]
+                         and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
+                         and available(s)]
                         for group in groups
                     ]
                     groups = [group for group in groups if group]
@@ -430,7 +442,7 @@ class PlanningWorkflow:
             shapes = ", ".join(f"{count_courses(c.sections)} courses/{c.credits:g} credits" for c in candidates)
             agent["summary"] = (
                 f"Built {len(candidates)} schedules from {sum(map(len, groups))} eligible section records "
-                f"and received {len(request.busy_blocks)} availability blocks. Candidate loads: {shapes or 'none'}."
+                f"after checking {len(request.busy_blocks)} availability blocks. Candidate loads: {shapes or 'none'}."
             )
         with span("validator", "Validator", context={"candidate_ids": [c.id for c in candidates]}) as agent, span(
             "tool", "Check hard schedule constraints",
