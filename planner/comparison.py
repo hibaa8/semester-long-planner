@@ -18,7 +18,7 @@ from .tracing import span
 
 RUBRIC = {
     "calendar": (30, "Fit around known calendar blocks and course meetings."),
-    "workload": (25, "Credit load and workload evidence, with uncertainty for sparse reviews."),
+    "workload": (25, "Match to the requested workload using course-and-instructor evidence and its coverage."),
     "degree_fit": (25, "Published Columbia requirements and recommended progression for the student's year."),
     "preferences": (20, "Subject interests, timing preferences, and instructor style where evidenced."),
 }
@@ -144,13 +144,22 @@ async def _run(name, model, instructions, schema, payload):
         return output
 
 
-async def generate_one_shot(model, inputs, snapshot, workflow):
-    eligible = sorted(snapshot.sections, key=lambda section: (section.course_id, section.id))
+async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=None, section_limit=BASELINE_LIMIT,
+                            workload_reviews=None):
+    eligible = sorted(snapshot.sections if section_pool is None else section_pool,
+                      key=lambda section: (section.course_id, section.id))
+    offered = eligible[:section_limit]
     payload = preferences_context(inputs, snapshot)
-    payload["sections"] = [public_section(s) for s in eligible[:BASELINE_LIMIT]]
-    payload["section_pool_truncated"] = len(eligible) > BASELINE_LIMIT
+    payload["sections"] = [public_section(s) for s in offered]
+    payload["section_pool_truncated"] = len(offered) < len(eligible)
+    if workload_reviews is not None:
+        offered_ids = {section.id for section in offered}
+        payload["workload_evidence"] = [
+            {"section": review.section_id, "heavy": review.heavy, "summary": review.workload}
+            for review in workload_reviews if review.section_id in offered_ids and review.heavy is not None
+        ]
     choice = await _run("One Shot Agent", model, ONE_SHOT_PROMPT, OneShotChoice, payload)
-    by_id = {s.id: s for s in eligible[:BASELINE_LIMIT]}
+    by_id = {s.id: s for s in offered}
     sections = [by_id[id_] for id_ in dict.fromkeys(choice.section_ids) if id_ in by_id]
     data = ",".join(sorted(choice.section_ids))
     candidate = Candidate(id=sha256(data.encode()).hexdigest()[:20], sections=sections,
@@ -170,7 +179,8 @@ def judge_payload(candidates, inputs, snapshot, reviews, community=None):
     }
     payload["schedules"] = {}
     for label, (candidate, errors) in zip(("A", "B"), candidates):
-        payload["schedules"][label] = {"sections": [public_section(section) for section in candidate.sections],
+        ordered = sorted(candidate.sections, key=lambda section: (section.course_id, section.id))
+        payload["schedules"][label] = {"sections": [public_section(section) for section in ordered],
                                        "credits": candidate.credits, "validation_errors": errors}
         ids = {section.id for section in candidate.sections}
         if inputs.profile.preferred_workload:
@@ -187,12 +197,13 @@ def judge_payload(candidates, inputs, snapshot, reviews, community=None):
     return payload
 
 
-async def judge_schedules(model, primary, one_shot, inputs, snapshot, workflow, reviews, community=None):
+async def judge_schedules(model, primary, one_shot, inputs, snapshot, workflow, reviews, community=None, *,
+                          primary_first=None, baseline_pool_truncated=None):
     primary_errors = workflow.validator.errors(primary, inputs, snapshot)
     one_errors = sorted(set(one_shot.validation_errors) | set(
         workflow.validator.errors(one_shot.candidate, inputs, snapshot)))
     candidates = [(primary, primary_errors), (one_shot.candidate, one_errors)]
-    flip = randbelow(2)
+    flip = randbelow(2) if primary_first is None else not primary_first
     if flip:
         candidates.reverse()
     payload = judge_payload(candidates, inputs, snapshot, reviews, community)
@@ -205,7 +216,10 @@ async def judge_schedules(model, primary, one_shot, inputs, snapshot, workflow, 
         "Use the school's published credits and course-count targets in degree fit. In preferences, name the "
         "professor when review evidence affects the mark. Distinguish Columbia's official guidance from anecdotal "
         "reports. Evaluate the student's workload preference separately from credits. "
-        "When a supplied fit value is null, acknowledge uncertainty. "
+        "When a supplied workload fit value is null, state what evidence is missing and which courses are "
+        "affected when identifiable. Don't award a workload 10 if fit cannot be established. "
+        "A 10 means the supplied evidence fully supports that criterion. For every mark below 10, "
+        "name the specific gap or uncertainty. Apply the same standard to A and B. "
         "Use the exact catalog titles and course codes; never infer a completed requirement from an "
         "unverified seminar approval. Do not invent claims or sources.",
         BlindJudgment, payload,
@@ -234,4 +248,6 @@ async def judge_schedules(model, primary, one_shot, inputs, snapshot, workflow, 
     return ComparisonResult(primary=first, one_shot=second, winner=winner, rubric=RUBRIC,
                             evidence={"profile": payload["profile"], "calendar_coverage": payload["calendar_coverage"],
                                       "busy_block_count": len(inputs.busy_blocks), "sources": payload["common_sources"],
-                                      "review_count": len(reviews), "culpa_sources": sorted({r.source.url for r in reviews if r.source.url}), "one_shot_section_pool_truncated": len(snapshot.sections)>BASELINE_LIMIT})
+                                      "review_count": len(reviews), "culpa_sources": sorted({r.source.url for r in reviews if r.source.url}),
+                                      "one_shot_section_pool_truncated": len(snapshot.sections) > BASELINE_LIMIT
+                                      if baseline_pool_truncated is None else baseline_pool_truncated})

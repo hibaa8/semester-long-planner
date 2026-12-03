@@ -35,6 +35,25 @@ def section_excluded(section, profile):
             or any(same_instructor(section.instructor, name) for name in profile.excluded_instructors))
 
 
+def eligible_sections(sections, request):
+    profile = request.profile
+    completed = {" ".join(code.upper().split()) for code in profile.completed_courses}
+    preferred = {" ".join(code.upper().split()) for code in profile.preferred_courses}
+    return [
+        section for section in sections
+        if section.course_id not in completed and section.status == "open"
+        and (not section.course_id[-4:].isdigit() or int(section.course_id[-4:]) < 5000
+             or section.course_id in preferred)
+        and not section_excluded(section, profile)
+        and section.meetings is not None and section.prerequisites is not None
+        and (not section.prerequisites or any(set(option) <= completed for option in section.prerequisites))
+        and not needs_college_seminar_permission(section.course_id)
+        and (not profile.major.startswith("CC-") or set(CORE_PREREQUISITES.get(section.course_id, ())) <= completed)
+        and all(allowed_times(meeting, profile) for meeting in section.meetings)
+        and not any(meeting.overlaps(block) for meeting in section.meetings for block in request.busy_blocks)
+    ]
+
+
 def automatic_alternatives(major, requirements):
     # A student may explicitly request another course in these slots, but
     # automatically filling a term with substitutes rarely advances the degree.
@@ -695,28 +714,9 @@ class PlanningWorkflow:
         }) as agent:
             if not snapshot.demo:
                 with span("tool", "Find open, eligible sections") as details:
-                    completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
-                    preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
                     original = sum(map(len, groups))
-                    def available(section):
-                        if any(not allowed_times(m, request.profile) for m in section.meetings):
-                            return False
-                        return not any(m.overlaps(block) for m in section.meetings for block in request.busy_blocks)
-
-                    groups = [
-                        [s for s in group if s.course_id not in completed and s.status == "open"
-                         and (not s.course_id[-4:].isdigit() or int(s.course_id[-4:]) < 5000
-                              or s.course_id in preferred)
-                         and not section_excluded(s, request.profile)
-                         and s.meetings is not None and s.prerequisites is not None
-                         and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
-                         and not needs_college_seminar_permission(s.course_id)
-                         and (not request.profile.major.startswith("CC-")
-                              or set(CORE_PREREQUISITES.get(s.course_id, ())) <= completed)
-                         and available(s)]
-                        for group in groups
-                    ]
-                    groups = [group for group in groups if group]
+                    eligible = {section.id for section in eligible_sections(snapshot.sections, request)}
+                    groups = [matching for group in groups if (matching := [section for section in group if section.id in eligible])]
                     details.update(eligible_sections=sum(map(len, groups)), source_sections=original)
             with span("tool", "Generate bounded section combinations") as details:
                 candidates, limited = self.scheduling.generate(groups, request, previous=previous,

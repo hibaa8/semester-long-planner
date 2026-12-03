@@ -1,3 +1,4 @@
+import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
@@ -7,8 +8,9 @@ from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
-from planner.comparison import BlindJudgment, OneShotChoice
+from planner.comparison import BlindJudgment, OneShotChoice, OneShotResult, judge_schedules
 from planner.fixture import demo_snapshot
+from planner.workflow import PlanningWorkflow
 from test_planner import request
 
 
@@ -18,6 +20,32 @@ class ComparisonTests(TestCase):
         self.owner = uuid4()
         self.app.dependency_overrides[identity] = lambda: self.owner
         self.client = TestClient(self.app)
+
+    def test_reversing_the_labels_exposes_positional_judge_bias(self):
+        snapshot = demo_snapshot()
+        workflow = PlanningWorkflow()
+        inputs = request()
+        inputs.profile.preferred_workload = "light"
+        result = workflow.run(inputs, snapshot)
+        primary = result.recommended.candidate
+        baseline = OneShotResult(candidate=result.alternatives[0].candidate, rationale="Hidden generator rationale",
+                                 validation_errors=[])
+        marks = lambda score: {criterion: {"score": score, "reason": "Example judge evidence"}
+                               for criterion in ("calendar", "workload", "degree_fit", "preferences")}
+        response = BlindJudgment.model_validate({"a": marks(9), "b": marks(7)})
+        with patch("planner.comparison._run", new_callable=AsyncMock, return_value=response) as run:
+            first, second = [asyncio.run(judge_schedules("test-model", primary, baseline, inputs, snapshot,
+                                                         workflow, [], primary_first=position))
+                             for position in (True, False)]
+        self.assertEqual((first.winner, second.winner), ("primary", "one_shot"))
+        self.assertEqual(first.primary.score + second.primary.score,
+                         first.one_shot.score + second.one_shot.score)
+        payload_a, payload_b = [call.args[-1] for call in run.await_args_list]
+        self.assertEqual(payload_a["schedules"]["A"], payload_b["schedules"]["B"])
+        self.assertEqual(payload_a["schedules"]["B"], payload_b["schedules"]["A"])
+        self.assertEqual(payload_a["profile"]["preferred_workload"], "light")
+        self.assertIsNone(payload_a["schedules"]["A"]["workload_fit"]["score"])
+        self.assertNotIn(baseline.rationale, str(payload_a))
 
     def test_reuses_an_alternative_for_a_new_professor_and_regenerates_for_an_unmatched_subject(self):
         snapshot = demo_snapshot()
