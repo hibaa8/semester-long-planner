@@ -198,20 +198,27 @@ class EvaluationAgent:
         candidate_credits = {section.course_id: section.credits for section in candidate.sections if section.credits}
         remaining = gained = 0.0
         counted = set()
+        assigned_completed = set()
         citations = {s.source.id: s.source for s in candidate.sections}
         rationale = []
         for rule in snapshot.requirements:
-            outstanding = max(0, rule.count - len(completed.intersection(rule.courses)))
-            eligible = set(rule.courses) - completed
+            math_rule = rule.source.id.startswith("seas-cs-math-")
+            shared = {"MATH UN2015"} if math_rule else set()
+            options = set(rule.courses)
+            matched_completed = sorted(options & completed - (assigned_completed - shared))[:rule.count]
+            assigned_completed.update(matched_completed)
+            outstanding = max(0, rule.count - len(matched_completed))
+            eligible = options - completed
             remaining += sum(sorted((credits_by_course[c] for c in eligible), reverse=True)[:outstanding])
-            applied = sorted(eligible.intersection(courses) - counted,
+            applied = sorted(eligible & courses - (counted - shared),
                              key=lambda c: (-candidate_credits.get(c, 0), c))[:outstanding]
+            credits = sum(candidate_credits.get(course, 0) for course in set(applied) - counted)
             counted.update(applied)
-            credits = sum(candidate_credits.get(course, 0) for course in applied)
             gained += credits
-            if credits:
+            if applied:
                 citations[rule.source.id] = rule.source
-                rationale.append(f"{', '.join(applied)}: {credits:g} credits toward {rule.source.title}.")
+                detail = f"{credits:g} credits toward" if credits else "also satisfies"
+                rationale.append(f"{', '.join(applied)}: {detail} {rule.source.title}.")
         if not gained:
             rationale.append("No additional requirements matched in this snapshot.")
         matches = sorted({

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import httpx
 
+from .directory import directory_rows, merge_directory
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -69,11 +70,11 @@ def prerequisites(block, code):
     return None
 
 
-def meetings_for(cell, term):
+def meetings_for(texts, term):
     start, end, recess_start, recess_end = TERM_DATES[term]
     zone = ZoneInfo("America/New_York")
     results = []
-    for text in cell.stripped_strings:
+    for text in texts:
         match = TIME.fullmatch(" ".join(text.split()))
         if not match:
             if ":" in text and re.search(r"\d{1,2}:\d{2}", text):
@@ -130,7 +131,7 @@ def bulletin_sections(html: str, url: str, term: str):
                     continue
                 id_ = f"{term}:{section[2]}"
                 try:
-                    times = meetings_for(cells[2], term)
+                    times = meetings_for(cells[2].stripped_strings, term)
                 except ValueError:
                     times = None
                 yield Section(
@@ -141,12 +142,40 @@ def bulletin_sections(html: str, url: str, term: str):
                 )
 
 
+def program_rule(id_, title, courses, count=1):
+    return Requirement(source=Citation(id=f"seas-cs-{id_}", kind="requirement", title=title, url=PROGRAM),
+                       courses=courses, count=count)
+
+
 def program_requirements(html: str) -> list[Requirement]:
     soup = BeautifulSoup(html, "html.parser")
     headings = {"Computer Science Core": "core", "Area Foundation Courses": "foundation"}
     results = []
     for header in soup.find_all("h3"):
         title = header.get_text(" ", strip=True)
+        if title == "Prerequisite to the CS Major":
+            paragraph = header.find_next_sibling("p")
+            if paragraph and course_code(paragraph.get_text(" ", strip=True)) == "ENGI E1006":
+                results.append(program_rule("programming", title, ["ENGI E1006"]))
+        if title == "Mathematics Requirements":
+            table = header.find_next_sibling("table")
+            if table:
+                math_groups = defaultdict(list)
+                current = None
+                for row in table.select("tr"):
+                    label = row.select_one(".areaheader")
+                    if label:
+                        current = label.get_text(" ", strip=True)
+                    entry = row.select_one(".codecol")
+                    code = course_code(entry.get_text(" ", strip=True)) if entry else None
+                    if current and code:
+                        math_groups[current].append(code)
+                for index, (label, courses) in enumerate(math_groups.items(), 1):
+                    if label == "Calculus Requirement":
+                        for i, course in enumerate(courses, 1):
+                            results.append(program_rule(f"calculus-{i}", label, [course]))
+                    else:
+                        results.append(program_rule(f"math-{index}", label, courses))
         if title not in headings:
             continue
         table = header.find_next_sibling("table")
@@ -174,10 +203,36 @@ def program_requirements(html: str) -> list[Requirement]:
     return results
 
 
+CS_ELECTIVE_PREFIXES = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
+GTE_PREFIXES = CS_ELECTIVE_PREFIXES | {
+    "APMA", "APPH", "BMEN", "CHEN", "CIEN", "EAEE", "ELEN", "ENGI", "IEOR", "MECE",
+    "MSEE", "MSAE", "ASTR", "BINF", "BIOL", "CHEM", "EESC", "EEEB", "MATH", "PHYS",
+    "PSYC", "STAT", "ECON",
+}
+REVIEW_REQUIRED_ELECTIVES = {"COMS W3902", "COMS W3998", "COMS W3999", "COMS W4901", "COMS E6901"}
+
+
+def elective_rules(sections):
+    eligible = {}
+    for section in sections:
+        code = section.course_id
+        match = COURSE.fullmatch(code)
+        if match and section.credits >= 3 and int(match[3]) >= 3000 and code not in REVIEW_REQUIRED_ELECTIVES:
+            eligible[code] = match[1]
+    return [
+        program_rule("cs-electives", "Computer Science Electives",
+                     sorted(code for code, prefix in eligible.items() if prefix in CS_ELECTIVE_PREFIXES), 4),
+        program_rule("technical-electives", "General Technical Electives",
+                     sorted(code for code, prefix in eligible.items() if prefix in GTE_PREFIXES), 4),
+    ]
+
+
 async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies) -> TermSnapshot:
     if term not in TERM_DATES or major != "SEAS-CS-BS":
         raise SourceUnavailable("Live catalog support currently covers Spring 2027 Columbia Engineering Computer Science BS.")
-    urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS)]
+    urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS),
+            "https://bulletin.columbia.edu/columbia-college/departments-instruction/mathematics/",
+            "https://bulletin.columbia.edu/columbia-college/departments-instruction/statistics/"]
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -186,7 +241,10 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             response.raise_for_status()
             return response.text
 
-    results = await asyncio.gather(*(fetch(url) for url in urls), return_exceptions=True)
+    results = await asyncio.gather(*(fetch(url) for url in urls), directory_rows(client, term),
+                                   return_exceptions=True)
+    directory = results.pop()
+    rows, method, directory_date = directory if isinstance(directory, tuple) else ([], "bulletin", None)
     if isinstance(results[0], BaseException) or isinstance(results[1], BaseException):
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
     requirements = program_requirements(results[0])
@@ -197,15 +255,24 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                 sections.setdefault(section.id, section)
     if not sections:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
-    # The Bulletin's enrollment counts are observations and can change before registration.
+    section_records = merge_directory(sections.values(), rows, term, meetings_for) if rows else list(sections.values())
+    requirements.extend(elective_rules(section_records))
+    directory_warning = {
+        "live_api": "Course Directory API data was retrieved during this refresh.",
+        "local_backup": "The live Course Directory API was unavailable. Using your local export dated "
+                        f"{directory_date.astimezone(ZoneInfo('America/New_York')).date() if directory_date else 'unknown'}. "
+                        "Verify current section availability in Vergil.",
+        "bulletin": "The Course Directory API and local backup were unavailable. Using public Bulletin observations.",
+    }[method]
     as_of = datetime.now(timezone.utc)
-    digest = sha256("".join(value for value in results if isinstance(value, str)).encode()).hexdigest()[:14]
+    digest = sha256((method + "".join(value for value in results if isinstance(value, str)) + str(rows)).encode()).hexdigest()[:14]
     return TermSnapshot(id=f"columbia-{term}-{digest}", term=term, major=major, as_of=as_of,
-                        demo=False, sections=list(sections.values()), requirements=requirements,
+                        demo=False, sections=section_records, requirements=requirements,
                         policies=[policy for policy in policies if policy.source.url],
                         warnings=[
-                            "Enrollment is observed in the Columbia Bulletin and may not reflect registration restrictions or later changes.",
-                            "Academic progress covers the published CS core and area foundations in this snapshot. Confirm other degree requirements with an advisor.",
+                            directory_warning,
+                            "Published enrollment and capacity may change before you register.",
+                            "Degree progress estimates use the catalog rules and course credits available in this snapshot. Transfer, grading, exceptions and other school requirements still need confirmation.",
                             f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
                             *["An additional Bulletin subject page was unavailable." for item in results[2:]
                               if isinstance(item, BaseException)],

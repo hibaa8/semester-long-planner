@@ -1,0 +1,113 @@
+"""Read Columbia Directory of Classes data without treating stale seats as live."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+
+import httpx
+
+from .schema import Citation, Section
+from .tracing import span
+
+
+DIRECTORY_URL = "https://academic.cuit.columbia.edu/opendataservice/doc/json"
+DEFAULT_BACKUP = ".planner/course-directory-backup.json"
+DAY_PATTERN = re.compile(r"^\s*([MTWRFSU ]+?)\s+(\d{1,2}:\d{2}[AP])\s*-\s*(\d{1,2}:\d{2}[AP])", re.ASCII)
+
+
+def registrar_term(term: str) -> str:
+    year, season = term.split("-")
+    return f"{year}{dict(spring=1, summer=2, fall=3)[season]}"
+
+
+def matching_rows(data, term):
+    code = registrar_term(term)
+    if not isinstance(data, list):
+        return []
+    return [row for row in data if isinstance(row, dict) and str(row.get("Term")) == code]
+
+
+async def directory_rows(client: httpx.AsyncClient, term):
+    with span("tool", "Fetch Columbia Course Directory API", term=term) as trace:
+        try:
+            response = await client.get(DIRECTORY_URL, params={"Term": registrar_term(term)}, follow_redirects=False)
+            trace["http_status"] = response.status_code
+            if response.is_success and "json" in response.headers.get("content-type", "").lower():
+                rows = matching_rows(response.json(), term)
+                trace["matching_rows"] = len(rows)
+                if rows:
+                    return rows, "live_api", datetime.now(timezone.utc)
+            elif response.is_redirect:
+                trace["outcome"] = "authentication_or_redirect"
+            else:
+                trace["outcome"] = "non_json_response"
+        except (httpx.HTTPError, ValueError):
+            trace["outcome"] = "unavailable"
+
+    with span("tool", "Read local Columbia Directory backup", term=term) as trace:
+        path = Path(os.getenv("PLANNER_DIRECTORY_BACKUP", DEFAULT_BACKUP)).expanduser()
+        try:
+            with path.open(encoding="utf-8") as stream:
+                data = json.load(stream)
+                as_of = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
+            rows = matching_rows(data, term)
+        except (OSError, ValueError):
+            rows, as_of = [], None
+        trace["matching_rows"] = len(rows)
+        return (rows, "local_backup", as_of) if rows else ([], "bulletin", None)
+
+
+def merge_directory(sections, rows, term, expand_meetings):
+    """Enrich or add sections using term and call number plus a verified course rule."""
+    result = {section.id: section for section in sections}
+    by_course = {section.course_id: section for section in sections}
+    for row in rows:
+        course = re.fullmatch(r"([A-Z]{4})(\d{4})([A-Z])(\d{3})", str(row.get("Course", "")))
+        call = str(row.get("CallNumber", ""))
+        if not course or not re.fullmatch(r"\d{5}", call):
+            continue
+        id_ = f"{term}:{call}"
+        previous = result.get(id_)
+        code = previous.course_id if previous else f"{course[1]} {course[3]}{course[2]}"
+        template = previous or by_course.get(code)
+        if not template:
+            continue
+        status = {"O": "open", "F": "closed", "C": "closed", "B": "closed"}.get(
+            row.get("EnrollmentStatus"), "unknown"
+        )
+        invalid_metadata = (row.get("Approval") or row.get("SubtermCode")
+                            or row.get("TypeCode") not in {"LC", "SM", "CL"})
+        fixed = str(row.get("NumFixedUnits", ""))
+        credits = int(fixed) / 10 if re.fullmatch(r"\d{3}", fixed) else None
+        if not credits or invalid_metadata:
+            status = "unknown" if status == "open" else status
+        meetings = []
+        for index in range(1, 7):
+            text = str(row.get(f"Meets{index}", "")).strip()
+            if not text:
+                continue
+            match = DAY_PATTERN.match(text)
+            if not match or row.get("SubtermCode"):
+                meetings = None
+                break
+            days = match[1].replace("R", "Th").replace("S", "Sa").replace("U", "Su")
+            expanded = expand_meetings([f"{days} {match[2]}m - {match[3]}m"], term)
+            if not expanded:
+                meetings = None
+                break
+            meetings.extend(expanded)
+        instructor = str(row.get("Instructor1Name") or "").strip()
+        if previous and row.get("Instructor2Name"):
+            instructor = previous.instructor
+        result[id_] = template.model_copy(update={
+            "id": id_, "status": status, "credits": credits or template.credits,
+            "instructor": instructor or template.instructor,
+            "meetings": meetings or None,
+            "source": Citation(
+                id=id_, kind="section", title=f"{code} section {course[4]}",
+                url="https://vergil.columbia.edu/vergil/class/" + registrar_term(term) + "/" + call,
+            ),
+        })
+    return list(result.values())
