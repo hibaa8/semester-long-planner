@@ -2,7 +2,7 @@ import unittest
 
 from planner.comparison import judge_payload
 from planner.fixture import demo_snapshot
-from planner.programs import COLLEGE_PROGRAMS, college_rules
+from planner.programs import COLLEGE_PROGRAMS, college_rules, needs_college_seminar_permission
 from planner.schema import Candidate, ProfileSettings
 from planner.sources import course_code
 
@@ -29,3 +29,11 @@ class CollegePrograms(unittest.TestCase):
         self.assertIn("PSYC UN1660", rules[1].courses)
         self.assertIn("PSYC UN1490", rules[2].courses)
         self.assertIsNone(course_code(None))
+
+
+    def test_seminar_permission_is_distinct_from_general_open_status(self):
+        self.assertTrue(needs_college_seminar_permission("POLS UN3961"))
+        self.assertTrue(needs_college_seminar_permission("PSYC UN3620"))
+        self.assertTrue(needs_college_seminar_permission("PSYC GU4244"))
+        self.assertFalse(needs_college_seminar_permission("PSYC UN2235"))
+        self.assertFalse(needs_college_seminar_permission("POLS UN3220"))

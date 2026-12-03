@@ -212,7 +212,8 @@ async def judge_schedules(model, primary, one_shot, inputs, snapshot, workflow, 
         "calendar fit is unverified. Sparse CULPA or community reviews are uncertainty, not workload proof. "
         "Use the school's published credits and course-count targets in degree fit. In preferences, name the "
         "professor when review evidence affects the mark. Distinguish Columbia's official guidance from anecdotal "
-        "reports. Do not invent claims or sources.",
+        "reports. Use the exact catalog titles and course codes; never infer a completed requirement from an "
+        "unverified seminar approval. Do not invent claims or sources.",
         BlindJudgment, payload,
     )
     cards = []

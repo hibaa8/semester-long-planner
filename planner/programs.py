@@ -46,3 +46,11 @@ def college_rules(major, sections):
         rule("seminar", "Psychology seminar",
              [code for code in courses if code[7:9] in {"32", "34", "36", "42", "44", "46"}]),
     ]
+
+
+def needs_college_seminar_permission(course_code):
+    """Published approval requirements for the two covered College majors."""
+    if course_code in {"POLS UN3911", "POLS UN3921", "POLS UN3951", "POLS UN3961"}:
+        return True
+    return (course_code.startswith("PSYC ")
+            and course_code.split()[-1][-4:-2] in {"32", "34", "36", "42", "44", "46"})

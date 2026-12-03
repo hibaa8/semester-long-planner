@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
+from .programs import needs_college_seminar_permission
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
@@ -190,6 +191,8 @@ class Validator:
         section_ids = {s.id for s in candidate.sections}
         intervals = []
         for section in candidate.sections:
+            if needs_college_seminar_permission(section.course_id):
+                codes.add("INSTRUCTOR_PERMISSION_UNVERIFIED")
             if section.course_id in completed:
                 codes.add("ALREADY_COMPLETED")
             if section.prerequisites is None:
@@ -431,7 +434,7 @@ class PlanningWorkflow:
                         [s for s in group if s.course_id not in completed and s.status == "open"
                          and s.meetings is not None and s.prerequisites is not None
                          and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
-                         and available(s)]
+                         and not needs_college_seminar_permission(s.course_id) and available(s)]
                         for group in groups
                     ]
                     groups = [group for group in groups if group]
