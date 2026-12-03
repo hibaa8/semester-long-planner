@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import './styles.css';
 
 async function api(path, body, { method = "POST", raw = false } = {}) {
@@ -71,7 +72,45 @@ function Trace({ runId, label = 'View trace' }) {
   </details>;
 }
 
-function Schedule({ result, onTrace }) {
+function CalendarExport({ planId, enabled }) {
+  const [preview, setPreview] = useState(null);
+  const [status, setStatus] = useState('');
+  const [working, setWorking] = useState(false);
+  const route = `/v1/plans/${planId}/calendar-export`;
+  async function request(action) {
+    setWorking(true);
+    setStatus('');
+    try {
+      if (action === 'preview') setPreview((await api(route)).data);
+      else if (action === 'connect') {
+        const { data } = await api('/v1/calendar/write/connect');
+        window.open(data.authorization_url, '_blank', 'noopener,noreferrer');
+        setStatus('Complete Google consent, then refresh the preview.');
+      } else {
+        const { data } = await api(route, { approval_digest: preview.approval_digest });
+        setStatus(`Added ${data.added} · already added ${data.already_added} · failed ${data.failed}`);
+      }
+    } catch (err) { setStatus(err.message); }
+    finally { setWorking(false); }
+  }
+  return <details className="notes">
+    <summary>Add classes to Google Calendar</summary>
+    <button className="secondary" type="button" disabled={working} onClick={() => request('preview')}>{preview ? 'Refresh preview' : 'Preview class meetings'}</button>
+    {preview && <>
+      <p>{preview.events.length} events for your primary calendar.</p>
+      <details className="notes"><summary>View meetings</summary>
+        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
+      </details>
+      {enabled && (preview.connected
+        ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>Approve and add events</button>
+        : <button className="secondary" type="button" onClick={() => request('connect')} disabled={working}>Connect Google Calendar</button>)}
+      {!enabled && <p className="muted">Calendar writes require Google consent in the signed-in app.</p>}
+    </>}
+    {status && <p role="status">{status}</p>}
+  </details>;
+}
+
+function Schedule({ result, onTrace, calendarEnabled }) {
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -103,6 +142,7 @@ function Schedule({ result, onTrace }) {
         ? <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : s.title}</li>)}</ul></details>}
     {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
     <button className="secondary select" type="button" disabled={saving || saved} onClick={select}>{saving ? 'Selecting…' : saved ? 'Schedule selected' : 'Select schedule'}</button>
+    {saved && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
     {notice && <p role="status">{notice}</p>}
   </>;
 }
@@ -263,6 +303,88 @@ function Profile({ pending, mode, planningTerms }) {
   </section>;
 }
 
+const criterionNames = { calendar: 'Calendar fit', workload: 'Workload', degree_fit: 'Degree progression', preferences: 'Student preferences' };
+const meetingFormat = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
+
+function CandidateColumn({ title, candidate, scorecard, errors }) {
+  return <div className="comparison-column">
+    <h3>{title}</h3>
+    <p>{candidate.credits} credits{scorecard && <> · <strong>{scorecard.score.toFixed(1)} / 10</strong></>}</p>
+    <ul className="courses">{candidate.sections.map(section => <li key={section.id}><div>
+      <span className="course-code">{section.course_id}</span>
+      <strong>{section.title}</strong>
+      <p>{section.instructor || 'Instructor pending'}</p>
+      <p>{[...new Set((section.meetings || []).map(m => meetingFormat.format(new Date(m.start))))].join(' · ') || 'Time unavailable'}</p>
+    </div></li>)}</ul>
+    {!!errors?.length && <p className="error">Validation: {errors.map(e => e.toLowerCase().replaceAll('_', ' ')).join(', ')}</p>}
+  </div>;
+}
+
+function Comparison({ plan, onTrace, destination }) {
+  const [baseline, setBaseline] = useState(null);
+  const [judgment, setJudgment] = useState(null);
+  const [error, setError] = useState('');
+  const [traces, setTraces] = useState({});
+  const [pending, setPending] = useState(null);
+
+  async function run(action) {
+    setPending(action);
+    setError('');
+    try {
+      const { data, runId } = await api(`/v1/plans/${plan.plan_id}/${action}`, {});
+      if (action === 'one-shot') setBaseline(data);
+      else setJudgment(data);
+      setTraces(previous => ({ ...previous, [action]: runId }));
+    } catch (err) {
+      setError(err.message);
+      if (err.runId) setTraces(previous => ({ ...previous, [action]: err.runId }));
+    } finally {
+      setPending(null);
+      onTrace();
+    }
+  }
+
+  const profile = judgment?.evidence.profile;
+  return <>
+    <section className="panel comparison-actions" aria-label="Schedule comparison actions">
+      <button type="button" className="secondary" disabled={!!pending || !!baseline} onClick={() => run('one-shot')}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
+      {baseline && <button type="button" className="primary" disabled={!!pending} onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>}
+      {error && <p role="alert" className="error">{error}</p>}
+      {traces['one-shot'] && <Trace runId={traces['one-shot']} label="View One Shot trace" />}
+      {traces.evaluate && <Trace runId={traces.evaluate} label="View judge trace" />}
+    </section>
+    {baseline && destination && createPortal(<section className="panel comparison-results" aria-label="Schedule comparison">
+      <div className="panel-heading"><h2>Schedule comparison</h2>
+        {judgment && <strong>{({ primary: 'Planner wins', one_shot: 'One Shot wins', tie: 'Tie', neither: 'Neither passed validation' })[judgment.winner]}</strong>}</div>
+      <div className="comparison-grid">
+        <CandidateColumn title="Planner" candidate={plan.recommended.candidate} scorecard={judgment?.primary} errors={judgment?.primary.validation_errors} />
+        <CandidateColumn title="One Shot" candidate={baseline.candidate} scorecard={judgment?.one_shot} errors={judgment?.one_shot.validation_errors || baseline.validation_errors} />
+      </div>
+      {judgment && <>
+        {Object.entries(judgment.rubric).map(([key, [weight]]) => <div className="criterion" key={key}>
+          <h4>{criterionNames[key]} · {weight}%</h4>
+          <div className="comparison-grid">{[judgment.primary, judgment.one_shot].map(card => <p key={card.label}>
+            <strong>{card.marks[key].score} / 10</strong> {card.marks[key].reason}</p>)}</div>
+        </div>)}
+        <details className="comparison-evidence"><summary>Preferences and evidence used</summary>
+          <p>{profile.major} · year {profile.year} · {profile.min_credits}–{profile.max_credits} credits · graduation {termLabel(profile.graduation_term)}</p>
+          <p>Interests: {profile.interests.join(', ') || 'None supplied'}</p>
+          {profile.goals.length > 0 && <p>Goals: {profile.goals.join(', ')}</p>}
+          {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
+          {profile.earliest_start && <p>Earliest start: {profile.earliest_start}</p>}
+          <p>Completed: {profile.completed_courses.join(', ') || 'None supplied'}</p>
+          <p>Calendar: {judgment.evidence.calendar_coverage} · {judgment.evidence.busy_block_count} busy blocks</p>
+          <p><a href={judgment.evidence.sources.columbia_sequence} target="_blank" rel="noreferrer">Columbia Engineering Bulletin</a></p>
+          {judgment.evidence.culpa_sources.map((url, i) => <p key={url}><a href={url} target="_blank" rel="noreferrer">CULPA review {i + 1}</a></p>)}
+          {judgment.evidence.sources.community.map(note => <p key={note.url}>{note.course} · {note.summary} <a href={note.url} target="_blank" rel="noreferrer">Reddit anecdote</a></p>)}
+          {judgment.evidence.one_shot_section_pool_truncated && <p>The One Shot section pool was capped.</p>}
+          {judgment.evidence.warnings.map(warning => <p key={warning}>{warning}</p>)}
+        </details>
+      </>}
+    </section>, destination)}
+  </>;
+}
+
 function App() {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
@@ -272,6 +394,8 @@ function App() {
   const [mode, setMode] = useState(null);
   const [planningTerms, setPlanningTerms] = useState([defaults.term]);
   const [backendError, setBackendError] = useState('');
+  const [comparisonDestination, setComparisonDestination] = useState(null);
+  const [calendarEnabled, setCalendarEnabled] = useState(false);
 
   async function refreshRuns() {
     try { setRuns((await api('/v1/traces')).data); }
@@ -280,6 +404,7 @@ function App() {
   useEffect(() => {
     api('/health').then(({ data }) => {
       setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot');
+      setCalendarEnabled(data.calendar_write);
       if (data.planning_terms?.length) setPlanningTerms(data.planning_terms);
     })
       .catch(() => setBackendError('Could not reach the planner backend.'));
@@ -307,6 +432,8 @@ function App() {
     }
   }
 
+  const latestPlan = turns.findLast(turn => turn.result?.type === "schedule_result")?.result;
+
   return <div className="shell">
     <header className="topbar">
       <div className="brand"><span className="brand-mark" aria-hidden="true">SP</span><h1>Semester Planner</h1></div>
@@ -326,7 +453,7 @@ function App() {
             <div className="answer">
               {turn.error && <p role="alert" className="error">{turn.error}</p>}
               {turn.result?.type === 'schedule_result'
-                ? <Schedule result={turn.result} onTrace={refreshRuns} />
+                ? <Schedule result={turn.result} onTrace={refreshRuns} calendarEnabled={calendarEnabled} />
                 : turn.result && <>
                   <p>{turn.result.message}</p>
                   {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
@@ -345,6 +472,7 @@ function App() {
       </section>
       <aside>
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
+        {latestPlan && <Comparison key={latestPlan.plan_id} plan={latestPlan} onTrace={refreshRuns} destination={comparisonDestination} />}
         <section className="panel history" aria-labelledby="runs-heading">
           <div className="panel-heading"><h2 id="runs-heading">Recent runs</h2><button type="button" className="text-button" onClick={refreshRuns}>Refresh</button></div>
           {!runs.length && <p className="muted">Completed runs appear here.</p>}
@@ -353,6 +481,7 @@ function App() {
         </section>
       </aside>
     </main>
+    <div ref={setComparisonDestination} />
   </div>;
 }
 

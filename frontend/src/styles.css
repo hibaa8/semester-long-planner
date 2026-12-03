@@ -78,3 +78,17 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: #eaf0ea; ov
 .transcript-review .course-choice { display: flex; align-items: baseline; gap: 6px; }
 .transcript-review input[type="checkbox"] { width: auto; accent-color: #185748; }
 .transcript-name { overflow-wrap: anywhere; }
+
+.comparison-actions { margin-top: 16px; padding: 12px; }
+.comparison-actions button + button { margin-left: 8px; }
+.comparison-results { margin-top: 12px; }
+.comparison-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; padding: 12px; }
+.comparison-column { overflow-wrap: anywhere; }
+.comparison-column h3 { font-size: .95rem; }
+.comparison-column .courses { margin-top: 8px; }
+.comparison-column .courses li { align-items: start; }
+.criterion { border-top: 1px solid #e6ece4; }
+.criterion h4 { margin: 8px 12px 0; }
+.criterion p, .comparison-evidence { font-size: .84rem; overflow-wrap: anywhere; }
+.comparison-evidence { border-top: 1px solid #e6ece4; padding: 12px; }
+.calendar-list { max-height: 180px; overflow: auto; }

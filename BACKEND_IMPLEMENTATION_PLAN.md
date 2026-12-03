@@ -123,7 +123,7 @@ Triage routes a request for a new schedule to Preferences. A request about manag
 | Validator | Check hard constraints including prerequisites, credit range, linked components, meeting conflicts, manual or authorized busy blocks, section status, and earliest start. Recheck a candidate at approval. | Accepted candidates and rejection codes |
 | Teacher | Fetch CULPA course, professor, and review records on the live path, match course and instructor, and attach evidence to each survivor. | Review evidence keyed by candidate and section |
 | Evaluation | Apply the score rubric for degree progress, preferences, instructor fit and workload when available. For a repair, prioritize fewer changes to the selected schedule before comparing scores. | One recommendation with score components and source references |
-| Semester | Read the selected schedule and saved items, explain course load, list deadlines and office hours, and cite verified policy. Separate structured backend routes save events, request repairs, draft with OpenAI, and send via Gmail after exact approval. | Grounded guidance, a saved item, a proposed repair, or a draft |
+| Semester | Read the conversation’s recommendation or the selected schedule and saved items, explain course load, list deadlines and office hours, and cite verified policy. Separate structured backend routes save events, request repairs, draft with OpenAI, and send via Gmail after exact approval. | Grounded guidance, a saved item, a proposed repair, or a draft |
 
 The backend orchestrates handoffs through Python calls. Trace middleware starts and finishes each request trace, and spans capture stage and tool timing, rejection codes, evidence IDs, scores, and model token usage when available. These traces are application instrumentation. The roles currently have no SDK lifecycle hooks, registered SDK function tools, or SDK handoffs. The OpenAI intake and draft calls receive instructions and a typed output schema. Database writes, approved plan changes, and email sends stay under server control.
 
@@ -137,7 +137,7 @@ npm --prefix frontend run build
 .venv/bin/python -m planner.webdev
 ```
 
-Open [localhost:8000](http://127.0.0.1:8000). Fill out the profile or click **Load example**, select **Save Profile**, then ask **Plan my schedule** in chat. The profile endpoint stores the fields separately from generated plans. Select the recommendation to test subsequent Semester Agent questions about the saved plan. Use **View trace** under a response and expand a stage to inspect its recorded context and outputs. Recent runs persist after a refresh, and the JSON remains available under `traces/`.
+Open [localhost:8000](http://127.0.0.1:8000). Fill out the profile or click **Load example**, select **Save Profile**, then ask **Plan my schedule** in chat. The profile endpoint stores the fields separately from generated plans. Ask follow-up questions in the same chat as soon as a schedule is generated. Select the recommendation to make it the saved schedule for future chats. Use **View trace** under a response and expand a stage to inspect its recorded context and outputs. Recent runs persist after a refresh, and the JSON remains available under `traces/`.
 
 The local workspace uses demo data and offline chat routing by default. Start with `--live-catalog` for public Columbia and CULPA data, and add `--openai-chat` when you want submitted chat messages routed through OpenAI. The local server binds to loopback and uses a separate SQLite file, `.planner/web-test.sqlite3`. It does not require Supabase or enable Google connections. The main FastAPI server still requires normal authentication.
 
@@ -145,3 +145,20 @@ The frontend reads `X-Planner-Run-ID` from each response and fetches `GET /v1/tr
 
 
 Upload one PDF or image (up to 12 MB) under **Upload Transcript**. Selectable PDF text is extracted locally. Scans and photos use Apple Vision on macOS (with Swift installed) or Tesseract on other hosts, with Poppler for scanned PDFs. The review list lets the student correct codes and confirm which courses are completed before saving. Transcript files, raw OCR output, and grades are not stored or sent to OpenAI. The saved profile includes reviewed course codes. School and major accept names such as SEAS and Computer Science, while the planner still supports the current SEAS CS catalog. The form applies a 12-credit minimum for a full-time plan.
+
+
+## Compare a schedule with One Shot
+
+After the planner returns a schedule, click **One Shot** in the sidebar to request a single structured model response. It gets the same term snapshot, published requirements, preferences, and availability. The response shows any deterministic validation failures. The baseline is generated on demand and saved with the plan and candidate.
+
+Click **Evaluate** to send two anonymized schedules in randomized order to the separate Blind Schedule Judge. The judge receives both sets of sections, the original student constraints, matching CULPA evidence, Columbia degree rules, and applicable, explicitly anecdotal community evidence. It never receives either generator’s reasoning or identity. The UI shows both schedules, 1–10 scores and reasons per criterion, and the evidence used. Calendar fit is 30%, workload 25%, degree progression 25%, and preferences 20%. No known calendar data is marked unverified. A failed hard constraint prevents that schedule from winning. One judge run is a single comparison; use multiple profiles and busy-block scenarios to evaluate the system across students.
+
+**One Shot** and **Evaluate** require OpenAI even when chat uses deterministic routing. Set `PLANNER_EVALUATION_MODEL` to choose a model for both or use the configured default. Both actions record their own traces.
+
+## Store and use a schedule
+
+Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for access token verification, and `PLANNER_CATALOG_DATABASE_URL` to a TLS-verified Postgres connection for the backend. On IPv4 hosts, use the Supabase session pooler connection string. The authenticated service stores preferences, draft recommendations, and selected schedules in the private `planner` schema. The student row is created from the verified Supabase UUID. Any prior selection for that term is archived when a new selection is approved. Keep the SQLite volume for chats, traces, frozen planning evidence, and comparison history.
+
+To test the Semester Agent, ask “What classes do I have on Tuesday?”, “Who teaches my courses?”, “What is the workload for my schedule?”, or “Draft an email to my Advanced Programming professor asking about office hours.” Course and policy answers include source references when available.
+
+Selecting a verified schedule enables the calendar preview. For writes, configure `GOOGLE_CALENDAR_WRITE_CLIENT_ID`, `GOOGLE_CALENDAR_WRITE_CLIENT_SECRET`, `GOOGLE_CALENDAR_WRITE_REDIRECT_URI` pointing to `/v1/calendar/write/callback`, and `PLANNER_TOKEN_ENCRYPTION_KEY`. Calendar write consent is separate from Google sign-in and from Calendar FreeBusy. The backend only writes meetings from the approved preview to the primary calendar. Retry the same approval if some events fail. Stable event IDs prevent duplicate additions. For email sending, use the existing Gmail consent and exact-draft approval endpoints. A chat draft itself performs no send.
