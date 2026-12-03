@@ -31,7 +31,7 @@ from .schema import (
 from .registration import POLICY_RECORDS, REGISTRATION
 from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews
 from .storage import Conversation, PlanRecord, SQLiteStore
-from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, import_transcript
+from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
 from .workflow import PlanningWorkflow
 
@@ -383,15 +383,23 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         store.put("profiles", user, "planning", body)
         return body
 
-    @api.post("/v1/transcripts/extract")
+    @api.post("/v1/transcripts/extract", response_model_exclude_unset=True)
     async def extract_transcript(request: Request, user: Student) -> TranscriptImport:
         document = bytearray()
-        async for chunk in request.stream():
-            if len(document) + len(chunk) > MAX_TRANSCRIPT_BYTES:
-                raise HTTPException(413, "Upload one transcript up to 12 MB.")
-            document.extend(chunk)
+        try:
+            async with asyncio.timeout(15):
+                async for chunk in request.stream():
+                    if len(document) + len(chunk) > MAX_TRANSCRIPT_BYTES:
+                        raise HTTPException(413, "Upload one transcript up to 12 MB.")
+                    document.extend(chunk)
+        except TimeoutError:
+            raise HTTPException(408, "The upload took too long. Try a smaller image or PDF.") from None
+        if not document:
+            raise HTTPException(422, "The transcript file is empty.")
         try:
             return await run_in_threadpool(import_transcript, bytes(document))
+        except TranscriptTimeout as exc:
+            raise HTTPException(504, str(exc)) from None
         except TranscriptError as exc:
             raise HTTPException(422, str(exc)) from None
 

@@ -102,3 +102,5 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: #eaf0ea; ov
 .rubric-table th, .rubric-table td { border-bottom: 1px solid #e6ece4; padding: 6px; text-align: left; vertical-align: top; }
 .rubric-table small { display: block; font-weight: normal; }
 .criterion .criterion-description { padding: 3px 12px 0; color: #536960; }
+
+.transcript-progress { margin-top: 6px; overflow-wrap: anywhere; }

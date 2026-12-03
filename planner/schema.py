@@ -91,6 +91,7 @@ class TranscriptCourse(StrictModel):
 class TranscriptImport(StrictModel):
     method: Literal["pdf_text", "pdf_ocr", "image_ocr"]
     courses: list[TranscriptCourse]
+    warning: str | None = None
 
 
 class Citation(StrictModel):

@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createPortal } from 'react-dom';
 import './styles.css';
 
-async function api(path, body, { method = "POST", raw = false } = {}) {
+async function api(path, body, { method = "POST", raw = false, signal } = {}) {
   const response = await fetch(path, body === undefined ? {} : {
     method,
+    signal,
     headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
     body: raw ? body : JSON.stringify(body),
   });
@@ -225,6 +226,9 @@ function Profile({ pending, mode, planningTerms }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(null);
   const [filename, setFilename] = useState('');
+  const [readingFile, setReadingFile] = useState('');
+  const activeUpload = useRef(null);
+  useEffect(() => () => activeUpload.current?.abort(), []);
   const [loadError, setLoadError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const targetTerms = [...new Set([...planningTerms, form.term])];
@@ -278,20 +282,34 @@ function Profile({ pending, mode, planningTerms }) {
       setError('Upload one transcript up to 12 MB.');
       return;
     }
+    const controller = new AbortController();
+    activeUpload.current = controller;
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, isPdf ? 55000 : 40000);
     setBusy('uploading');
+    setReadingFile(file.name);
     try {
-      const { data } = await api('/v1/transcripts/extract', file, { raw: true });
+      const { data } = await api('/v1/transcripts/extract', file, { raw: true, signal: controller.signal });
       if (!data.courses.length) {
         setError('No course codes found. Try a clearer image or a PDF with selectable text.');
         return;
       }
       setCourses(data.courses.map(course => ({ ...course, selected: course.status === 'completed' })));
       setFilename(file.name);
-      setNotice('Review the detected courses, then save your profile.');
+      setNotice(data.warning || 'Review the detected courses, then save your profile.');
     } catch (err) {
-      setError(err.message);
+      if (timedOut) setError('Reading the transcript took too long. Try a smaller, cropped image or a PDF with selectable text.');
+      else if (controller.signal.aborted) setNotice('Upload canceled.');
+      else setError(err instanceof TypeError ? 'Could not reach the transcript reader. Check the connection and retry.' : err.message);
     } finally {
+      window.clearTimeout(timeout);
+      activeUpload.current = null;
       setBusy(null);
+      setReadingFile('');
     }
   }
 
@@ -336,7 +354,10 @@ function Profile({ pending, mode, planningTerms }) {
             disabled={!loaded || !!busy} aria-describedby="transcript-help" />
         </label>
         <p className="muted" id="transcript-help">One PDF or image, up to 12 MB.</p>
-        {busy === 'uploading' && <p role="status" className="muted">Reading transcript…</p>}
+        {busy === 'uploading' && <div className="transcript-progress">
+          <p role="status" className="muted">Reading {readingFile} locally. Images and scanned PDFs take longer.</p>
+          <button className="text-button" type="button" onClick={() => activeUpload.current?.abort()}>Cancel upload</button>
+        </div>}
         {courses.length > 0 && <details className="notes transcript-review" open={!!filename}>
           <summary>Review courses ({courses.filter(course => course.selected).length} selected)</summary>
           {filename && <p className="muted transcript-name">{filename}</p>}
