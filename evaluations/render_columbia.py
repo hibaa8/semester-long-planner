@@ -53,8 +53,9 @@ def render(data, first_pass=None):
         f"{mean(r['judge']['one_shot']['score'] for r in rows):.2f} |",
         f"| Wins among the {len(both_valid)} pairs where both passed | {both_win['Planner']} | {both_win['One Shot']} |",
         "",
-        f"{wins['Tie']} ties and {wins['Neither']} cases where neither schedule passed. "
-        f"{both_win['Tie']} of the pairs where both passed were ties.",
+        f"{wins['Tie']} ties and {wins['Neither']} cases where neither schedule passed." + (
+            f" {both_win['Tie']} of the pairs where both passed were ties." if both_valid else
+            " The win count follows from validation because no pair had two eligible schedules."),
         "",
         "| Major | Planner passes | One Shot passes |",
         "|---|---:|---:|",
@@ -72,6 +73,10 @@ def render(data, first_pass=None):
                       "The Validator still independently checked each completed schedule."])
     lines.extend([
         "",
+        "A pre-release comparison surfaced a Political Science proposal that relied on seminars requiring "
+        "instructor permission. The final validation treats unverified seminar permission as a hard failure. "
+        "The same restriction applies to the covered Psychology seminar ranges.",
+        "",
         "## Method",
         "",
         "Each case gives both systems the same term, synthetic completed courses, academic year, planned graduation, "
@@ -83,8 +88,8 @@ def render(data, first_pass=None):
         "The judge scored calendar fit (30%), workload (25%), degree progression (25%) and preferences (20%). "
         "A hard failure caps the score at 4/10 and disqualifies the schedule from winning. A missing planner "
         "proposal is an empty schedule for validation and judging, with its search failure recorded separately. "
-        "The pass rate measures checks implemented in this app. Judge scores measure model preference and "
-        "are not independently labeled accuracy or graduation certification.",
+        "The pass rate measures checks implemented in this app. Judge scores measure model preference "
+        "and hard-check penalties. Independent accuracy labels and graduation certification were outside this run.",
         "",
         f'The hosted catalog was read from Supabase. Its observation timestamp was `{rows[0]["catalog_observed_at"]}`. '
         f'The review lookup considered {metadata["review_pairs"]} distinct course/instructor pairs. Providers sometimes '
@@ -137,8 +142,9 @@ def render(data, first_pass=None):
         safe = lambda reason: " ".join(reason.split()).replace("|", r"\|")
         lines.append(f"| {name} | {a['score']}/10 · {safe(a['reason'])} | {b['score']}/10 · {safe(b['reason'])} |")
     lines.extend(["", "## Limits and reproduction", "",
-                  "- Three majors, twenty profiles, one term, one judge per profile. Results cannot estimate general accuracy "
-                  "across all Columbia majors or future terms.",
+                  "- Three majors, twenty profiles, one term and one judge per profile. The planner was improved using these "
+                  "same cases, so the final numbers describe a development benchmark. General accuracy requires "
+                  "separate held-out profiles and independent labels.",
                   "- Rule coverage includes selected requirements and progression. School-wide degree audits, full major "
                   "subfields, credit overlaps, advisor exceptions, final exams, live seat guarantees and permission-based "
                   "sections require additional verification. Passing the validator means passing its implemented checks.",

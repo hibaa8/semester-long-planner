@@ -1,0 +1,72 @@
+# Semester Planner system and evaluation
+
+## Storage
+
+The signed-in backend uses Supabase Postgres in the `course-assistant` project's private `planner` schema. Select **planner** in the [Supabase Table Editor](https://supabase.com/dashboard/project/xforbxaqhicjolgdgvxx/editor?schema=planner). The backend verifies the Supabase Auth bearer token before using the student's UUID. The local loopback demo and offline tests have separate SQLite stores and synthetic identities. Existing demo records stayed on disk. A hosted smoke test with the existing synthetic student verified that the normal planning endpoint wrote the draft, conversation and trace to Supabase (trace `ab591a23-c826-4a4a-9880-64703cd77eb5`).
+
+| Table | Keys and relationships | Purpose |
+|---|---|---|
+| `planner.users` | UUID primary key references `auth.users.id` | Links a verified Supabase Auth user to the planner. |
+| `planner.preferences` | `user_id` is both primary key and foreign key to `planner.users` | School, major, year, target and graduation terms, credit cap, interests and reviewed completed course codes. |
+| `planner.courses` | Primary key `course_key` | Registrar course identifier, course code, title and department. |
+| `planner.classes` | Primary key `(term_code, call_number)`. Foreign key `course_key` | Term-specific sections and observed enrollment, credits, instructors, meetings and source timestamp. |
+| `planner.schedules` | Primary key `id`, foreign key `user_id`, unique `(id, user_id, term_code)` | Draft, selected and archived plans. A partial unique index allows one selected schedule per student and term. |
+| `planner.schedule_classes` | Primary key `(schedule_id, call_number)`. Foreign keys `(schedule_id, user_id, term_code)` and `(term_code, call_number)` | Ordered selected sections and the section details used in the plan. The composite keys enforce a consistent student and term. |
+| `planner.run_state` | Primary key `seq`, unique `(kind, owner, record_id)` | Server-only state for conversations, run traces, schedule snapshots and revisions, semester events, One Shot proposals and Google consent state. |
+
+Enrollment observations are snapshots. CULPA is queried as needed. Run snapshots retain the limited evidence used to explain a recommendation. The app processes transcript uploads locally and stores the reviewed course codes on profile save. Original transcript files and grades stay out of the database. The normalized student and schedule tables use the verified Auth UUID. Browser clients reach these through FastAPI. The schema and operational table have RLS enabled and direct client access revoked. The [initial migration](../supabase/migrations/20261203032715_planner_catalog.sql) and [run-state migration](../supabase/migrations/20261203085438_planner_run_state.sql) are the executable definitions.
+
+## Agents, skills and tools
+
+| Agent or stage | Implemented skills | Tools and data | Output |
+|---|---|---|---|
+| Triage | Classify new planning, existing-schedule changes, semester help and policy requests | Structured OpenAI classification or deterministic routing. Reads conversation state and the policy index. | Typed route and explicit preferences. |
+| Preferences | Collect missing fields and order potentially relevant sections | Profile and reviewed course history, current term snapshot, Columbia Bulletin requirement groups | Ordered course groups and a validated planning request. |
+| Scheduling | Generate up to ten section combinations within the search budget | Postgres snapshot through the Directory adapter, published section and prerequisite data, manual availability or authorized Google FreeBusy | Candidate schedules with section IDs. |
+| Validator | Check offered status, credits, prerequisites, repeats, linked sections, meeting and calendar conflicts and explicit course-count or start-time constraints | Deterministic Python checks against canonical section records and student constraints | Valid candidates and machine-readable rejection codes. |
+| Teacher | Match reviews against both course code and instructor and attach evidence to valid candidates | CULPA course search, professor search and filtered review API. Departmental/catalog instructor names appear even when coverage is sparse. | Per-section instructor context and coverage. |
+| Evaluation | Rank the validated schedules and explain tradeoffs | Degree-progress, course-load, preference, professor and workload rubric. Revisions favor retaining courses and sections. | Recommendation, ranked alternatives and explanations. |
+| Semester | Answer questions about the saved schedule, policies, office hours, deadlines, workload and drafts | Selected plan and semester events, Columbia policy index, email drafting, approval-gated Gmail and Calendar endpoints | Grounded guidance and previewable actions. |
+| One Shot | Propose one schedule in a single model response | Same term snapshot and constraints with a bounded catalog payload. Uses the shared Validator after generation. | Proposed section IDs, rationale and any validation failures. |
+| Blind Schedule Judge | Score anonymous A/B schedules on the same rubric | Shared Bulletin evidence, course history, availability and course/instructor-matched CULPA. Includes applicable labeled community anecdotes. | Scores and reasons per criterion, validation status and winner. |
+
+These are Python skills and service adapters. They have no OpenAI SDK function-tool registrations, SDK lifecycle hooks or SDK handoffs. The app controls the calls and validates typed model outputs before using them.
+
+## Policies and hooks
+
+- **Registrar and catalog.** Plans use verified term dates, section IDs, instructor records and published prerequisites. Unresolved prerequisites, linked requirements and instructor permission for covered Columbia College seminars are handled conservatively. The Directory API may redirect to a campus login. The backend can use the hosted catalog snapshot when that occurs.
+- **Academic guidance.** The covered major guidance comes from [Engineering Computer Science](https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/computer-science/undergraduate-programs/computer-science-bs/), [Columbia College Psychology](https://bulletin.columbia.edu/columbia-college/departments-instruction/psychology/), [Columbia College Political Science](https://bulletin.columbia.edu/columbia-college/departments-instruction/political-science/) and [College academic regulations](https://bulletin.columbia.edu/columbia-college/regulations/). This run validates term schedules and encodes selected requirement groups. Graduation certification, overrides, cohort exceptions and complete subfield and elective audits require separate review.
+- **Trace middleware.** On traced POSTs, creates a run ID, binds it to the authenticated user, and saves a JSON report. Spans capture agent summaries, provider outcomes, rejection codes, scores and model usage. Local trace files are written under `traces/` when configured. Provider secrets, raw transcripts and calendar event content stay out of traces.
+- **Write and approval hooks.** Plan selection revalidates before storing the selection. A revision first checks earlier candidates, then regenerates when needed. Gmail and Calendar writes require separate OAuth grants and approval of the exact preview. Calendar exports use deterministic IDs so retries can recognize events already created.
+
+## Example from the authenticated Spring 2027 run
+
+Trace `f1765763-b911-49d2-a2b4-355869880309` came from a synthetic sophomore in SEAS Computer Science. The profile had completed introductory programming, data structures, Engineering computing and Calculus I–II. The student wanted AI and machine learning and capped the schedule at 18 credits.
+
+| Stage | Recorded activity |
+|---|---|
+| Triage and Preferences Intake | Read the verified user's profile and routed “Plan my schedule” to planning. |
+| Preferences | Read six Columbia Bulletin pages successfully, combined 15 requirement groups with student history, and ranked 79 course groups. The Directory API redirected, so the app read the hosted Spring 2027 snapshot. |
+| Scheduling | Used 27 eligible section records to build ten schedules. No availability blocks were supplied in this example. |
+| Validator | Accepted six. Rejected four for overlapping sections. |
+| Teacher | Looked up ten section records in CULPA and matched ten reviews across three sections. Retained all six valid candidates for evaluation. |
+| Evaluation and persistence | Selected the 17-credit candidate below. Its weighted planner score was 6.95/10, compared with 6.63 for the runner-up. Supabase stored the plan under the synthetic student. |
+
+| Chosen course | Instructor | Why it was selected |
+|---|---|---|
+| COMS W3157 Advanced Programming | Brian Borowski | CS core after Data Structures. Four matching CULPA reviews. |
+| COMS W3203 Discrete Mathematics | Adam H. Cannon | CS core. |
+| MATH UN2015 Linear Algebra and Probability | Tommaso M. Botta | Can satisfy both the linear algebra and probability/statistics requirements, with credits counted once. |
+| COMS W4170 User Interface Design | Lydia Chilton | Upper-level CS coursework. Four matching CULPA reviews. |
+| STAT GU4001 Introduction to Probability and Statistics | Banu Baydil | Additional quantitative coursework within the 18-credit cap. Two matching CULPA reviews. |
+
+The recommendation earned 94% on degree progress, 100% on course load, and 65% on the instructor component. The run recorded 0% on direct interest matching and insufficient evidence to score the workload component. The recommendation therefore advanced core coursework while leaving the stated AI interest unfulfilled in this term. The rubric normalizes available weighted components.
+
+## Implementation map
+
+- Agent routing and semester guidance are in [chat.py](../planner/chat.py). Candidate construction, validation, professor enrichment and ranking are in [workflow.py](../planner/workflow.py).
+- [sources.py](../planner/sources.py) and [programs.py](../planner/programs.py) resolve term and program evidence. [directory.py](../planner/directory.py) normalizes section observations. [comparison.py](../planner/comparison.py) runs One Shot and the blind judge.
+- [api.py](../planner/api.py) applies identity and approval checks. [storage.py](../planner/storage.py) and [catalog.py](../planner/catalog.py) handle operational and relational persistence. [tracing.py](../planner/tracing.py) records the run summaries.
+- Supabase's advisor reports the intentional absence of browser RLS policies on the private catalog and run-state tables. It separately reports that the project's leaked-password protection is disabled. [Supabase password security](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection)
+
+See the [20-case evaluation](columbia-evaluation.md) for side-by-side schedules, scores, limitations and reproduction instructions.
