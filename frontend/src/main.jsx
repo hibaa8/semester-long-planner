@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import Login from './components/Login.jsx';
+import { createAuthClient } from './supabaseClient.js';
 import './styles.css';
 
 let accessToken = null;
@@ -593,7 +595,7 @@ function runLabel(operation) {
   return runLabels[operation] || 'Planner run';
 }
 
-function App({ uploadConfig, onSignOut }) {
+function App({ uploadConfig, onSignOut, accountEmail }) {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -655,7 +657,10 @@ function App({ uploadConfig, onSignOut }) {
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
           onClick={() => { setConversation(null); setTurns([]); setSelectedPlan(null); }}>New chat</button>
-        {onSignOut && <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>}
+        {onSignOut && <div className="account">
+          {accountEmail && <span className="mode account-email" title={accountEmail}>{accountEmail}</span>}
+          <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>
+        </div>}
       </div>
     </header>
     {backendError && <p role="alert" className="error">{backendError}</p>}
@@ -717,7 +722,6 @@ function SessionGate() {
   const [client, setClient] = useState(null);
   const [session, setSession] = useState(undefined);
   const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
   useEffect(() => {
     let subscription;
     let active = true;
@@ -725,9 +729,8 @@ function SessionGate() {
       if (!active) return;
       setConfig(data);
       if (data.sign_in_required) {
-        const { createClient } = await import('@supabase/supabase-js');
+        const authClient = await createAuthClient(data);
         if (!active) return;
-        const authClient = createClient(data.supabase_url, data.supabase_key, { auth: { flowType: 'pkce' } });
         setClient(authClient);
         const result = authClient.auth.onAuthStateChange((_, nextSession) => {
           accessToken = nextSession?.access_token || null;
@@ -739,21 +742,8 @@ function SessionGate() {
     return () => { active = false; subscription?.unsubscribe(); accessToken = null; };
   }, []);
 
-  async function signIn() {
-    setBusy(true);
-    setError('');
-    try {
-      const { error: issue } = await client.auth.signInWithOAuth({
-        provider: 'google', options: { redirectTo: new URL('/', window.location.origin).toString() },
-      });
-      if (issue) throw issue;
-    } catch (err) {
-      setError(err.message);
-      setBusy(false);
-    }
-  }
-
   async function signOut() {
+    setError('');
     const { error: issue } = await client.auth.signOut({ scope: 'local' });
     if (issue) setError(issue.message);
   }
@@ -761,15 +751,9 @@ function SessionGate() {
   if (config && !config.sign_in_required) return <App uploadConfig={config} />;
   if (session) return <>
     {error && <p className="shell error" role="alert">{error}</p>}
-    <App key={session.user.id} uploadConfig={config} onSignOut={signOut} />
+    <App key={session.user.id} uploadConfig={config} onSignOut={signOut} accountEmail={session.user.email} />
   </>;
-  return <main className="shell sign-in">
-    <h1>Semester Planner</h1>
-    {client && session === null
-      ? <button className="primary" onClick={signIn} disabled={busy}>{busy ? 'Connecting…' : 'Sign in with Google'}</button>
-      : !error && <p role="status">Loading planner…</p>}
-    {error && <p role="alert" className="error">{error}</p>}
-  </main>;
+  return <Login client={client} ready={Boolean(client) && session === null} startupError={error} />;
 }
 
 createRoot(document.getElementById('root')).render(<SessionGate />);

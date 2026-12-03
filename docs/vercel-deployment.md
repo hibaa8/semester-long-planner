@@ -9,6 +9,8 @@ The student planner runs as one FastAPI app with the compiled React UI on the sa
 3. Use a Supabase database with the planner schema and a seeded Spring 2027 course catalog. For an existing planner database, apply `20261203202036_add_coursework_preferences.sql` before deploying the app. For a new database, apply all SQL migrations under `supabase/migrations/` in version order. The catalog importer can load a saved Course Directory export if the live endpoint redirects to Columbia sign-in. See [database schema and catalog behavior](planner-system.md).
 4. Enable the Google provider in Supabase Auth. Set the Supabase Site URL to your deployed app URL and allow that exact origin with a trailing slash as a redirect URL. Register the Supabase project’s Google callback URL in your Google OAuth client and enter its credentials in Supabase. Add preview origins individually if you need preview logins. [Google OAuth setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 
+The React login screen reads the project URL and publishable key from the backend’s session configuration. Google Calendar uses a separate consent flow.
+
 | Environment variable | Value |
 |---|---|
 | `SUPABASE_URL` | HTTPS Supabase project URL |
@@ -20,6 +22,6 @@ The browser receives only the Supabase URL and publishable key. The backend veri
 
 ## Check the deployment
 
-After deployment, open `/health` and check that it reports `live_catalog: true`. At the app URL, sign in with Google, save a profile with workflow and workload preferences, and ask for a plan. Check that the chosen preferences and evidence appear in **Score and alternatives**. Open and download a trace, then refresh and confirm the saved profile remains available.
+After deployment, open `/health` and check that it reports `live_catalog: true`. At the app URL, sign in with Google and confirm the account email appears on desktop. Save a profile with a workload preference and ask for a plan. Check that the preference and evidence appear in **Score and alternatives**. Open and download a trace, refresh to confirm the saved profile remains available, then sign out to check that the login screen returns.
 
 The hosted app persists traces in Supabase. Local trace files are available through the localhost runner. Vercel Hobby accepts request bodies up to 4.5 MB, so the hosted transcript control accepts PDFs with selectable text up to 4 MB. The localhost runner supports the larger file limit and OCR for images and scans. [Vercel function limits](https://vercel.com/docs/functions/limitations)
