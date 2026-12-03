@@ -250,6 +250,7 @@ function termLabel(value) {
 function Profile({ pending, mode, planningTerms, uploadConfig }) {
   const [form, setForm] = useState(defaults);
   const [courses, setCourses] = useState([]);
+  const [manualCodes, setManualCodes] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(null);
@@ -296,6 +297,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
     setCourses(mode === 'live' ? ['COMS W1004', 'COMS W3134', 'ENGI E1006', 'MATH UN1101', 'MATH UN1102']
       .map(code => ({ code, selected: true })) : []);
     setFilename('');
+    setManualCodes('');
     setNotice('');
     setError('');
   }
@@ -343,9 +345,22 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
 
   async function submit(event) {
     event.preventDefault();
-    setBusy('saving');
     setNotice('');
     setError('');
+    const entries = manualCodes.toUpperCase().split(/[,;\n]/).map(code => code.trim()).filter(Boolean);
+    if (entries.some(code => !/^[A-Z]{4}\s*[A-Z]{1,2}\s*\d{4}$/.test(code))) {
+      setError('Enter completed course codes such as COMS W1004, COMS W3134.');
+      return;
+    }
+    const courseKey = code => code.toUpperCase().replace(/\s+/g, '');
+    const entered = new Map(entries.map(code => {
+      const key = courseKey(code);
+      return [key, `${key.slice(0, 4)} ${key.slice(4)}`];
+    }));
+    const updatedCourses = courses.map(course => entered.delete(courseKey(course.code))
+      ? { ...course, selected: true } : course);
+    updatedCourses.push(...Array.from(entered.values(), code => ({ code, selected: true })));
+    setBusy('saving');
     try {
       await api('/v1/profile', {
         ...form,
@@ -355,8 +370,10 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
         preferred_workload: form.preferred_workload || null,
-        completed_course_codes: courses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
+        completed_course_codes: updatedCourses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
+      setCourses(updatedCourses);
+      setManualCodes('');
       setLoadError('');
       setNotice('Profile saved. Say “Plan my schedule” in chat.');
     } catch (err) {
@@ -385,6 +402,13 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         </label>
         <p className="muted" id="transcript-help">{uploadConfig.transcript_ocr
           ? 'One PDF or image, up to 12 MB.' : 'One PDF with selectable text, up to 4 MB.'}</p>
+        <details className="notes">
+          <summary>Enter completed course codes manually</summary>
+          <label>Course codes, separated by commas
+            <input value={manualCodes} onChange={event => { setManualCodes(event.target.value); setNotice(''); }}
+              placeholder="COMS W1004, COMS W3134" maxLength={3500} disabled={!loaded || !!busy} />
+          </label>
+        </details>
         {busy === 'uploading' && <div className="transcript-progress">
           <p role="status" className="muted">Reading {readingFile} locally. Images and scanned PDFs take longer.</p>
           <button className="text-button" type="button" onClick={() => activeUpload.current?.abort()}>Cancel upload</button>
