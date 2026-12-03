@@ -157,7 +157,7 @@ Click **Evaluate** to send two anonymized schedules in randomized order to the s
 
 ## Store and use a schedule
 
-Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for access token verification, and `PLANNER_CATALOG_DATABASE_URL` to a TLS-verified Postgres connection for the backend. On IPv4 hosts, use the Supabase session pooler connection string. The authenticated service stores preferences, draft recommendations, and selected schedules in the private `planner` schema. The student row is created from the verified Supabase UUID. Any prior selection for that term is archived when a new selection is approved. Keep the SQLite volume for chats, traces, frozen planning evidence, and comparison history.
+Set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for access token verification, and `PLANNER_CATALOG_DATABASE_URL` to a TLS-verified Postgres connection for the backend. On IPv4 hosts, use the Supabase session pooler connection string. Set `PLANNER_CATALOG_SSLROOTCERT` to the root certificate downloaded from the project’s Database Settings when its CA is absent from the system bundle. The authenticated service stores preferences, draft recommendations, and selected schedules in the private `planner` schema. The student row is created from the verified Supabase UUID. Any prior selection for that term is archived when a new selection is approved. Keep the SQLite volume for chats, traces, frozen planning evidence, and comparison history.
 
 To test the Semester Agent, ask “What classes do I have on Tuesday?”, “Who teaches my courses?”, “What is the workload for my schedule?”, or “Draft an email to my Advanced Programming professor asking about office hours.” Course and policy answers include source references when available.
 

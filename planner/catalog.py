@@ -101,7 +101,7 @@ class CatalogDatabase:
         settings = {"sslmode": self.sslmode, "connect_timeout": 5}
         if self.sslmode == "verify-full":
             import certifi
-            settings["sslrootcert"] = certifi.where()
+            settings["sslrootcert"] = os.getenv("PLANNER_CATALOG_SSLROOTCERT") or certifi.where()
         return psycopg2.connect(self.dsn, **settings)
 
     def save_preferences(self, owner, profile):
