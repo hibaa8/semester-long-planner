@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Security
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -16,12 +17,13 @@ from .chat import ChatRouter, PreferencesIntake, SemesterAgent
 from .fixture import demo_snapshot
 from .mail import draft_email, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, RepairInput,
-    ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot,
+    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, ProfileSettings, RepairInput,
+    ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
-from .sources import LivePlanner
+from .sources import LivePlanner, TERM_DATES
 from .storage import Conversation, PlanRecord, SQLiteStore
+from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
 from .workflow import PlanningWorkflow
 
@@ -68,7 +70,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     origins = [value.strip() for value in os.getenv("PLANNER_CORS_ORIGINS", "").split(",") if value.strip()]
     if origins:
         api.add_middleware(CORSMiddleware, allow_origins=origins,
-                           allow_methods=["GET", "POST", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+                           allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"],
                            expose_headers=["X-Planner-Run-ID"])
 
     snapshot_path = os.getenv("PLANNER_SNAPSHOT_FILE")
@@ -229,9 +231,31 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(404, "Trace not found.")
         return report
 
+    @api.get("/v1/profile")
+    async def read_profile(user: Student) -> ProfileSettings | None:
+        return store.get("profiles", user, "planning")
+
+    @api.put("/v1/profile")
+    async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
+        store.put("profiles", user, "planning", body)
+        return body
+
+    @api.post("/v1/transcripts/extract")
+    async def extract_transcript(request: Request, user: Student) -> TranscriptImport:
+        document = bytearray()
+        async for chunk in request.stream():
+            if len(document) + len(chunk) > MAX_TRANSCRIPT_BYTES:
+                raise HTTPException(413, "Upload one transcript up to 12 MB.")
+            document.extend(chunk)
+        try:
+            return await run_in_threadpool(import_transcript, bytes(document))
+        except TranscriptError as exc:
+            raise HTTPException(422, str(exc)) from None
+
     @api.get("/health")
     async def health():
-        return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live}
+        return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
+                "planning_terms": list(TERM_DATES) if use_live else [snapshot.term]}
 
     @api.post("/v1/plans")
     async def create_plan(body: PlanInput, user: Student) -> ScheduleResult | Blocked:
@@ -380,13 +404,26 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
         if intent is not None:
             if intent.action == "planning":
-                with span("agent", "Preferences Agent", context={"draft_fields_present": sorted(conversation.draft)}), span(
-                    "skill", "Collect planning inputs", context={"required_fields": list(intake.required)}
-                ) as details:
-                    conversation.draft, outcome = intake.draft(intent, conversation.draft)
-                    details["missing_fields"] = getattr(outcome, "fields", [])
-                if isinstance(outcome, PlanInput):
-                    inputs = outcome
+                with span("agent", "Preferences Agent", context={"draft_fields_present": sorted(conversation.draft)}):
+                    with span("tool", "Read saved planning profile") as details:
+                        saved = store.get("profiles", user, "planning")
+                        details["profile_found"] = saved is not None
+                    if saved is not None:
+                        outcome = saved.to_plan_input()
+                        if outcome is None:
+                            outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
+                                "Your profile is saved. Schedule planning currently supports Computer Science in "
+                                "Columbia Engineering (SEAS)."
+                            ))
+                        else:
+                            with span("skill", "Use saved profile"):
+                                inputs = outcome
+                    else:
+                        with span("skill", "Collect planning inputs", context={"required_fields": list(intake.required)}) as details:
+                            conversation.draft, outcome = intake.draft(intent, conversation.draft)
+                            details["missing_fields"] = getattr(outcome, "fields", [])
+                        if isinstance(outcome, PlanInput):
+                            inputs = outcome
             elif intent.action == "unsupported":
                 outcome = Message(message="I can help with academic planning and semester logistics.")
             else:

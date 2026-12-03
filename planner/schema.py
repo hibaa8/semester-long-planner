@@ -56,6 +56,42 @@ class PlanInput(StrictModel):
     google_calendar_ids: list[Annotated[str, Field(min_length=1, max_length=255)]] = Field(default_factory=list, max_length=10)
 
 
+class ProfileSettings(StrictModel):
+    school: ShortText
+    major: ShortText
+    term: Annotated[str, Field(pattern=r"^20\d{2}-(spring|summer|fall)$")]
+    graduation_term: Annotated[str, Field(pattern=r"^20\d{2}-(spring|summer|fall)$")]
+    year: int = Field(ge=1, le=8)
+    max_credits: float = Field(ge=12, le=21)
+    interests: list[ShortText] = Field(default_factory=list, max_length=20)
+    completed_course_codes: list[Code] = Field(default_factory=list, max_length=200)
+
+    def to_plan_input(self) -> PlanInput | None:
+        school = "".join(self.school.casefold().split())
+        major = "".join(self.major.casefold().split())
+        seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
+                          "fufoundationschoolofengineeringandappliedscience"}
+        cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
+        if not (seas and cs):
+            return None
+        return PlanInput(term=self.term, profile=Profile(
+            major="SEAS-CS-BS", year=self.year, graduation_term=self.graduation_term,
+            min_credits=12, max_credits=self.max_credits, interests=self.interests,
+            completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
+        ))
+
+
+class TranscriptCourse(StrictModel):
+    code: Code
+    title: ShortText | None = None
+    status: Literal["completed", "not_completed", "review"]
+
+
+class TranscriptImport(StrictModel):
+    method: Literal["pdf_text", "pdf_ocr", "image_ocr"]
+    courses: list[TranscriptCourse]
+
+
 class Citation(StrictModel):
     id: str
     kind: Literal["section", "requirement", "review", "policy"]
