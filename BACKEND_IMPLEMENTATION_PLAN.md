@@ -111,6 +111,8 @@ The filtering rule from the later design decision is implemented. Scheduling gen
 
 ## Routing and agent inventory
 
+![Planner workflow showing Triage routes, schedule validation, instructor evidence, and final selection](docs/planner-workflow.svg)
+
 Triage routes a request for a new schedule to Preferences. A request about managing, reviewing, or repairing courses the student has already chosen goes to the Semester Agent. The router receives a flag for whether the student has selected a schedule in the app. If the student selected courses elsewhere, they can still ask for semester help, but they need to identify those courses. Creating a plan or requesting a repair never changes the selected schedule. A structured repair proposal runs the same planning pipeline and requires separate approval.
 
 | Role | Current skills and tools | Output |

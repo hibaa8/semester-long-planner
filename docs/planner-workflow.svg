@@ -1,0 +1,369 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="828pt" height="648pt" viewBox="0 0 828 648" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-02T21:50:34.628647</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.10.0, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 648
+L 828 648
+L 828 0
+L 0 0
+z
+" style="fill: #f4f6f1"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 213.84 107.28
+Q 213.84 117 213.84 125.210654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 120.010654
+L 213.84 125.210654
+L 211.24 120.010654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 213.84 179.28
+Q 213.84 192.6 213.84 204.410654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 199.210654
+L 213.84 204.410654
+L 211.24 199.210654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 381.6 152.64
+Q 436.32 152.64 489.530654 152.64
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 484.330654 150.04
+L 489.530654 152.64
+L 484.330654 155.24
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 213.84 258.48
+Q 213.84 267.48 213.84 274.970654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 269.770654
+L 213.84 274.970654
+L 211.24 269.770654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 213.84 329.04
+Q 213.84 338.04 213.84 345.530654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 340.330654
+L 213.84 345.530654
+L 211.24 340.330654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 213.84 405.36
+Q 213.84 417.6 213.84 428.330654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 423.130654
+L 213.84 428.330654
+L 211.24 423.130654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 381.6 376.56
+Q 436.32 376.56 489.530654 376.56
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 484.330654 373.96
+L 489.530654 376.56
+L 484.330654 379.16
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 213.84 482.4
+Q 213.84 491.4 213.84 498.890654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 493.690654
+L 213.84 498.890654
+L 211.24 493.690654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 213.84 552.96
+Q 213.84 561.96 213.84 569.450654
+" clip-path="url(#p5b0985a4b9)" style="fill: none; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+    <path d="M 216.44 564.250654
+L 213.84 569.450654
+L 211.24 564.250654
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #54766c; stroke: #54766c; stroke-width: 1.35; stroke-linecap: round"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 27px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="46.08" y="42.730312" transform="rotate(-0 46.08 42.730312)">Semester Planner workflow</text>
+   </g>
+   <g id="patch_11">
+    <path d="M 55.44 107.28
+L 372.24 107.28
+Q 381.6 107.28 381.6 97.92
+L 381.6 64.08
+Q 381.6 54.72 372.24 54.72
+L 55.44 54.72
+Q 46.08 54.72 46.08 64.08
+L 46.08 97.92
+Q 46.08 107.28 55.44 107.28
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #ffffff; stroke: #c5d5ca; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 55.44 179.28
+L 372.24 179.28
+Q 381.6 179.28 381.6 169.92
+L 381.6 136.08
+Q 381.6 126.72 372.24 126.72
+L 55.44 126.72
+Q 46.08 126.72 46.08 136.08
+L 46.08 169.92
+Q 46.08 179.28 55.44 179.28
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #e0eee5; stroke: #86ad99; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 55.44 258.48
+L 372.24 258.48
+Q 381.6 258.48 381.6 249.12
+L 381.6 215.28
+Q 381.6 205.92 372.24 205.92
+L 55.44 205.92
+Q 46.08 205.92 46.08 215.28
+L 46.08 249.12
+Q 46.08 258.48 55.44 258.48
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #ffffff; stroke: #c5d5ca; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 55.44 329.04
+L 372.24 329.04
+Q 381.6 329.04 381.6 319.68
+L 381.6 285.84
+Q 381.6 276.48 372.24 276.48
+L 55.44 276.48
+Q 46.08 276.48 46.08 285.84
+L 46.08 319.68
+Q 46.08 329.04 55.44 329.04
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #ffffff; stroke: #c5d5ca; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 55.44 405.36
+L 372.24 405.36
+Q 381.6 405.36 381.6 396
+L 381.6 356.4
+Q 381.6 347.04 372.24 347.04
+L 55.44 347.04
+Q 46.08 347.04 46.08 356.4
+L 46.08 396
+Q 46.08 405.36 55.44 405.36
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #f8f1e1; stroke: #cfb782; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 55.44 482.4
+L 372.24 482.4
+Q 381.6 482.4 381.6 473.04
+L 381.6 439.2
+Q 381.6 429.84 372.24 429.84
+L 55.44 429.84
+Q 46.08 429.84 46.08 439.2
+L 46.08 473.04
+Q 46.08 482.4 55.44 482.4
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #ffffff; stroke: #c5d5ca; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 55.44 552.96
+L 372.24 552.96
+Q 381.6 552.96 381.6 543.6
+L 381.6 509.76
+Q 381.6 500.4 372.24 500.4
+L 55.44 500.4
+Q 46.08 500.4 46.08 509.76
+L 46.08 543.6
+Q 46.08 552.96 55.44 552.96
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #ffffff; stroke: #c5d5ca; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 55.44 619.92
+L 372.24 619.92
+Q 381.6 619.92 381.6 610.56
+L 381.6 580.32
+Q 381.6 570.96 372.24 570.96
+L 55.44 570.96
+Q 46.08 570.96 46.08 580.32
+L 46.08 610.56
+Q 46.08 619.92 55.44 619.92
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #e0eee5; stroke: #86ad99; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 500.4 187.2
+L 772.56 187.2
+Q 781.92 187.2 781.92 177.84
+L 781.92 128.16
+Q 781.92 118.8 772.56 118.8
+L 500.4 118.8
+Q 491.04 118.8 491.04 128.16
+L 491.04 177.84
+Q 491.04 187.2 500.4 187.2
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #e0eee5; stroke: #86ad99; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_20">
+    <path d="M 500.4 405.36
+L 772.56 405.36
+Q 781.92 405.36 781.92 396
+L 781.92 356.4
+Q 781.92 347.04 772.56 347.04
+L 500.4 347.04
+Q 491.04 347.04 491.04 356.4
+L 491.04 396
+Q 491.04 405.36 500.4 405.36
+z
+" clip-path="url(#p5b0985a4b9)" style="fill: #f8f1e1; stroke: #cfb782; stroke-width: 1.15; stroke-linejoin: miter"/>
+   </g>
+   <g id="text_2">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="73.399594" transform="rotate(-0 59.04 73.399594)">Student request</text>
+   </g>
+   <g id="text_3">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="90.778359" transform="rotate(-0 59.04 90.778359)">Degree progress, goals, preferences, or a semester question</text>
+   </g>
+   <g id="text_4">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="145.349203" transform="rotate(-0 59.04 145.349203)">Triage Agent</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="162.778359" transform="rotate(-0 59.04 162.778359)">Route the request based on what the student wants</text>
+   </g>
+   <g id="text_6">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="224.549203" transform="rotate(-0 59.04 224.549203)">Preferences Agent</text>
+   </g>
+   <g id="text_7">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="241.978359" transform="rotate(-0 59.04 241.978359)">Collect missing details and prioritize eligible courses</text>
+   </g>
+   <g id="text_8">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="295.109203" transform="rotate(-0 59.04 295.109203)">Scheduling Agent</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="312.538359" transform="rotate(-0 59.04 312.538359)">Build up to 10 candidates using availability</text>
+   </g>
+   <g id="text_10">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="365.719594" transform="rotate(-0 59.04 365.719594)">Validator tool</text>
+   </g>
+   <g id="text_11">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(59.04 383.098359)">Check prerequisites, credits, and time conflicts.</text>
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(59.04 395.01563)">Reject invalid schedules.</text>
+   </g>
+   <g id="text_12">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="448.469203" transform="rotate(-0 59.04 448.469203)">Teacher Agent</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="465.898359" transform="rotate(-0 59.04 465.898359)">Attach instructor evidence to every valid schedule</text>
+   </g>
+   <g id="text_14">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="519.029203" transform="rotate(-0 59.04 519.029203)">Evaluation Agent</text>
+   </g>
+   <g id="text_15">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="536.458359" transform="rotate(-0 59.04 536.458359)">Score every valid schedule and select one</text>
+   </g>
+   <g id="text_16">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="59.04" y="589.639594" transform="rotate(-0 59.04 589.639594)">Student receives one recommendation</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="59.04" y="607.018359" transform="rotate(-0 59.04 607.018359)">Schedule, sources, and score breakdown</text>
+   </g>
+   <g id="text_18">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="504" y="137.429203" transform="rotate(-0 504 137.429203)">Semester Assistant Agent</text>
+   </g>
+   <g id="text_19">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(504 154.858359)">Manage existing courses and answer semester</text>
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(504 166.77563)">questions. A repair can reuse the planning workflow.</text>
+   </g>
+   <g id="text_20">
+    <text style="font-weight: 700; font-size: 12.9px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #162e29" x="504" y="365.719594" transform="rotate(-0 504 365.719594)">Student receives blockers</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 10.5px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #405851" x="504" y="383.098359" transform="rotate(-0 504 383.098359)">Explain why the search found no valid schedule.</text>
+   </g>
+   <g id="text_22">
+    <g id="patch_21">
+     <path d="M 222.717 199.1415
+L 292.803 199.1415
+L 292.803 186.7785
+L 222.717 186.7785
+z
+" style="fill: #f4f6f1"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9.6px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #405851" x="257.76" y="195.609" transform="rotate(-0 257.76 195.609)">New schedule</text>
+   </g>
+   <g id="text_23">
+    <g id="patch_22">
+     <path d="M 394.0545 150.51645
+L 478.5855 150.51645
+L 478.5855 127.40355
+L 394.0545 127.40355
+z
+" style="fill: #f4f6f1"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9.6px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(397.236 136.23405)">Existing courses</text>
+    <text style="font-weight: 500; font-size: 9.6px; font-family: 'DejaVu Sans'; fill: #405851" transform="translate(395.5905 146.98395)">or semester help</text>
+   </g>
+   <g id="text_24">
+    <g id="patch_23">
+     <path d="M 221.99925 423.7815
+L 299.28075 423.7815
+L 299.28075 411.4185
+L 221.99925 411.4185
+z
+" style="fill: #f4f6f1"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9.6px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #405851" x="260.64" y="420.249" transform="rotate(-0 260.64 420.249)">Valid schedules</text>
+   </g>
+   <g id="text_25">
+    <g id="patch_24">
+     <path d="M 399.9525 369.0615
+L 472.6875 369.0615
+L 472.6875 356.6985
+L 399.9525 356.6985
+z
+" style="fill: #f4f6f1"/>
+    </g>
+    <text style="font-weight: 500; font-size: 9.6px; font-family: 'DejaVu Sans'; text-anchor: middle; fill: #405851" x="436.32" y="365.529" transform="rotate(-0 436.32 365.529)">None are valid</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p5b0985a4b9">
+   <rect x="0" y="0" width="828" height="648"/>
+  </clipPath>
+ </defs>
+</svg>
