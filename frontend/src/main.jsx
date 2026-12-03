@@ -81,7 +81,7 @@ const plannerCriteria = {
   graduation_progress: ['Degree progress', 'Credits that apply to outstanding published requirements.'],
   course_load: ['Course load', 'How closely this schedule reaches the school’s credit and course-count targets.'],
   preference_match: ['Student preferences', 'Match to requested courses and interests.'],
-  instructor_fit: ['Professor evidence', 'Mean fit across sections with matched instructor reviews.'],
+  instructor_fit: ['Professor fit', 'Match to requested professors and teaching styles, with exact course and instructor reviews when available.'],
   workload_balance: ['Workload balance', 'Fit to the requested workload when reviews cover the schedule.'],
 };
 const rejectionText = {
@@ -455,6 +455,8 @@ function Comparison({ plan, onTrace, destination }) {
           <p>Interests: {profile.interests.join(', ') || 'None supplied'}</p>
           {profile.goals.length > 0 && <p>Goals: {profile.goals.join(', ')}</p>}
           {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
+          {!!profile.preferred_instructors?.length && <p>Preferred professors: {profile.preferred_instructors.join(', ')}</p>}
+          {!!profile.preferred_teaching_styles?.length && <p>Teaching styles: {profile.preferred_teaching_styles.join(', ')}</p>}
           {profile.earliest_start && <p>Earliest start: {profile.earliest_start}</p>}
           <p>Completed: {profile.completed_courses.join(', ') || 'None supplied'}</p>
           <p>Calendar: {judgment.evidence.calendar_coverage} · {judgment.evidence.busy_block_count} busy blocks</p>

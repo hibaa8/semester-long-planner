@@ -26,7 +26,7 @@ button, summary { cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 
-.shell { width: min(100%, 1100px); margin-inline: auto; padding-inline: 28px; padding-bottom: 28px; }
+.shell { width: min(100%, 1220px); margin-inline: auto; padding-inline: 28px; padding-bottom: 28px; }
 .topbar, .topbar-actions, .panel-heading, .result-heading {
   display: flex;
   align-items: center;
@@ -36,16 +36,19 @@ button:disabled { cursor: default; opacity: .5; }
 .topbar { min-height: 58px; border-bottom: 1px solid var(--line); }
 .topbar-actions { gap: 14px; }
 .mode { color: var(--muted); font-size: 12px; white-space: nowrap; }
-.layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; padding-top: 16px; }
 .sidebar { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
 .panel-heading { padding: 13px 0; }
 
 .chat {
   min-width: 0;
   min-height: 450px;
-  height: min(690px, calc(100dvh - 72px));
+  height: min(690px, calc(100dvh - 88px));
   display: flex;
   flex-direction: column;
+  padding: 12px 16px;
+  border: 1px solid #bdc7d6;
+  border-radius: 12px;
 }
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 20px 4px 8px 0; }
 .empty { padding: clamp(22px, 8vh, 70px) 0 20px; }
