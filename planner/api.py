@@ -23,14 +23,14 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, ChatRouter, PreferencesIntake,
+from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake,
                    SemesterAgent, local_schedule_changes, requested_term)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, ProfileSettings, RepairInput,
+    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
@@ -810,7 +810,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 intent = intent.model_copy(update={"action": "revise"})
 
         current_recommendation = (recent.selected or recent.result) if recent else None
-        requested = (requested_term(body.message) or intent.term) if intent else None
+        requested = requested_term(body.message) if intent else None
+        if intent:
+            requested = intent.term or (requested if requested != intent.graduation_term else None)
         another = bool(intent and intent.action == "revise" and ANOTHER_SCHEDULE.search(body.message))
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
                         and (updates or another) and requested in (None, recent.inputs.term)
@@ -832,6 +834,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     "Kept the existing profile and applied the requested changes."
                 )
             profile_data = recent.inputs.profile.model_dump()
+            for included, excluded, normalize in (
+                ("preferred_courses", "excluded_courses", lambda code: "".join(code.upper().split())),
+                ("preferred_instructors", "excluded_instructors", normalized_name),
+            ):
+                for field, opposite in ((included, excluded), (excluded, included)):
+                    requested_values = {normalize(value) for value in updates.get(opposite, [])}
+                    if requested_values:
+                        profile_data[field] = [value for value in profile_data[field] if normalize(value) not in requested_values]
             for field in (*REVISION_LIST_FIELDS, "avoid_weekdays"):
                 if updates.get(field):
                     updates[field] = list(dict.fromkeys([*profile_data[field], *updates[field]]))
@@ -858,10 +868,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         details["profile_found"] = saved is not None
                         agent["summary"] = (
                             "Read the saved planning profile and applied explicit chat overrides."
-                            if saved is not None else "Collected term, degree program, course history and credit limits from intake."
+                            if saved is not None else "No saved planning profile was found. Used details from this conversation."
                         )
                     explicit = requested
-                    if saved is not None:
+                    if not explicit and UNSPECIFIED_TERM.search(body.message):
+                        conversation.draft = {**conversation.draft, **updates}
+                        conversation.draft.pop("term", None)
+                        conversation.draft.setdefault("min_credits", 12)
+                        outcome = NeedsInput(fields=["term"], message="Which term should I plan for? For example, Spring 2027.")
+                        agent["summary"] = "Asked for a specific target term before generating a schedule."
+                    elif saved is not None:
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
@@ -882,12 +898,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                     outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
                     else:
                         defaults = {"term": snapshot.term, "min_credits": 12, "max_credits": 18}
-                        defaults.update(updates)
                         if explicit:
                             intent = intent.model_copy(update={"term": explicit})
                         with span("skill", "Collect planning inputs", context={"required_fields": list(intake.required)}) as details:
-                            conversation.draft, outcome = intake.draft(intent, {**defaults, **conversation.draft})
+                            conversation.draft, outcome = intake.draft(intent, {**defaults, **conversation.draft, **updates})
                             details["missing_fields"] = getattr(outcome, "fields", [])
+                            if isinstance(outcome, NeedsInput):
+                                agent["summary"] += " Asked for " + ", ".join(field.replace("_", " ") for field in outcome.fields) + "."
                         if isinstance(outcome, PlanInput):
                             inputs = outcome
             elif intent.action == "unsupported":

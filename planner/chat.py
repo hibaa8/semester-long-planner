@@ -19,10 +19,10 @@ from .sources import COURSE
 
 
 NEW_PLAN = re.compile(
-    r"\b(?:new schedule|next (?:term|semester)|(?:build|make|create|plan) (?:a |my |the )?schedule"
+    r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan) (?:a |my |the )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
-FRESH_PLAN = re.compile(r"\b(?:new schedule|next (?:term|semester)|from scratch|start over)\b", re.I)
+FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"
@@ -31,6 +31,9 @@ MANAGE_PLAN = re.compile(
 
 
 TERM = re.compile(r"\b(?:(spring|summer|fall)\s+(20\d{2})|(20\d{2})[-\s]+(spring|summer|fall))\b", re.I)
+GRADUATION = re.compile(r"\b(?:graduat(?:e|es|ing|ion)(?:\s+term)?|expected graduation)"
+                        r"\s*(?:is\s+|in\s+|by\s+|:\s*)?", re.I)
+UNSPECIFIED_TERM = re.compile(r"\b(?:next|a different|another)\s+(?:term|semester)\b", re.I)
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 ANOTHER_SCHEDULE = re.compile(r"\b(?:another|different|alternative) (?:schedule|plan)\b", re.I)
 REVISION_LIST_FIELDS = ("interests", "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
@@ -40,9 +43,39 @@ REVISION_FIELDS = (*REVISION_LIST_FIELDS, "course_count", "min_credits", "max_cr
 
 
 def requested_term(message):
-    match = TERM.search(message)
-    if match:
-        return f"{match[2] or match[3]}-{(match[1] or match[4]).lower()}"
+    graduation = graduation_match(message)
+    return next((term_value(match) for match in TERM.finditer(message)
+                 if graduation is None or match.span() != graduation.span()), None)
+
+
+def graduation_match(message):
+    return next((term for label in GRADUATION.finditer(message) if (term := TERM.match(message, label.end()))), None)
+
+
+def term_value(match):
+    return f"{match[2] or match[3]}-{(match[1] or match[4]).lower()}" if match else None
+
+
+def course_codes(text):
+    return list(dict.fromkeys(f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(text.upper())))
+
+
+def stated_course_history(message, awaiting_history):
+    if re.search(r"\b(?:no\s+(?:completed|prior)\s+(?:courses|classes)|"
+                 r"(?:haven['’]t|have not)\s+(?:taken|completed|finished)\s+(?:any\s+)?(?:courses|classes)|"
+                 r"completed (?:courses|classes)\s*:\s*(?:none|n/a))\b", message, re.I):
+        return []
+    if awaiting_history and re.fullmatch(r"\s*(?:none|no courses|n/a)[.!]?\s*", message, re.I):
+        return []
+    for history in re.finditer(r"\b(?:completed|took|taken|finished|have done)\s+"
+                              r"([^.;!?]+?)(?=\s+(?:and\s+)?(?:I(?:['’](?:m|ll))?\s|want\s|prefer\s|plan\s|am taking\s|graduate\s)|[.;!?]|$)",
+                              message, re.I):
+        if re.search(r"\b(?:not|never|haven['’]t|hadn['’]t)\s+(?:yet\s+)?$", message[:history.start()], re.I):
+            continue
+        if codes := course_codes(history[1]):
+            return codes
+    if awaiting_history and re.fullmatch(r"[\s,;.!/&]*", re.sub(r"\band\b", "", COURSE.sub("", message.upper()).lower())):
+        return course_codes(message) or None
     return None
 
 
@@ -89,7 +122,7 @@ def local_schedule_changes(message, candidate=None):
                     r"(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
     if end:
         fields["latest_end"] = time(int(end[1]) % 12 + (12 if end[3].lower() == "pm" else 0), int(end[2] or 0))
-    days = re.search(r"\b(?:avoid|no (?:classes|courses) on|keep)\s+([a-z ,]+?)(?=\s+free\b|[.;!?]|$)",
+    days = re.search(r"\b(?:avoid|no(?: (?:classes|courses) on)?|keep)\s+([a-z ,]+?)(?=\s+free\b|[.;!?]|$)",
                      message, re.I)
     if days:
         blocked = [i for i, day in enumerate(DAYS) if re.search(rf"\b{day}s?\b", days[1], re.I)]
@@ -101,14 +134,18 @@ def local_schedule_changes(message, candidate=None):
     workload = re.search(r"\b(light(?:er)?|balanced|challenging)\s+(?:course load|workload)\b", message, re.I)
     if workload and re.search(r"\b(?:want|prefer|like|aim|keep)\b", message, re.I):
         fields["preferred_workload"] = workload[1].lower().replace("lighter", "light")
-    courses = [f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(message.upper())]
+    courses = course_codes(message)
     listed = {section.course_id for section in candidate.sections} if candidate else set()
-    if courses and re.search(r"\b(?:avoid|exclude|drop|remove|not to take)\b", message, re.I):
-        fields["excluded_courses"] = list(dict.fromkeys(courses))
+    swap = re.search(r"\b(?:replace|swap|switch out)\s+(.+?)\s+(?:with|for|to)\s+(.+)",
+                     message, re.I)
+    if swap and (outgoing := course_codes(swap[1])) and (incoming := course_codes(swap[2])):
+        fields.update(excluded_courses=outgoing, preferred_courses=incoming)
+    elif courses and re.search(r"\b(?:avoid|exclude|drop|remove|not to take)\b", message, re.I):
+        fields["excluded_courses"] = courses
         if candidate and listed.intersection(courses) and re.search(r"\b(?:drop|remove)\b", message, re.I):
             fields["course_count"] = count_courses(candidate.sections) - len(listed.intersection(courses))
     elif courses and re.search(r"\b(?:add|include|take|prefer|want)\b", message, re.I):
-        fields["preferred_courses"] = list(dict.fromkeys(courses))
+        fields["preferred_courses"] = courses
         if candidate and set(courses) - listed and re.search(r"\badd\b", message, re.I):
             fields["course_count"] = count_courses(candidate.sections) + len(set(courses) - listed)
     name = re.search(r"\b(?:professor|prof\.)\s+([\w'-]+(?:\s+[\w'-]+){1,3}?)(?=\s+(?:and|for|if|please)\b|[.,!?]|$)",
@@ -277,8 +314,11 @@ class PreferencesIntake:
         values = {**previous, **intent.model_dump(exclude_none=True, exclude={"action", "policy_ids"})}
         missing = [field for field in self.required if field not in values]
         if missing:
-            return values, NeedsInput(fields=missing, message="To build your schedule, provide " +
-                                      ", ".join(item.replace("_", " ") for item in missing) + ".")
+            labels = {"major": "your school and major", "year": "your year",
+                      "completed_courses": "completed course codes (or say “none”)",
+                      "graduation_term": "when you expect to graduate"}
+            return values, NeedsInput(fields=missing, message="Tell me " +
+                                      ", ".join(labels.get(field, field.replace("_", " ")) for field in missing) + ".")
         try:
             request = PlanInput.model_validate({
                 "term": values["term"],
@@ -331,13 +371,19 @@ class ChatRouter:
     def _offline_intent(self, message, snapshot, draft, has_selected_plan):
         query = message.casefold()
         changes = local_schedule_changes(message)
+        graduation = term_value(graduation_match(message))
+        target_term = requested_term(message)
+        if target_term and TERM.fullmatch(query.strip(" .!?")) and draft.get("term") and not draft.get("graduation_term"):
+            graduation, target_term = target_term, None
         if NEW_PLAN.search(query):
             action = "planning"
         elif has_selected_plan and (changes or ANOTHER_SCHEDULE.search(query)):
             action = "revise"
         elif MANAGE_PLAN.search(query):
             action = "semester"
-        elif draft or (not has_selected_plan and any(word in query for word in ("schedule", "courses", "classes"))):
+        elif draft or TERM.fullmatch(query.strip(" .!?")) or (
+            not has_selected_plan and any(word in query for word in ("schedule", "courses", "classes"))
+        ):
             action = "planning"
         else:
             action = "semester"
@@ -354,11 +400,15 @@ class ChatRouter:
         ) if re.search(pattern, query)), None)
         year = next((number for number, label in enumerate(("freshman", "sophomore", "junior", "senior"), 1)
                      if re.search(rf"\b{label}\b", query)), None)
+        if year is None and (year_number := re.search(r"\byear\s+([1-8])\b", query)):
+            year = int(year_number[1])
         return ChatIntent.model_validate({
             **{key: None for key in ChatIntent.model_fields},
             "action": "policy" if matches else action, "policy_ids": matches,
             "year": year, "major": major,
-            "term": requested_term(message),
+            "term": target_term,
+            "graduation_term": graduation,
+            "completed_courses": stated_course_history(message, bool(draft) and "completed_courses" not in draft),
             **changes,
         })
 

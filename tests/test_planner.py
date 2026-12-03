@@ -113,6 +113,58 @@ class Api(unittest.TestCase):
         response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
         self.assertEqual(response.status_code, 401)
 
+    def test_guest_style_intake_accepts_completed_courses_and_graduation_over_multiple_turns(self):
+        self.enable_test_identity()
+        conversation = {}
+
+        def chat(message):
+            response = self.client.post("/v1/chat/messages", json={
+                "message": message, "client_message_id": str(uuid4()), **conversation,
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            data = response.json()
+            conversation["conversation_id"] = data["conversation_id"]
+            return data["result"]
+
+        self.assertEqual(chat("i want to create a schedule")["fields"],
+                         ["major", "year", "completed_courses", "graduation_term"])
+        self.assertEqual(chat("SEAS, computer science, year 2")["fields"], ["completed_courses", "graduation_term"])
+        self.assertEqual(chat("I haven't completed COMS W3157.")["fields"], ["completed_courses", "graduation_term"])
+        self.assertEqual(chat("I've completed COMS W1004 and COMS W3134.")["fields"], ["graduation_term"])
+        plan = chat("I graduate in Spring 2029.")
+        self.assertEqual(plan["type"], "schedule_result")
+        stored = self.app.state.store.get("plans", self.user, plan["plan_id"])
+        self.assertEqual(stored.inputs.term, "2027-spring")
+        self.assertEqual(stored.inputs.profile.graduation_term, "2029-spring")
+        self.assertEqual(stored.inputs.profile.completed_courses, ["COMS W1004", "COMS W3134"])
+
+        conversation.clear()
+        first = chat("Plan a schedule for Spring 2027. I'm a SEAS CS freshman. I haven't completed any courses.")
+        self.assertEqual(first["fields"], ["graduation_term"])
+        plan = chat("Spring 2030")
+        self.assertEqual(plan["type"], "schedule_result")
+        stored = self.app.state.store.get("plans", self.user, plan["plan_id"])
+        self.assertEqual(stored.inputs.profile.completed_courses, [])
+        self.assertEqual(stored.inputs.profile.graduation_term, "2030-spring")
+        self.assertEqual(stored.inputs.term, "2027-spring")
+
+    def test_asking_for_next_semester_does_not_silently_use_saved_profile_term(self):
+        self.enable_test_identity()
+        self.client.put("/v1/profile", json={
+            "school": "SEAS", "major": "Computer Science", "term": "2027-spring", "graduation_term": "2029-spring",
+            "year": 2, "max_credits": 18,
+        })
+        response = self.client.post("/v1/chat/messages", json={
+            "message": "Make a schedule for next semester", "client_message_id": str(uuid4()),
+        }).json()
+        self.assertEqual(response["result"]["fields"], ["term"])
+        self.assertIsNone(self.client.get("/v1/plans/selected").json())
+        reply = self.client.post("/v1/chat/messages", json={
+            "message": "Spring 2027", "client_message_id": str(uuid4()),
+            "conversation_id": response["conversation_id"],
+        }).json()
+        self.assertEqual(reply["result"]["type"], "schedule_result")
+
     def test_chat_selection_and_repair_are_owner_scoped_and_versioned(self):
         self.enable_test_identity()
         initial = self.client.post("/v1/chat/messages", json={

@@ -710,6 +710,12 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
                     <p>{turn.result.message}</p>
+                    {turn.result.type === 'needs_input' && <>
+                      <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
+                      {turn.result.fields?.includes('completed_courses') && <p className="muted">
+                        For example, “I completed COMS W1004 and COMS W3134,” or “I haven’t completed any courses.”
+                      </p>}
+                    </>}
                     {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
                     {turn.result.citations?.map(s => s.url && /^https?:\/\//i.test(s.url)
                       ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
