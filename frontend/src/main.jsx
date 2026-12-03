@@ -530,6 +530,7 @@ function App() {
           onClick={() => { setConversation(null); setTurns([]); }}>New chat</button></div>
         <div className="thread" aria-live="polite">
           {!turns.length && <div className="empty"><p>Save your planning profile, then ask for a schedule or start with a semester question.</p>
+            <p className="muted">The planner uses your own records and approved public academic sources.</p>
             <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
               <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
           {turns.map(turn => <article className="turn" key={turn.id}>

@@ -39,6 +39,16 @@ These are Python skills and service adapters. They have no OpenAI SDK function-t
 - **Trace middleware.** On traced POSTs, creates a run ID, binds it to the authenticated user, and saves a JSON report. Spans capture agent summaries, provider outcomes, rejection codes, scores and model usage. Local trace files are written under `traces/` when configured. Provider secrets, raw transcripts and calendar event content stay out of traces.
 - **Write and approval hooks.** Plan selection revalidates before storing the selection. A revision first checks earlier candidates, then regenerates when needed. Gmail and Calendar writes require separate OAuth grants and approval of the exact preview. Calendar exports use deterministic IDs so retries can recognize events already created.
 
+## Student privacy and source access
+
+- **One student per session.** The API derives the owner from the verified Supabase access token. It ignores caller-supplied owner headers. Conversations, plans, traces, email drafts and semester items are fetched with that owner key. Guessed IDs from another account return `404` without confirming whether a record exists. The private `planner` schema has no client grants.
+- **Refusal before retrieval.** Chat and email drafting check for explicit requests to obtain another student's information, impersonate someone, expose credentials, or retrieve restricted material. These requests receive `403` before the app reads planner context or calls OpenAI. The denial log contains a reason code. The check is a user-facing refusal layer. A request that evades wording detection still runs with the same owner-scoped data and limited tool capabilities.
+- **Fixed public sources.** Public evidence requests are restricted to the implemented Columbia Bulletin paths, the public Course Directory endpoint, and CULPA course, professor and review operations. Provider calls use HTTPS, omit session credentials and stop at redirects. A manual review lookup must match an instructor and course in the selected term’s published catalog. The planner does not visit URLs supplied in chat, sign in to campus portals, or try to bypass a login or paywall. If the public Directory redirects to Columbia login, the planner uses its stored catalog snapshot when one is available.
+- **Google permissions.** Calendar availability is limited to FreeBusy from the primary calendar of the account the student connected. Calendar writes and Gmail sends require separate consent and approval. A pasted calendar ID cannot be used to look up a classmate's availability.
+- **Student-supplied files.** The transcript upload reads the submitted file locally and returns course rows for review. It cannot establish the ownership of a file from its contents.
+
+See [guardrails.py](../planner/guardrails.py) for the request checks and public-source boundary, and [test_guardrails.py](../tests/test_guardrails.py) for the regression checks.
+
 ## Example from the authenticated Spring 2027 run
 
 Trace `f1765763-b911-49d2-a2b4-355869880309` came from a synthetic sophomore in SEAS Computer Science. The profile had completed introductory programming, data structures, Engineering computing and Calculus I–II. The student wanted AI and machine learning and capped the schedule at 18 credits.
