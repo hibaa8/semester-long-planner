@@ -71,3 +71,48 @@ class ComparisonTests(TestCase):
         different = chat("Plan my schedule for fall 2027.", **conversation)
         self.assertEqual(different["result"]["type"], "blocked")
         self.assertIn("SNAPSHOT_UNAVAILABLE", different["result"]["codes"])
+
+
+    def test_revision_revalidates_alternatives_without_a_new_search(self):
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            app = create_app(router=ChatRouter(model=""))
+        app.dependency_overrides[identity] = lambda: self.owner
+        client = TestClient(app)
+        body = request().model_dump(mode="json")
+        body["profile"]["max_credits"] = 18
+        initial = client.post("/v1/chat/messages", json={
+            "message": "Plan my schedule", "plan_input": body, "client_message_id": str(uuid4()),
+        }).json()
+        self.assertEqual(len(initial["result"]["recommended"]["candidate"]["sections"]), 5)
+        self.assertTrue(initial["result"]["alternatives"][0]["ranking_reason"])
+        self.assertEqual(len(initial["result"]["alternatives"]) + len(initial["result"]["rejected"]) + 1,
+                         initial["result"]["generated_count"])
+        for prompt, count in (("I want 4 classes", 4), ("I was doing 4 classes but I want 5 classes", 5)):
+            response = client.post("/v1/chat/messages", json={
+                "message": prompt, "client_message_id": str(uuid4()), "conversation_id": initial["conversation_id"],
+            })
+            result = response.json()["result"]
+            self.assertIn("Revalidated existing alternatives", result["revision_note"])
+            self.assertEqual(len(result["recommended"]["candidate"]["sections"]), count)
+            trace = client.get("/v1/traces/" + response.headers["X-Planner-Run-ID"]).json()
+            names = [item["name"] for item in trace["agent_summaries"]]
+            self.assertIn("Validator · review existing candidates", names)
+            self.assertIn("Evaluation Agent", names)
+            self.assertNotIn("Scheduling Agent", names)
+
+    def test_revision_regenerates_if_no_stored_candidate_matches(self):
+        app = create_app(router=ChatRouter(model=""))
+        app.dependency_overrides[identity] = lambda: self.owner
+        client = TestClient(app)
+        body = request().model_dump(mode="json")
+        body["profile"].update(max_credits=18, course_count=4)
+        initial = client.post("/v1/chat/messages", json={
+            "message": "Plan my schedule", "plan_input": body, "client_message_id": str(uuid4()),
+        }).json()
+        response = client.post("/v1/chat/messages", json={
+            "message": "I want more classes", "client_message_id": str(uuid4()),
+            "conversation_id": initial["conversation_id"],
+        })
+        proposal = response.json()["result"]
+        self.assertIn("built and verified new schedules", proposal["revision_note"])
+        self.assertEqual(len(proposal["recommended"]["candidate"]["sections"]), 5)

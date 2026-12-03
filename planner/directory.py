@@ -113,8 +113,10 @@ def merge_directory(sections, rows, term, expand_meetings):
         instructor = str(row.get("Instructor1Name") or "").strip()
         if previous and row.get("Instructor2Name"):
             instructor = previous.instructor
+        subtitle = str(row.get("CourseSubtitle") or "").strip()
+        topic_title = subtitle if code == "COMS W4995" and subtitle else template.title
         result[id_] = template.model_copy(update={
-            "id": id_, "status": status, "credits": credits or template.credits,
+            "id": id_, "status": status, "credits": credits or template.credits, "title": topic_title,
             "instructor": instructor or template.instructor,
             "meetings": meetings or None,
             "source": Citation(

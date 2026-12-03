@@ -20,7 +20,7 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_term
+from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_course_count, requested_earliest_start, requested_term
 from .comparison import community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .mail import draft_email, send_approved
@@ -596,6 +596,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         inputs = body.plan_input
         intent = None
         recent = None
+        updates = {}
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
                 if conversation.plan_id:
@@ -603,19 +604,69 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 if recent is None:
                     recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
                 details["has_schedule_context"] = recent is not None
-            try:
-                intent = await router.classify(body.message, snapshot, conversation.draft,
-                                               has_selected_plan=recent is not None)
-            except Exception as exc:
-                logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
-                raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
+            current = (recent.selected or recent.result) if recent else None
+            count = requested_course_count(body.message, current.recommended.candidate if current else None)
+            earliest = requested_earliest_start(body.message)
+            updates = {key: value for key, value in {"course_count": count, "earliest_start": earliest}.items()
+                       if value is not None}
+            if not (current and updates and not requested_term(body.message)):
+                try:
+                    intent = await router.classify(body.message, snapshot, conversation.draft,
+                                                   has_selected_plan=recent is not None)
+                except Exception as exc:
+                    logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
+                    raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
 
-        if intent is not None:
-            if intent.action == "planning":
-                with span("agent", "Preferences Agent", context={"draft_fields_present": sorted(conversation.draft)}):
+        current_recommendation = (recent.selected or recent.result) if recent else None
+        revision = current_recommendation is not None and bool(updates) and not requested_term(body.message)
+        if revision:
+            count = updates.get("course_count")
+            preference = " and ".join(filter(None, [
+                f"{count} courses" if count is not None else None,
+                f"meetings at or after {earliest.strftime('%I:%M %p').lstrip('0')} ET" if earliest else None,
+            ]))
+            with span("agent", "Schedule revision triage") as details:
+                details["summary"] = (f"Routed the request for {preference} to the Validator. "
+                                      "Preserved the student's term, completed courses, credit cap and availability.")
+            if count is not None and not 1 <= count <= 10:
+                outcome = Blocked(codes=["INVALID_COURSE_COUNT"], message="Request between 1 and 10 academic courses.")
+            else:
+                profile = recent.inputs.profile.model_copy(update=updates)
+                inputs = recent.inputs.model_copy(update={"profile": profile})
+                try:
+                    effective = await inputs_with_availability(user, inputs)
+                except CalendarUnavailable as exc:
+                    outcome, plan_source = Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
+                else:
+                    plan_source = recent.snapshot
+                    outcome = workflow.revisit(effective, plan_source, current_recommendation)
+                    if outcome is None:
+                        with span("skill", "Regenerate after existing candidates miss the preference") as details:
+                            details["updated_fields"] = sorted(updates)
+                            if live_planner:
+                                outcome, plan_source = await live_planner.plan(
+                                    effective, previous=current_recommendation.recommended.candidate.sections,
+                                )
+                            else:
+                                outcome = workflow.run(effective, plan_source,
+                                                       previous=current_recommendation.recommended.candidate.sections)
+                        if isinstance(outcome, ScheduleResult):
+                            outcome.revision_note = (
+                                "Existing candidates did not match the request. The planner built and verified new schedules."
+                            )
+                        else:
+                            outcome.message = (f"No verified schedule for {preference} was found under your "
+                                               f"{profile.max_credits:g}-credit cap and current constraints.")
+        elif intent is not None:
+            if intent.action == "planning" or updates:
+                with span("agent", "Preferences Intake", context={"draft_fields_present": sorted(conversation.draft)}) as agent:
                     with span("tool", "Read saved planning profile") as details:
                         saved = await read_profile(user)
                         details["profile_found"] = saved is not None
+                        agent["summary"] = (
+                            "Read the saved planning profile and applied explicit chat overrides."
+                            if saved is not None else "Collected term, degree program, course history and credit limits from intake."
+                        )
                     explicit = requested_term(body.message) or intent.term
                     if saved is not None:
                         outcome = saved.to_plan_input()
@@ -631,11 +682,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 changes = intent.model_dump(include=fields, exclude_none=True)
                                 try:
                                     profile = type(outcome.profile).model_validate({**outcome.profile.model_dump(), **changes})
+                                    profile = profile.model_copy(update=updates)
                                     inputs = outcome.model_copy(update={"term": explicit or saved.term, "profile": profile})
                                 except ValueError:
                                     outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
                     else:
-                        defaults = {"term": snapshot.term, "min_credits": 12, "max_credits": 16}
+                        defaults = {"term": snapshot.term, "min_credits": 12, "max_credits": 18}
+                        defaults.update(updates)
                         if explicit:
                             intent = intent.model_copy(update={"term": explicit})
                         with span("skill", "Collect planning inputs", context={"required_fields": list(intake.required)}) as details:
@@ -646,7 +699,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             elif intent.action == "unsupported":
                 outcome = Message(message="I can help with academic planning and semester logistics.")
             else:
-                with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}):
+                with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}) as agent:
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
                         current_plan = (recent.selected or recent.result) if recent else None
@@ -671,7 +724,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 outcome = Message(message=f"Subject: {draft.content.subject}\n\n{draft.content.body}",
                                                   email_draft_id=draft.id)
                         details["citation_ids"] = [source.id for source in outcome.citations]
-        if inputs is not None:
+                        agent["summary"] = (
+                            f"Answered with {'a saved or proposed schedule' if current_plan else 'no local schedule'}, "
+                            f"{len(events)} saved semester items, and {len(outcome.citations)} citations. "
+                            f"Sources: {', '.join(dict.fromkeys(s.title for s in outcome.citations)) or 'none'}."
+                        )
+        if inputs is not None and not revision:
             outcome, plan_source = await build_plan(user, inputs)
 
         with store.transaction():

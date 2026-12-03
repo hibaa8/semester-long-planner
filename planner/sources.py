@@ -53,7 +53,10 @@ def prerequisites(block, code):
     prerequisite = block.select_one(".prereq")
     if not prerequisite:
         description = block.select_one(".courseblockdesc")
-        return [] if description and description.get_text(" ", strip=True) else None
+        text = description.get_text(" ", strip=True) if description else ""
+        if not text or re.search(r"prerequisites? (?:vary|differ)", text, re.I):
+            return None
+        return []
     sentence = prerequisite.get_text(" ", strip=True)
     values = list(dict.fromkeys(course_code(link.get_text(" ", strip=True))
                                 for link in prerequisite.select("a.bubblelink")))
@@ -434,12 +437,13 @@ class LivePlanner:
                             self.snapshots[key] = (monotonic() + 300, snapshot)
                             details["cache_hit"] = False
                         details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)
+                        details["summary"] = snapshot.warnings[0] if snapshot.warnings else "Used the verified term snapshot."
                 except SourceUnavailable as exc:
                     return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
             prepared = self.workflow.prepare(request, snapshot, previous)
             if isinstance(prepared, Blocked):
                 return prepared, snapshot
-            with span("agent", "Teacher Agent · live lookup"):
+            with span("agent", "Teacher Agent · live lookup") as agent:
                 sections = {s.id: s for candidate in prepared[1] for s in candidate.sections}
                 try:
                     async with asyncio.timeout(12):
@@ -448,6 +452,11 @@ class LivePlanner:
                     reviews, warnings = [], ["CULPA lookup timed out. Missing instructor scores are shown as unavailable."]
                 with span("skill", "Normalize matched reviews") as details:
                     details["attached_review_count"] = len(reviews)
+                agent["summary"] = (
+                    f"Queried CULPA for {len(sections)} section records using the course code and listed professor. "
+                    f"Matched {len(reviews)} reviews across {len({r.section_id for r in reviews})} sections. "
+                    f"Review records: {', '.join(dict.fromkeys(r.source.id for r in reviews)) or 'none'}."
+                )
                 snapshot = snapshot.model_copy(update={
                     "reviews": reviews,
                     "warnings": [*snapshot.warnings, *warnings],

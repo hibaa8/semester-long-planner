@@ -40,6 +40,7 @@ class Profile(StrictModel):
     goals: list[ShortText] = Field(default_factory=list, max_length=20)
     preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
     earliest_start: time | None = None
+    course_count: int | None = Field(default=None, ge=1, le=10)
 
     @model_validator(mode="after")
     def credit_range(self):
@@ -162,6 +163,7 @@ class Candidate(StrictModel):
 class Rejection(StrictModel):
     candidate_id: str
     codes: list[str]
+    candidate: Candidate | None = None
 
 
 class ReviewContext(StrictModel):
@@ -177,6 +179,7 @@ class ScoredCandidate(StrictModel):
     citations: list[Citation]
     rationale: list[str]
     instructor_coverage: float = Field(ge=0, le=1)
+    ranking_reason: str | None = None
 
 
 class ScheduleResult(StrictModel):
@@ -188,6 +191,11 @@ class ScheduleResult(StrictModel):
     warnings: list[str] = Field(default_factory=list)
     demo: bool
     recommended: ScoredCandidate
+    alternatives: list[ScoredCandidate] = Field(default_factory=list)
+    rejected: list[Rejection] = Field(default_factory=list)
+    rubric: dict[str, float] = Field(default_factory=dict)
+    load_guidance: str | None = None
+    revision_note: str | None = None
     generated_count: int
     validated_count: int
     search_limited: bool

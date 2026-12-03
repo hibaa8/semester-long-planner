@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 import json
 import os
 import re
@@ -10,6 +10,7 @@ from agents import Agent, RunConfig, Runner
 from openai import APIConnectionError, APITimeoutError
 
 from .config import DEFAULT_MODEL
+from .course_load import count_courses
 from .tracing import span
 from .schema import Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot
 
@@ -33,6 +34,38 @@ def requested_term(message):
     match = TERM.search(message)
     if match:
         return f"{match[2] or match[3]}-{(match[1] or match[4]).lower()}"
+    return None
+
+
+COURSE_NUMBERS = dict(zip(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), range(1, 11)))
+NUMBER = r"(?:10|[1-9]|" + "|".join(COURSE_NUMBERS) + r")"
+COURSE_REVISION = re.compile(
+    rf"\b(?:(?:want|prefer|like|take|make it|change it to|switch to|with|only)\s+(?:to take\s+)?({NUMBER})\s+(?:academic\s+)?(?:classes|courses)"
+    rf"|(?:add|drop|remove)\s+(?:one|another|a)\s+(?:class|course)"
+    rf"|(?:more|fewer)\s+(?:classes|courses))\b", re.I,
+)
+
+
+def requested_course_count(message, candidate=None):
+    if "email" in message.casefold() or "calendar" in message.casefold():
+        return None
+    match = COURSE_REVISION.search(message)
+    if match is None:
+        return None
+    if match[1]:
+        value = match[1].casefold()
+        return int(value) if value.isdigit() else COURSE_NUMBERS[value]
+    if candidate is None:
+        return None
+    fewer = match[0].casefold().startswith(("fewer", "drop", "remove"))
+    return count_courses(candidate.sections) + (-1 if fewer else 1)
+
+
+def requested_earliest_start(message):
+    match = re.search(r"\b(?:start after|no (?:classes|courses) before|avoid (?:classes|courses) before|nothing before)"
+                      r"\s+(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
+    if match and not re.search(r"\b(?:email|calendar)\b", message, re.I):
+        return time(int(match[1]) % 12 + (12 if match[3].lower() == "pm" else 0), int(match[2] or 0))
     return None
 
 
@@ -195,6 +228,10 @@ class ChatRouter:
                 intent = intent.model_copy(update={"action": "semester"})
                 decision["route_reason"] = "existing_schedule_request"
             decision["route"] = intent.action
+            decision["summary"] = (
+                f"Classified the request as {intent.action} with "
+                f"{'existing schedule context' if has_selected_plan else 'no existing schedule context'}."
+            )
             return intent
 
     def _offline_intent(self, message, snapshot, draft, has_selected_plan):

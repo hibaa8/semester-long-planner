@@ -27,6 +27,11 @@ class RunTrace:
             "started_at": self.started_at,
             "duration_ms": round((perf_counter() - self.started) * 1000, 2),
             "http_status": status,
+            "agent_summaries": [
+                {"name": step["name"], "summary": step["metadata"].get("summary") or
+                 f"Ran in {step['duration_ms']:g} ms with status {step['status']}. Expand the recorded steps for details."}
+                for step in self.steps if step["kind"] in {"agent", "validator"}
+            ],
             "steps": self.steps,
         }
 

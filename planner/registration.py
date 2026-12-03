@@ -1,6 +1,7 @@
 """Published registration dates. A student's Vergil appointment controls access."""
 
 from .schema import Citation, PolicyRecord
+from .course_load import load_guidance
 
 
 CALENDAR_URL = "https://registrar.columbia.edu/content/academic-calendar"
@@ -46,3 +47,12 @@ POLICY_RECORDS = [
         ),
     ),
 ]
+
+for major in ("SEAS-CS-BS", "CC-CS-BA"):
+    guidance = load_guidance(major)
+    POLICY_RECORDS.append(PolicyRecord(
+        source=Citation(id=f"{major.lower()}-course-load", kind="policy",
+                        title=f"{guidance['school']} course-load guidance", url=guidance["source"]),
+        topics=["credits per semester", "courses per semester", "classes per semester", "credit limit"],
+        text=guidance["description"],
+    ))

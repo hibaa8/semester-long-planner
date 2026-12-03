@@ -1,14 +1,15 @@
 from collections import Counter, defaultdict
 from hashlib import sha256
-from itertools import combinations, islice
+from itertools import combinations
 import re
 from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .tracing import span
+from .course_load import count_courses, load_guidance
 from .schema import (
-    Blocked, Candidate, PlanInput, Rejection, ReviewContext, ScheduleResult,
+    Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
 )
 
@@ -60,7 +61,7 @@ class PreferencesAgent:
 
 
 class SchedulingAgent:
-    def generate(self, groups, request: PlanInput, *, limit=10, previous=()):
+    def generate(self, groups, request: PlanInput, *, limit=10, previous=(), use_load_target=False):
         """Generate bounded hypotheses. The independent validator decides validity."""
         start = monotonic()
         examined = 0
@@ -91,31 +92,38 @@ class SchedulingAgent:
 
         limited = False
 
-        def visit(index, sections, credits):
+        def visit(index, sections, credits, target, credit_floor, meetings):
             nonlocal examined, limited
             examined += 1
             if examined > 20_000 or monotonic() - start > 0.5:
                 limited = True
                 return
-            if request.profile.min_credits <= credits <= request.profile.max_credits:
+            if credits >= credit_floor and (target is None or count_courses(sections) == target):
                 key = "\n".join(sorted(s.id for s in sections))
                 yield Candidate(id=sha256(key.encode()).hexdigest()[:20],
                                 sections=sections, credits=credits)
+            if target is not None and count_courses(sections) >= target:
+                return
             for i in range(index, len(bundles)):
                 for bundle in bundles[i]:
                     total = credits + sum(s.credits for s in bundle)
-                    if total <= request.profile.max_credits and not limited:
-                        yield from visit(i + 1, [*sections, *bundle], total)
+                    if total > request.profile.max_credits or limited:
+                        continue
+                    next_meetings = [m for s in bundle for m in (s.meetings or [])] if target else []
+                    # Keep the targeted search focused on compatible partial combinations.
+                    if any(a.overlaps(b) for a in next_meetings for b in meetings):
+                        continue
+                    yield from visit(i + 1, [*sections, *bundle], total, target, credit_floor,
+                                     [*meetings, *next_meetings])
 
-        roots = [
-            visit(i + 1, list(bundle), sum(s.credits for s in bundle))
-            for i, choices in enumerate(bundles)
-            for bundle in choices
-            if sum(s.credits for s in bundle) <= request.profile.max_credits
-        ]
-
-        def proposals():
-            active = roots
+        def proposals(target, credit_floor):
+            active = [
+                visit(i + 1, list(bundle), sum(s.credits for s in bundle), target, credit_floor,
+                      [m for s in bundle for m in (s.meetings or [])] if target else [])
+                for i, choices in enumerate(bundles)
+                for bundle in choices
+                if sum(s.credits for s in bundle) <= request.profile.max_credits
+            ]
             while active and not limited:
                 remaining = []
                 for root in active:
@@ -127,8 +135,31 @@ class SchedulingAgent:
                         yield candidate
                 active = remaining
 
-        candidates = list(islice(proposals(), limit))
-        return candidates, limited or len(candidates) == limit
+        minimum = request.profile.min_credits
+        policy = load_guidance(request.profile.major)
+        target = request.profile.course_count
+        if target:
+            active = [proposals(target, minimum)]
+        elif use_load_target and policy and request.profile.max_credits >= policy["average_credits"]:
+            active = [proposals(policy["targets"][0], policy["average_credits"]),
+                      proposals(None, minimum)]
+        else:
+            active = [proposals(None, minimum)]
+
+        candidates = {}
+        # Give both the recommended load and lighter options a chance in the same run.
+        while active and not limited and len(candidates) < limit:
+            remaining = []
+            for stream in active:
+                candidate = next(stream, None)
+                if candidate is None:
+                    continue
+                candidates.setdefault(candidate.id, candidate)
+                remaining.append(stream)
+                if len(candidates) == limit:
+                    break
+            active = remaining
+        return list(candidates.values()), limited or len(candidates) == limit
 
 
 class Validator:
@@ -142,6 +173,11 @@ class Validator:
             codes.add("CREDITS_OUT_OF_RANGE")
         if abs(sum(s.credits for s in candidate.sections) - candidate.credits) > 1e-8:
             codes.add("CREDITS_OUT_OF_RANGE")
+        policy = load_guidance(request.profile.major)
+        if policy and candidate.credits > policy["regular_max"]:
+            codes.add("SCHOOL_CREDIT_LIMIT")
+        if request.profile.course_count and count_courses(candidate.sections) != request.profile.course_count:
+            codes.add("COURSE_COUNT_MISMATCH")
         credited_courses = [s.course_id for s in candidate.sections if s.credits]
         if len(credited_courses) != len(set(credited_courses)):
             codes.add("DUPLICATE_COURSE")
@@ -181,7 +217,7 @@ class Validator:
         for candidate in candidates:
             codes = self.errors(candidate, request, snapshot)
             if codes:
-                rejected.append(Rejection(candidate_id=candidate.id, codes=codes))
+                rejected.append(Rejection(candidate_id=candidate.id, codes=codes, candidate=candidate))
             else:
                 valid.append(candidate)
         return valid, rejected
@@ -199,6 +235,10 @@ class TeacherAgent:
             ]
             for candidate in candidates
         }
+
+
+RUBRIC = {"graduation_progress": .32, "course_load": .18, "preference_match": .18,
+          "instructor_fit": .22, "workload_balance": .10}
 
 
 class EvaluationAgent:
@@ -268,10 +308,30 @@ class EvaluationAgent:
             "instructor_fit": sum(section_fit) / len(section_fit) if section_fit else None,
             "workload_balance": workload,
         }
-        if not section_fit:
-            rationale.append("Instructor fit could not be scored from available evidence.")
-        weights = {"graduation_progress": .35, "preference_match": .30,
-                   "instructor_fit": .20, "workload_balance": .15}
+        policy = load_guidance(request.profile.major)
+        course_total = count_courses(candidate.sections)
+        if policy:
+            source = Citation(id="school-course-load", kind="policy",
+                              title=f"{policy['school']} course-load guidance", url=policy["source"])
+            citations[source.id] = source
+            credit_target = policy["average_credits"]
+            count_target = request.profile.course_count or policy["targets"][0]
+            credit_fit = min(1, candidate.credits / credit_target)
+            count_fit = min(1, course_total / count_target)
+            components["course_load"] = (credit_fit + count_fit) / 2
+            rationale.append(f"{course_total} courses and {candidate.credits:g} credits. {policy['description']}")
+        for section, item in zip(candidate.sections, evidence):
+            matches = [r.fit for r in item.reviews if r.fit is not None]
+            rating = f"mean review fit {sum(matches) / len(matches) * 100:.0f}%" if matches else ""
+            review_note = (f"{len(item.reviews)} matched reviews, {rating}" if matches else
+                           f"{len(item.reviews)} matched reviews; no numeric fit" if item.reviews
+                           else "no matched reviews")
+            rationale.append(f"{section.course_id} · {section.instructor or 'Instructor pending'} · {review_note}.")
+            if item.reviews:
+                rationale.append(next((f"{section.course_id} review · {r.workload}" for r in item.reviews if r.workload),
+                                      f"{section.course_id} has no reliable workload rating in the matched reviews."))
+
+        weights = RUBRIC
         # Unavailable evidence remains null. Its weight contributes to neither side of the average.
         active = [(weights[name], value) for name, value in components.items() if value is not None]
         score = sum(weight * value for weight, value in active) / sum(weight for weight, _ in active) if active else 0.0
@@ -293,14 +353,28 @@ class EvaluationAgent:
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
-            winner = min(scored, key=key)
+            ranked = sorted(scored, key=key)
+            winner, *alternatives = ranked
+            for item in alternatives:
+                if key(item)[:2] > key(winner)[:2]:
+                    explanation = "Would change more of the current schedule."
+                elif item.score < winner.score:
+                    comparable = [name for name in RUBRIC if item.components.get(name) is not None
+                                  and winner.components.get(name) is not None
+                                  and item.components[name] < winner.components[name]]
+                    label = ", ".join(name.replace("_", " ") for name in comparable)
+                    explanation = (f"Lower overall rubric score. Weaker on {label}." if label else
+                                   "Lower overall rubric score across available evidence.")
+                else:
+                    explanation = "Equal score and change count. The stable candidate order broke the tie."
+                item.ranking_reason = explanation
             details["scores"] = [
                 {"candidate_id": item.candidate.id, "score": round(item.score, 4),
                  "components": item.components, "rank_key": key(item)[:3]}
                 for item in scored
             ]
             details["winner"] = winner.candidate.id
-            return winner
+            return winner, alternatives
 
 
 class PlanningWorkflow:
@@ -324,13 +398,20 @@ class PlanningWorkflow:
             "term": request.term, "major": request.profile.major, "snapshot_id": snapshot.id,
             "profile_fields_present": sorted(request.profile.model_fields_set),
             "requirement_ids": [rule.source.id for rule in snapshot.requirements],
-        }), span("skill", "Prioritize courses and requirements") as details:
+        }) as agent, span("skill", "Prioritize courses and requirements") as details:
             groups = self.preferences.order(request, snapshot)
             details["course_groups"] = len(groups)
+            titles = list(dict.fromkeys(r.source.title for r in snapshot.requirements))
+            agent["summary"] = (
+                f"Read the {request.term} catalog snapshot and ranked {len(groups)} course groups using "
+                f"{len(snapshot.requirements)} published rules ({', '.join(titles) or 'none'}), prior completion, "
+                f"subject preferences and the {request.profile.min_credits:g}–{request.profile.max_credits:g} credit range. "
+                f"Leading course groups were {', '.join(group[0].course_id for group in groups[:5]) or 'unavailable'}."
+            )
         with span("agent", "Scheduling Agent", context={
             "snapshot_id": snapshot.id, "course_groups": len(groups),
             "availability_block_count": len(request.busy_blocks), "repair": bool(previous),
-        }):
+        }) as agent:
             if not snapshot.demo:
                 with span("tool", "Find open, eligible sections") as details:
                     completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
@@ -344,15 +425,27 @@ class PlanningWorkflow:
                     groups = [group for group in groups if group]
                     details.update(eligible_sections=sum(map(len, groups)), source_sections=original)
             with span("tool", "Generate bounded section combinations") as details:
-                candidates, limited = self.scheduling.generate(groups, request, previous=previous)
+                candidates, limited = self.scheduling.generate(groups, request, previous=previous, use_load_target=not snapshot.demo)
                 details.update(candidate_ids=[c.id for c in candidates], search_limited=limited)
-        with span("validator", "Validator", context={"candidate_ids": [c.id for c in candidates]}), span(
+            shapes = ", ".join(f"{count_courses(c.sections)} courses/{c.credits:g} credits" for c in candidates)
+            agent["summary"] = (
+                f"Built {len(candidates)} schedules from {sum(map(len, groups))} eligible section records "
+                f"and received {len(request.busy_blocks)} availability blocks. Candidate loads: {shapes or 'none'}."
+            )
+        with span("validator", "Validator", context={"candidate_ids": [c.id for c in candidates]}) as agent, span(
             "tool", "Check hard schedule constraints",
             context={"checks": ["prerequisites", "credits", "section status", "linked sections", "overlaps", "availability"]},
         ) as details:
             valid, rejected = self.validator.filter(candidates, request, snapshot)
             details.update(accepted_ids=[c.id for c in valid],
-                           rejected=[item.model_dump() for item in rejected])
+                           rejected=[item.model_dump(exclude={"candidate"}) for item in rejected])
+            issues = dict(Counter(code for item in rejected for code in item.codes))
+            reasons = ", ".join(f"{code.lower().replace('_', ' ')} ({total})" for code, total in issues.items())
+            agent["summary"] = (
+                f"Checked course and calendar conflicts, section status, prerequisites, linked sections and "
+                f"credit and course-count limits. {len(valid)} of {len(candidates)} candidates passed. "
+                f"Rejection reasons: {reasons or 'none'}."
+            )
         if not valid:
             counts = Counter(code for rejection in rejected for code in rejection.codes)
             suggestion = None
@@ -369,18 +462,59 @@ class PlanningWorkflow:
                            suggested_change=suggestion,
                            message=("No valid schedule found within the search limit."
                                     if limited else "No valid schedule matches these inputs."))
-        return candidates, valid, limited
+        return candidates, valid, limited, rejected
+
+    def revisit(self, request, snapshot, current):
+        candidates = [current.recommended.candidate, *(item.candidate for item in current.alternatives),
+                      *(item.candidate for item in current.rejected if item.candidate)]
+        previous = current.recommended.candidate.sections
+        with span("validator", "Validator · review existing candidates") as details:
+            valid, rejected = self.validator.filter(candidates, request, snapshot)
+            details.update(checked=len(candidates), eligible=len(valid),
+                           summary=f"Rechecked {len(candidates)} existing schedules against the updated request. "
+                                   f"{len(valid)} passed all checks, including the updated course or timing preference.")
+        if not valid:
+            return None
+        result = self.finish(request, snapshot, (candidates, valid, current.search_limited, rejected), previous)
+        return result.model_copy(update={
+            "revision_note": "Revalidated existing alternatives and ranked the matches with the Evaluation Agent.",
+        })
 
     def finish(self, request, snapshot, prepared, previous=()):
-        candidates, valid, limited = prepared
-        with span("agent", "Teacher Agent", context={"candidate_ids": [c.id for c in valid]}), span("tool", "Attach snapshot review evidence") as details:
+        candidates, valid, limited, rejected = prepared
+        with span("agent", "Teacher Agent", context={"candidate_ids": [c.id for c in valid]}) as agent, span("tool", "Attach snapshot review evidence") as details:
             contexts = self.teacher.enrich(valid, snapshot)
             details["coverage"] = {
                 id_: [review.source.id for item in evidence for review in item.reviews]
                 for id_, evidence in contexts.items()
             }
-        with span("agent", "Evaluation Agent", context={"candidate_ids": [c.id for c in valid]}), span("skill", "Select best feasible schedule"):
-            winner = self.evaluation.choose(valid, contexts, request, snapshot, previous)
+            sections = {section.id: section for candidate in valid for section in candidate.sections}
+            reviews = {item.section_id: item.reviews for evidence in contexts.values() for item in evidence}
+            coverage = ", ".join(f"{section.course_id} ({section.instructor or 'instructor pending'}, "
+                                 f"{len(reviews[section.id])} reviews)" for section in sections.values())
+            agent["summary"] = f"Attached instructor evidence to all {len(valid)} valid candidates. Section coverage: {coverage}."
+        with span("agent", "Evaluation Agent", context={"candidate_ids": [c.id for c in valid]}) as agent, span(
+            "skill", "Select best feasible schedule"
+        ):
+            winner, alternatives = self.evaluation.choose(valid, contexts, request, snapshot, previous)
+            factors = ", ".join(f"{name.replace('_', ' ')} {value:.0%}" if value is not None
+                                else f"{name.replace('_', ' ')} unavailable" for name, value in winner.components.items())
+            classes = ", ".join(f"{s.course_id} with {s.instructor or 'instructor pending'}" for s in winner.candidate.sections)
+            agent["summary"] = (
+                f"Ranked {len(valid)} valid schedules and recommended {classes}. "
+                f"The weighted score was {winner.score * 10:.2f}/10. Component scores: {factors}. "
+                + (f"The next candidate scored {alternatives[0].score * 10:.2f}/10. {alternatives[0].ranking_reason}"
+                   if alternatives else "There were no other valid candidates in this run.")
+            )
+        policy = load_guidance(request.profile.major)
+        warnings = list(snapshot.warnings)
+        if policy and winner.candidate.credits < policy["average_credits"]:
+            warnings.append(
+                f"This schedule is below the school's {policy['average_credits']:g}-credit average for eight-term "
+                "graduation. Check accumulated credits and remaining requirements when planning future terms."
+            )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, warnings=snapshot.warnings, generated_count=len(candidates),
-                              validated_count=len(valid), search_limited=limited, recommended=winner)
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v3", warnings=warnings, generated_count=len(candidates),
+                              validated_count=len(valid), search_limited=limited, recommended=winner,
+                              alternatives=alternatives, rejected=rejected, rubric=RUBRIC,
+                              load_guidance=policy["description"] if policy else None)
