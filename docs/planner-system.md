@@ -1,6 +1,6 @@
 # Semester Planner system and evaluation
 
-## Storage
+## Database schema and guardrails
 
 The signed-in backend uses Supabase Postgres in the `course-assistant` project's private `planner` schema. Select **planner** in the [Supabase Table Editor](https://supabase.com/dashboard/project/xforbxaqhicjolgdgvxx/editor?schema=planner). The backend verifies the Supabase Auth bearer token before using the student's UUID. The local loopback demo and offline tests have separate SQLite stores and synthetic identities. Existing demo records stayed on disk. A hosted smoke test with the existing synthetic student verified that the normal planning endpoint wrote the draft, conversation and trace to Supabase (trace `ab591a23-c826-4a4a-9880-64703cd77eb5`).
 
@@ -15,6 +15,18 @@ The signed-in backend uses Supabase Postgres in the `course-assistant` project's
 | `planner.run_state` | Primary key `seq`, unique `(kind, owner, record_id)` | Server-only state for conversations, run traces, schedule snapshots and revisions, semester events, One Shot proposals and Google consent state. |
 
 Enrollment observations are snapshots. CULPA is queried as needed. Run snapshots retain the limited evidence used to explain a recommendation. The app processes transcript uploads locally and stores the reviewed course codes on profile save. Original transcript files and grades stay out of the database. The normalized student and schedule tables use the verified Auth UUID. Browser clients reach these through FastAPI. The schema and operational table have RLS enabled and direct client access revoked. The [initial migration](../supabase/migrations/20261203032715_planner_catalog.sql) and [run-state migration](../supabase/migrations/20261203085438_planner_run_state.sql) are the executable definitions.
+
+### How the schema protects student data
+
+| Boundary | Enforced by | What it means in practice |
+|---|---|---|
+| Browser access to `planner` | Supabase schema and table grants | The `anon` and `authenticated` roles cannot access the schema directly. Students call the FastAPI backend with their Supabase session. |
+| Profile and schedule ownership | Verified Supabase Auth UUID and owner-scoped backend queries | The API uses the signed-in student's UUID to select and update student records. A guessed plan, conversation or trace ID from a different account returns `404`. |
+| Schedule and section integrity | Composite foreign keys in Postgres | A schedule entry must match its parent schedule's student and term and reference a real catalog section in that term. |
+| One selected schedule per term | Partial unique index in Postgres | A student can keep drafts and archived plans while selecting one schedule for a term. |
+| Internal records such as chats and traces | Private `planner.run_state` and server-side owner keys | The backend includes the verified owner on lookups. Postgres enforces uniqueness for each `(kind, owner, record_id)` tuple. |
+
+All seven tables have row-level security enabled. The four normalized student tables also have `auth.uid()` ownership policies. The backend connects with a server role, so its verified-owner checks control which student records an API request can access. The catalog and run-state tables are available through the server's narrowly scoped queries.
 
 ## Agents, skills and tools
 
