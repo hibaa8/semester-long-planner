@@ -8,6 +8,7 @@ import re
 
 import httpx
 
+from .guardrails import public_evidence_get
 from .schema import Citation, Section
 from .tracing import span
 
@@ -33,7 +34,7 @@ async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stor
     if source in {"auto", "live"}:
         with span("tool", "Fetch Columbia Course Directory API", term=term) as trace:
             try:
-                response = await client.get(DIRECTORY_URL, params={"Term": registrar_term(term)}, follow_redirects=False)
+                response = await public_evidence_get(client, DIRECTORY_URL, params={"Term": registrar_term(term)})
                 trace["http_status"] = response.status_code
                 if response.is_success and "json" in response.headers.get("content-type", "").lower():
                     rows = matching_rows(response.json(), term)

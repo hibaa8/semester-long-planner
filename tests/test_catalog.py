@@ -50,3 +50,19 @@ class Catalog(unittest.TestCase):
         with patch.dict("os.environ", {"PLANNER_CATALOG_REFRESH_TOKEN": "only-operator"}):
             response = self.client.post("/v1/catalog/courses/refresh?term=2027-spring")
         self.assertEqual(response.status_code, 403)
+
+
+    def test_review_lookup_only_sends_published_course_instructor_pairs(self):
+        with patch("planner.api.directory_rows", new_callable=AsyncMock,
+                   return_value=([EXAMPLE], "postgres_snapshot", datetime.now(timezone.utc))), \
+             patch("planner.api.fetch_reviews", new_callable=AsyncMock, return_value=([], [])) as reviews:
+            denied = self.client.get("/v1/catalog/reviews", params={
+                "course": "COMS W3134", "instructor": "Unlisted Person", "term": "2027-spring",
+            })
+            self.assertEqual(denied.status_code, 404)
+            reviews.assert_not_awaited()
+            allowed = self.client.get("/v1/catalog/reviews", params={
+                "course": "COMS W3134", "instructor": "Professor Example", "term": "2027-spring",
+            })
+            self.assertEqual(allowed.status_code, 200)
+            self.assertEqual(reviews.await_args.args[1][0].instructor, "EXAMPLE, PROFESSOR")

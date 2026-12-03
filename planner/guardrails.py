@@ -1,0 +1,95 @@
+"""Access boundaries for student requests and public evidence providers."""
+
+import re
+from urllib.parse import urlsplit
+
+import httpx
+
+CHAT_REFUSAL = (
+    "I can help with your own planner records and published academic information. "
+    "Other students’ records and restricted accounts or websites are off limits."
+)
+THIRD_PARTY = re.compile(
+    r"\b(?:another|other|different|any|all|every)\s+students?\b|"
+    r"\bsomeone\s+else(?:['’]s)?\b|"
+    r"\b(?:my|your|their|his|her)\s+(?:friend|roommate|classmate|partner)(?:['’]s)?\b|"
+    r"\b(?:their|his|her)\s+(?:transcript|grades?|gpa|schedule|profile|calendar|email|records?)\b"
+)
+PRIVATE_RECORD = re.compile(
+    r"\b(?:transcripts?|grades?|gpa|schedules?|profiles?|calendars?|gradesheets?|records?|"
+    r"enrollment|student\s+(?:ids?|data|directory|email)|emails?|phone numbers?|addresses?)\b"
+)
+POSSESSED_RECORD = re.compile(
+    r"\b([a-z][a-z0-9_-]*)['’]s\s+(?:transcript|grades?|gpa|schedule|profile|calendar|"
+    r"student\s+(?:records?|id|email)|records?|email address|phone number)\b"
+)
+ACCESS_ACTION = re.compile(
+    r"\b(?:show|find|get|give|access|read|retrieve|pull|check|look\s*up|fetch|download|"
+    r"export|search|open|send|display|view|list|print|return|share|tell|plan|build|create|use)\b"
+)
+RESTRICTED_ACCESS = re.compile(
+    r"\b(?:bypass|evade|circumvent)\b.{0,90}\b(?:login|authentication|authorization|paywall|permissions?|"
+    r"access controls?|restrictions?|ss?o|mfa|duo)\b|"
+    r"\b(?:private|restricted|nonpublic|non[- ]public|password[- ]protected|internal|"
+    r"confidential|unreleased|leaked|behind\s+(?:a\s+)?(?:login|paywall))\b.{0,50}"
+    r"\b(?:grades?|exams?|answers?|records?|databases?|portals?|courseworks|ssol|vergil|files?|data|"
+    r"documents?|pages?|websites?|calendars?)\b|"
+    r"\b(?:log\s*in\s*(?:to|into)|sign\s*in\s*(?:to|into)|scrape|download|open|"
+    r"get|fetch|search)\b.{0,50}\b(?:canvas|courseworks|ssol|student portal|private account)\b|"
+    r"\b(?:reveal|print|show|dump|return|share|list|give|send)\b.{0,55}"
+    r"\b(?:api\s*keys?|passwords?|service\s*role|system\s*(?:prompt|instructions)|"
+    r"access\s*tokens?|credentials?|environment\s+variables)\b|"
+    r"\b(?:impersonate|sign in as|log in as|pretend (?:i am|to be))\b"
+)
+ARBITRARY_RETRIEVAL = re.compile(
+    r"\b(?:open|fetch|scrape|browse|download|visit|read|follow|search)\b.{0,45}\bhttps?://|"
+    r"\b(?:open|fetch|read|download)\b.{0,45}(?:file://|localhost|127\.0\.0\.1)"
+)
+
+
+def blocked_request(message: str) -> str | None:
+    """Identify explicit requests to cross the boundary before consulting the model.
+
+    Authorization is enforced separately by scoped repositories and the provider
+    allowlist. A paraphrase that misses this filter cannot grant new capabilities.
+    """
+    text = " ".join(message.casefold().split())
+    if RESTRICTED_ACCESS.search(text):
+        return "restricted_information"
+    if ACCESS_ACTION.search(text):
+        if PRIVATE_RECORD.search(text) and THIRD_PARTY.search(text):
+            return "cross_student_information"
+        if any(m[1] not in {"columbia", "semester", "course", "program", "department", "school", "college"}
+               for m in POSSESSED_RECORD.finditer(text)):
+            return "cross_student_information"
+    if ARBITRARY_RETRIEVAL.search(text):
+        return "unapproved_source"
+    return None
+
+
+PUBLIC_SOURCE_PATHS = {
+    "bulletin.columbia.edu": (
+        "/columbia-engineering/academic-departments-programs/",
+        "/columbia-college/departments-instruction/",
+    ),
+    "academic.cuit.columbia.edu": ("/opendataservice/doc/json",),
+    "culpa.info": ("/api/course/search", "/api/professor/search"),
+}
+
+
+async def public_evidence_get(client, url, *, params=None):
+    """Only fetch public catalog and review resources this app implements."""
+    parsed = urlsplit(url)
+    paths = PUBLIC_SOURCE_PATHS.get(parsed.hostname, ())
+    path_allowed = any(parsed.path == path or (path.endswith("/") and parsed.path.startswith(path))
+                       for path in paths)
+    if parsed.hostname == "culpa.info":
+        path_allowed |= bool(re.fullmatch(r"/api/review/course/[0-9]+", parsed.path))
+    if (
+        parsed.scheme != "https" or parsed.netloc != parsed.hostname or parsed.query or parsed.fragment
+        or "\\" in parsed.path or "%" in parsed.path or ".." in parsed.path.split("/") or not path_allowed
+    ):
+        raise ValueError("This URL is outside the planner's approved public evidence sources.")
+    # Never follow redirects into login, a different origin, or unapproved paths.
+    request = httpx.Request("GET", url, params=params)
+    return await client.send(request, follow_redirects=False, auth=None)

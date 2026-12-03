@@ -99,6 +99,8 @@ class GoogleOAuth:
 
 class GoogleCalendar(GoogleOAuth):
     async def busy(self, user, term, calendars):
+        if set(calendars) != {"primary"}:
+            raise CalendarUnavailable("Only the connected account’s primary calendar can be used for availability.")
         connection = self.store.get("calendar_connections", user, self.service)
         if not (self.configured() and connection):
             raise CalendarUnavailable("Connect Google Calendar first, or use manual availability.")

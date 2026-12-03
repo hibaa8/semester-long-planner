@@ -17,19 +17,20 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events, schedule_event_preview)
-from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows
+from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_course_count, requested_earliest_start, requested_term
 from .comparison import community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
+from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, send_approved
 from .schema import (
     Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
-from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews
+from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews, normalized_name
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
@@ -248,8 +249,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         store.delete("calendar_connections", user, "gmail")
         return {"connected": False}
 
+    def check_request_scope(message):
+        reason = blocked_request(message)
+        with span("guardrail", "Check access scope") as details:
+            details["decision"] = reason or "allowed"
+        if reason:
+            logger.info("Planner access guardrail denied request (%s).", reason)
+            raise HTTPException(403, CHAT_REFUSAL)
+
     @api.post("/v1/email-drafts")
     async def create_email(body: EmailRequest, user: Student) -> EmailDraft:
+        check_request_scope(body.purpose)
         if not router.model:
             raise HTTPException(503, "Configure OpenAI to generate email drafts.")
         try:
@@ -257,6 +267,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         except Exception as exc:
             logger.warning("Email drafting unavailable (%s)", type(exc).__name__)
             raise HTTPException(503, "Email drafting is temporarily unavailable.") from exc
+        check_request_scope(f"{draft.content.subject}\n{draft.content.body}")
         store.put("email_drafts", user, draft.id, draft)
         return draft
 
@@ -270,6 +281,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     @api.post("/v1/email-drafts/{draft_id}/approve")
     async def approve_email(draft_id: UUID, body: EmailApproval, user: Student) -> EmailDraft:
         draft = await get_email(draft_id, user)
+        check_request_scope(f"{draft.content.subject}\n{draft.content.body}")
         if draft.approval_digest != body.approval_digest:
             raise HTTPException(409, "Review and approve the exact current draft.")
         if draft.status != "draft":
@@ -364,19 +376,35 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             live_planner.snapshots.pop((term, "SEAS-CS-BS"), None)
         return imported
 
-    async def reviews_for(code, instructor):
-        canonical = course_code(code)
-        if not canonical or canonical.replace(" ", "") != code.upper().replace(" ", ""):
-            raise HTTPException(422, "Supply an exact course code such as COMS W1004.")
-        section = SimpleNamespace(id=canonical, course_id=canonical, instructor=instructor)
-        async with httpx.AsyncClient(timeout=8) as client:
-            reviews, warnings = await fetch_reviews(client, [section], per_pair_limit=20)
-        return canonical, reviews, warnings
-
     @api.get("/v1/catalog/reviews")
     async def catalog_reviews(user: Student, course: Annotated[str, Query(max_length=30)],
-                              instructor: Annotated[str, Query(min_length=2, max_length=120)]):
-        code, reviews, warnings = await reviews_for(course, instructor)
+                              instructor: Annotated[str, Query(min_length=2, max_length=120)],
+                              term: CatalogTerm = snapshot.term):
+        code = course_code(course)
+        if not code or code.replace(" ", "") != course.upper().replace(" ", ""):
+            raise HTTPException(422, "Supply an exact course code such as COMS W1004.")
+        name = normalized_name(instructor)
+        # Use the published spelling from an actual offering. Never send a name
+        # supplied by the caller to an online people search.
+        async with httpx.AsyncClient(timeout=8) as client:
+            rows, _, _ = await directory_rows(client, term, stored=stored_rows)
+            def find_instructor():
+                for row in rows:
+                    fields = section_payload(row)
+                    if fields[1] == code:
+                        for listed in fields[19]:
+                            if normalized_name(listed) == name:
+                                return listed
+                return None
+
+            try:
+                listed = await run_in_threadpool(find_instructor)
+            except ValueError:
+                raise HTTPException(502, "The Directory returned malformed section data.") from None
+            if not listed:
+                raise HTTPException(404, "No matching published course and instructor for this term.")
+            section = SimpleNamespace(id=code, course_id=code, instructor=listed)
+            reviews, warnings = await fetch_reviews(client, [section], per_pair_limit=20)
         return {"course_code": code, "reviews": reviews, "warnings": warnings}
 
     @api.get("/v1/profile")
@@ -604,6 +632,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.post("/v1/chat/messages")
     async def chat(body: ChatInput, user: Student) -> ChatResult:
+        check_request_scope(body.message)
         earlier = store.get("messages", user, body.client_message_id)
         if earlier is not None:
             return replay(body, earlier)
@@ -716,7 +745,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         if isinstance(outcome, PlanInput):
                             inputs = outcome
             elif intent.action == "unsupported":
-                outcome = Message(message="I can help with academic planning and semester logistics.")
+                outcome = Message(message=CHAT_REFUSAL)
             else:
                 with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}) as agent:
                     with span("tool", "Read student semester context") as details:
@@ -811,7 +840,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     try:
                         write_trace(trace_dir, report)
                     except OSError:
-                        logger.warning("Could not save trace file for run %s. The SQLite copy is available.", trace.run_id)
+                        logger.warning("Could not save trace file for run %s. The database copy may still be available.", trace.run_id)
 
     return api
 

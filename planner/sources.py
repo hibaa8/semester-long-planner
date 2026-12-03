@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 import httpx
 
 from .directory import directory_rows, merge_directory
+from .guardrails import public_evidence_get
 from .programs import COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, college_rules
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
@@ -269,7 +270,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
-            response = await client.get(url)
+            response = await public_evidence_get(client, url)
             details["http_status"] = response.status_code
             response.raise_for_status()
             return response.text
@@ -346,7 +347,7 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
     async def get(path, params=None):
         async with limiter:
             with span("tool", "Fetch CULPA evidence", endpoint=path.partition("?")[0]) as details:
-                response = await client.get(f"{CULPA}/api/{path}", params=params)
+                response = await public_evidence_get(client, f"{CULPA}/api/{path}", params=params)
                 details["http_status"] = response.status_code
                 response.raise_for_status()
                 return response.json()
