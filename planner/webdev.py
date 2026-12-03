@@ -21,11 +21,12 @@ LOCAL_WEB_USER = UUID("4d85dd89-6441-4340-a9ce-b396d14b59c7")
 def main():
     parser = argparse.ArgumentParser(description="Run the React test UI on localhost.")
     parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--db", default=".planner/web-test.sqlite3", help="Use a separate local SQLite database.")
     parser.add_argument("--live-catalog", action="store_true", help="Use live Columbia and CULPA sources.")
     parser.add_argument("--openai-chat", action="store_true", help="Enable OpenAI for submitted chat messages.")
     args = parser.parse_args()
     app = create_app(
-        db_path=".planner/web-test.sqlite3",
+        db_path=args.db,
         trace_dir=DEFAULT_TRACE_DIR,
         live=args.live_catalog,
         router=ChatRouter() if args.openai_chat else ChatRouter(model=""),

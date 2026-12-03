@@ -70,3 +70,11 @@ input { width: 100%; border: 1px solid #cdd8ce; border-radius: 8px; padding: 9px
 pre { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: #eaf0ea; overflow: auto; max-height: 240px; font: .75rem/1.4 ui-monospace, monospace; }
 .download { display: inline-block; margin: 7px 0; font-size: .78rem; }
 @media (max-width: 780px) { .shell { padding: 14px; } .layout { grid-template-columns: 1fr; } .thread { max-height: 65vh; } }
+.profile-fields select { width: 100%; margin-top: 4px; font: inherit; font-size: .89rem; color: inherit; background: #fcfdfb; border: 1px solid #cdd8ce; border-radius: 8px; padding: 9px 10px; }
+.profile-fields select:focus-visible { outline: 2px solid #087263; outline-offset: 3px; }
+.transcript-upload > p { margin-top: 4px; }
+.transcript-review ul { padding: 0; list-style: none; }
+.transcript-review li { padding: 7px 0; border-bottom: 1px solid #e0e6df; }
+.transcript-review .course-choice { display: flex; align-items: baseline; gap: 6px; }
+.transcript-review input[type="checkbox"] { width: auto; accent-color: #185748; }
+.transcript-name { overflow-wrap: anywhere; }

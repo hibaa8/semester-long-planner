@@ -2,11 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
-async function api(path, body) {
+async function api(path, body, { method = "POST", raw = false } = {}) {
   const response = await fetch(path, body === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    method,
+    headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
+    body: raw ? body : JSON.stringify(body),
   });
   const content = await response.text();
   let data;
@@ -107,38 +107,158 @@ function Schedule({ result, onTrace }) {
   </>;
 }
 
-const defaults = { term: '2027-spring', major: 'SEAS-CS-BS', year: '2', graduation_term: '2029-spring',
-  min_credits: '12', max_credits: '16', completed_courses: '', interests: '' };
+const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
+  graduation_term: '2029-spring', max_credits: '16', interests: '' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
-function Profile({ onSubmit, pending, mode }) {
+const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
+function termLabel(value) {
+  const [year, season] = value.split('-');
+  return `${seasonNames[season] || season} ${year}`;
+}
+
+function Profile({ pending, mode, planningTerms }) {
   const [form, setForm] = useState(defaults);
+  const [courses, setCourses] = useState([]);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(null);
+  const [filename, setFilename] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [loaded, setLoaded] = useState(false);
+  const targetTerms = [...new Set([...planningTerms, form.term])];
+  const firstYear = Number(form.term.slice(0, 4)) || 2027;
+  const graduationTerms = [...new Set([
+    ...Array.from({ length: 9 }, (_, i) => Object.keys(seasonNames).map(season => `${firstYear + i}-${season}`)).flat(),
+    form.graduation_term,
+  ])];
+
+  function applySaved(profile) {
+    if (!profile) return;
+    const { completed_course_codes, interests, ...fields } = profile;
+    setForm({ ...fields, interests: interests.join(', ') });
+    setCourses(completed_course_codes.map(code => ({ code, selected: true })));
+  }
+
+  useEffect(() => {
+    let active = true;
+    api('/v1/profile').then(({ data }) => { if (active) applySaved(data); })
+      .catch(err => { if (active) setLoadError(err.message); })
+      .finally(() => { if (active) setLoaded(true); });
+    return () => { active = false; };
+  }, []);
+  const update = (name, value) => {
+    setForm(previous => ({ ...previous, [name]: value }));
+    setNotice('');
+  };
   const field = (name, label, attrs = {}) => <label>{label}<input name={name} value={form[name]}
-     onChange={event => setForm({ ...form, [name]: event.target.value })} {...attrs} /></label>;
+    onChange={event => update(name, event.target.value)} {...attrs} /></label>;
+  const select = (name, label, options) => <label>{label}<select name={name} value={form[name]}
+    onChange={event => update(name, event.target.value)}>
+      {options.map(value => <option key={value} value={value}>{termLabel(value)}</option>)}
+    </select></label>;
+
   function example() {
-    setForm({ ...defaults, completed_courses: mode === 'live'
-      ? 'COMS W1004, COMS W3134, ENGI E1006, MATH UN1101, MATH UN1102' : '',
-      interests: mode === 'live' ? 'AI, machine learning' : 'systems' });
+    setForm({ ...defaults, term: planningTerms[0] || defaults.term, interests: mode === 'live' ? 'AI, machine learning' : 'systems' });
+    setCourses(mode === 'live' ? ['COMS W1004', 'COMS W3134', 'ENGI E1006', 'MATH UN1101', 'MATH UN1102']
+      .map(code => ({ code, selected: true })) : []);
+    setFilename('');
+    setNotice('');
+    setError('');
   }
-  function submit(event) {
+
+  async function upload(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    setError('');
+    setNotice('');
+    if (file.size > 12 * 1024 * 1024) {
+      setError('Upload one transcript up to 12 MB.');
+      return;
+    }
+    setBusy('uploading');
+    try {
+      const { data } = await api('/v1/transcripts/extract', file, { raw: true });
+      if (!data.courses.length) {
+        setError('No course codes found. Try a clearer image or a PDF with selectable text.');
+        return;
+      }
+      setCourses(data.courses.map(course => ({ ...course, selected: course.status === 'completed' })));
+      setFilename(file.name);
+      setNotice('Review the detected courses, then save your profile.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function submit(event) {
     event.preventDefault();
-    onSubmit({ term: form.term, profile: {
-      major: form.major, year: Number(form.year), graduation_term: form.graduation_term,
-      min_credits: Number(form.min_credits), max_credits: Number(form.max_credits),
-      completed_courses: split(form.completed_courses), interests: split(form.interests),
-    } });
+    setBusy('saving');
+    setNotice('');
+    setError('');
+    try {
+      await api('/v1/profile', {
+        ...form,
+        school: form.school.trim(),
+        major: form.major.trim(),
+        year: Number(form.year),
+        max_credits: Number(form.max_credits),
+        interests: split(form.interests),
+        completed_course_codes: courses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
+      }, { method: 'PUT' });
+      setLoadError('');
+      setNotice('Profile saved. Say “Plan my schedule” in chat.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(null);
+    }
   }
+
   return <section className="panel profile" aria-labelledby="profile-heading">
-    <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2><button type="button" className="text-button" onClick={example}>Load example</button></div>
+    <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2>
+      <button type="button" className="text-button" onClick={example} disabled={!loaded || !!busy}>Load example</button></div>
     <form className="profile-fields" onSubmit={submit}>
-      {field('term', 'Target term', { required: true })}
-      {field('major', 'Major', { required: true })}
+      {select('term', 'Target term', targetTerms)}
+      {select('graduation_term', 'Graduation term', graduationTerms)}
+      {field('school', 'School', { placeholder: 'SEAS', required: true, maxLength: 160 })}
+      {field('major', 'Major', { placeholder: 'Computer Science', required: true, maxLength: 160 })}
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
-      {field('graduation_term', 'Graduation term', { required: true })}
-      {field('min_credits', 'Min credits', { type: 'number', min: 1, max: 40, required: true })}
-      {field('max_credits', 'Max credits', { type: 'number', min: 1, max: 40, required: true })}
-      <div className="wide">{field('completed_courses', 'Completed courses', { placeholder: 'Course codes, separated by commas' })}</div>
+      {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
-      <button className="primary wide" disabled={pending}>Generate schedule</button>
+      <div className="wide transcript-upload">
+        <label>Upload Transcript
+          <input type="file" accept="application/pdf,image/*,.heic,.tif,.tiff" onChange={upload}
+            disabled={!loaded || !!busy} aria-describedby="transcript-help" />
+        </label>
+        <p className="muted" id="transcript-help">One PDF or image, up to 12 MB.</p>
+        {busy === 'uploading' && <p role="status" className="muted">Reading transcript…</p>}
+        {courses.length > 0 && <details className="notes transcript-review" open={!!filename}>
+          <summary>Review courses ({courses.filter(course => course.selected).length} selected)</summary>
+          {filename && <p className="muted transcript-name">{filename}</p>}
+          <ul>{courses.map((course, index) => <li key={index}>
+            <label className="course-choice"><input type="checkbox" checked={course.selected}
+              onChange={event => {
+                const selected = event.target.checked;
+                setCourses(previous => previous.map((item, i) => i === index ? { ...item, selected } : item));
+                setNotice('');
+              }} />{course.title || course.code}</label>
+            <input aria-label={`Course code for ${course.title || course.code}`} value={course.code} maxLength={50}
+              onChange={event => {
+                const code = event.target.value;
+                setCourses(previous => previous.map((item, i) => i === index ? { ...item, code } : item));
+                setNotice('');
+              }} />
+            {course.status === 'not_completed' && <p className="muted">Marked in progress or not passed</p>}
+            {course.status === 'review' && <p className="muted">Verify that this course was completed</p>}
+          </li>)}</ul>
+        </details>}
+      </div>
+      <button className="primary wide" disabled={!loaded || !!busy || pending}>{busy === 'saving' ? 'Saving…' : 'Save Profile'}</button>
+      {notice && <p className="wide muted" role="status">{notice}</p>}
+      {(error || loadError) && <p className="wide error" role="alert">{error || loadError}</p>}
     </form>
   </section>;
 }
@@ -150,6 +270,7 @@ function App() {
   const [runs, setRuns] = useState([]);
   const [pending, setPending] = useState(false);
   const [mode, setMode] = useState(null);
+  const [planningTerms, setPlanningTerms] = useState([defaults.term]);
   const [backendError, setBackendError] = useState('');
 
   async function refreshRuns() {
@@ -157,12 +278,15 @@ function App() {
     catch { /* The active message still has its own trace link. */ }
   }
   useEffect(() => {
-    api('/health').then(({ data }) => setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot'))
+    api('/health').then(({ data }) => {
+      setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot');
+      if (data.planning_terms?.length) setPlanningTerms(data.planning_terms);
+    })
       .catch(() => setBackendError('Could not reach the planner backend.'));
     refreshRuns();
   }, []);
 
-  async function send(message, profile) {
+  async function send(message) {
     if (pending || !message.trim()) return;
     const id = crypto.randomUUID();
     setTurns(previous => [...previous, { id, message }]);
@@ -172,7 +296,6 @@ function App() {
       const { data, runId } = await api('/v1/chat/messages', {
         message, client_message_id: id,
         ...(conversation ? { conversation_id: conversation } : {}),
-        ...(profile ? { plan_input: profile } : {}),
       });
       setConversation(data.conversation_id);
       setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, runId } : t));
@@ -195,7 +318,7 @@ function App() {
         <div className="panel-heading"><h2 id="chat-heading">Chat</h2><button className="text-button" type="button" disabled={pending || !turns.length}
           onClick={() => { setConversation(null); setTurns([]); }}>New chat</button></div>
         <div className="thread" aria-live="polite">
-          {!turns.length && <div className="empty"><p>Start with a question or use the planning profile to test a schedule.</p>
+          {!turns.length && <div className="empty"><p>Save your planning profile, then ask for a schedule or start with a semester question.</p>
             <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
               <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
           {turns.map(turn => <article className="turn" key={turn.id}>
@@ -221,7 +344,7 @@ function App() {
         </form>
       </section>
       <aside>
-        <Profile onSubmit={profile => send('Generate a schedule from this profile', profile)} pending={pending} mode={mode} />
+        <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
         <section className="panel history" aria-labelledby="runs-heading">
           <div className="panel-heading"><h2 id="runs-heading">Recent runs</h2><button type="button" className="text-button" onClick={refreshRuns}>Refresh</button></div>
           {!runs.length && <p className="muted">Completed runs appear here.</p>}
