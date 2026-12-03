@@ -1,0 +1,38 @@
+import os
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from planner.api import create_app, identity
+
+
+class HostedPlanner(unittest.TestCase):
+    def test_config_exposes_only_a_publishable_key_and_requires_bearer(self):
+        values = {
+            "VERCEL": "1",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "PLANNER_CATALOG_DATABASE_URL": "postgresql://localhost/test",
+        }
+        with patch.dict(os.environ, {**values, "SUPABASE_PUBLISHABLE_KEY": "sb_secret_test"}):
+            with TestClient(create_app(cloud_students=True)) as client:
+                response = client.get("/v1/session/config")
+                self.assertEqual(response.status_code, 503)
+                self.assertNotIn("sb_secret_test", response.text)
+        with patch.dict(os.environ, {**values, "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test"}):
+            with TestClient(create_app(cloud_students=True)) as client:
+                config = client.get("/v1/session/config").json()
+                self.assertTrue(config["sign_in_required"])
+                self.assertEqual(config["transcript_limit"], 4_000_000)
+                self.assertFalse(config["transcript_ocr"])
+                self.assertEqual(config["supabase_key"], "sb_publishable_test")
+                self.assertEqual(client.get("/v1/profile").status_code, 401)
+
+    def test_hosted_transcript_rejects_images_and_oversized_files(self):
+        with patch.dict(os.environ, {"VERCEL": "1"}):
+            app = create_app()
+            app.dependency_overrides[identity] = uuid4
+            with TestClient(app) as client:
+                self.assertEqual(client.post("/v1/transcripts/extract", content=b"\x89PNG\r\n\x1a\n").status_code, 422)
+                self.assertEqual(client.post("/v1/transcripts/extract", content=b"x" * 4_000_001).status_code, 413)

@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import json
 import logging
 import os
 import re
@@ -79,6 +81,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     api = FastAPI(title="Semester Planner", version="0.1.0")
     api.state.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     api.state.supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    hosted = os.getenv("VERCEL") == "1"
+    transcript_limit = min(MAX_TRANSCRIPT_BYTES, 4_000_000) if hosted else MAX_TRANSCRIPT_BYTES
     origins = [value.strip() for value in os.getenv("PLANNER_CORS_ORIGINS", "").split(",") if value.strip()]
     if origins:
         api.add_middleware(CORSMiddleware, allow_origins=origins,
@@ -408,13 +412,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             reviews, warnings = await fetch_reviews(client, [section], per_pair_limit=20)
         return {"course_code": code, "reviews": reviews, "warnings": warnings}
 
-    @api.get("/v1/profile")
+    @api.get("/v1/profile", response_model_exclude_none=True)
     async def read_profile(user: Student) -> ProfileSettings | None:
         if cloud_students and catalog:
             return await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
         return store.get("profiles", user, "planning")
 
-    @api.put("/v1/profile")
+    @api.put("/v1/profile", response_model_exclude_none=True)
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
         if cloud_students and catalog:
             await run_in_threadpool(cloud_operation, catalog.save_preferences, user, body)
@@ -428,15 +432,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         try:
             async with asyncio.timeout(15):
                 async for chunk in request.stream():
-                    if len(document) + len(chunk) > MAX_TRANSCRIPT_BYTES:
-                        raise HTTPException(413, "Upload one transcript up to 12 MB.")
+                    if len(document) + len(chunk) > transcript_limit:
+                        raise HTTPException(413, f"Upload one transcript up to {4 if hosted else 12} MB.")
                     document.extend(chunk)
         except TimeoutError:
             raise HTTPException(408, "The upload took too long. Try a smaller image or PDF.") from None
         if not document:
             raise HTTPException(422, "The transcript file is empty.")
         try:
-            return await run_in_threadpool(import_transcript, bytes(document))
+            return await run_in_threadpool(import_transcript, bytes(document), allow_ocr=not hosted)
         except TranscriptTimeout as exc:
             raise HTTPException(504, str(exc)) from None
         except TranscriptError as exc:
@@ -447,6 +451,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
                 "planning_terms": list(TERM_DATES) if use_live else [snapshot.term],
                 "calendar_write": calendar_write.configured() and identity not in api.dependency_overrides}
+
+    @api.get("/v1/session/config")
+    async def session_config():
+        config = {"sign_in_required": cloud_students, "transcript_limit": transcript_limit, "transcript_ocr": not hosted}
+        if not cloud_students:
+            return config
+        project, key = api.state.supabase_url, api.state.supabase_key
+        public = bool(key and key.startswith("sb_publishable_"))
+        if key and not public:
+            # Older Supabase projects may still use a JWT-formatted anon key.
+            try:
+                payload = key.split(".")[1]
+                claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+                public = isinstance(claims, dict) and claims.get("role") == "anon"
+            except (IndexError, ValueError):
+                pass
+        if not project.startswith("https://") or not key or not public or not catalog:
+            raise HTTPException(503, "Configure the hosted planner's Supabase connection and public auth settings.")
+        return {**config, "supabase_url": project, "supabase_key": key}
 
     @api.post("/v1/plans")
     async def create_plan(body: PlanInput, user: Student) -> ScheduleResult | Blocked:
@@ -741,6 +764,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 courses=tuple(updates.get("preferred_courses", [])), interests=tuple(updates.get("interests", [])),
                 instructors=tuple(updates.get("preferred_instructors", [])),
                 styles=tuple(updates.get("preferred_teaching_styles", [])),
+                workflow=updates.get("preferred_workflow"), workload=updates.get("preferred_workload"),
                 excluded_candidate=previous.id if another else None,
             )
             with span("agent", "Schedule revision triage") as details:
@@ -917,4 +941,5 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
 load_settings()
 app = create_app(db_path=os.getenv("PLANNER_DB_PATH", DEFAULT_DB),
-                 trace_dir=os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR), live=True, cloud_students=True)
+                 trace_dir=None if os.getenv("VERCEL") == "1" else os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR),
+                 live=True, cloud_students=True)

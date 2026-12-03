@@ -12,6 +12,7 @@ from bs4 import BeautifulSoup
 import httpx
 
 from .directory import directory_rows, merge_directory
+from .coursework import coursework_formats
 from .guardrails import public_evidence_get
 from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
 from .programs import (COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, CORE, CORE_COURSES,
@@ -337,15 +338,24 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                         ])
 
 
-def workload_rating(text) -> bool | None:
+def workload_rating(text, *, dedicated=False) -> bool | None:
     if not isinstance(text, str):
         return None
-    text = text.casefold()
-    if re.search(r"\b(?:not heavy|light workload|minimal workload|little work)\b", text):
-        return False
-    if re.search(r"\b(?:heavy workload|workload is heavy|very time consuming|extremely time consuming)\b", text):
-        return True
-    return None
+    text = " ".join(text.casefold().replace("-", " ").split())
+    modifier = r"(?:(?:particularly|very|pretty|fairly|quite|generally|relatively|surprisingly) )?"
+    light_pattern = (rf"\b(?:not {modifier}(?:heavy|time consuming)|light workload|minimal workload|"
+                     rf"little work|manageable workload|moderate workload|workload (?:is |was )?{modifier}"
+                     r"(?:light|manageable|moderate))\b")
+    heavy_pattern = (rf"\b(?:heavy workload|workload (?:is |was )?{modifier}heavy|very time consuming|"
+                     r"extremely time consuming|a lot of work|takes? a lot of time)\b")
+    if dedicated:
+        # This field specifically describes workload. The same words in the
+        # general review may describe a professor, exam or unrelated topic.
+        light_pattern += r"|\b(?:manageable|moderate|not (?:too )?bad|very light)\b"
+        heavy_pattern += r"|\b(?:demanding|heavy|intense|time intensive|time consuming|overwhelming)\b"
+    light = bool(re.search(light_pattern, text))
+    heavy = bool(re.search(heavy_pattern, re.sub(light_pattern, "", text)))
+    return heavy if light != heavy else None
 
 
 async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4) -> tuple[list[Review], list[str]]:
@@ -406,6 +416,8 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                 course_id = review["course_header"]["course_id"]
                 rating = review.get("rating")
                 content = " ".join(str(review.get("content") or "").split())
+                workload = " ".join(str(review.get("workload") or "").split())
+                reported_load = workload_rating(workload, dedicated=True)
                 source = Citation(id=f"culpa-review:{review_id}", kind="review",
                                   title=f"CULPA review · {instructor} · {code}",
                                   url=f"{CULPA}/course/{quote(str(course_id))}")
@@ -423,10 +435,11 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                                          provider_published_on=published,
                                          fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
                                          summary=content[:140],
+                                         coursework=sorted(coursework_formats(content) | coursework_formats(workload)),
                                          teaching_styles=[style[0] for style in TEACHING_STYLES
                                                           if supports_style(content, style[0])],
-                                         heavy=workload_rating(review.get("workload")),
-                                         workload=" ".join(str(review.get("workload") or "").split())[:180] or None))
+                                         heavy=reported_load if reported_load is not None else workload_rating(content),
+                                         workload=workload[:180] or None))
             return result
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             errors += 1

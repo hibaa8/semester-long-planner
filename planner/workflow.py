@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from types import SimpleNamespace
 from hashlib import sha256
 from itertools import combinations
 from time import monotonic
@@ -8,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
+from .coursework import assess_coursework, coursework_evidence
 from .preference_evidence import matches_interest, review_supports_style, same_instructor
 from .programs import CORE_PREREQUISITES, needs_college_seminar_permission
 from .schema import (
@@ -39,6 +41,8 @@ class RevisionFocus:
     interests: tuple[str, ...] = ()
     instructors: tuple[str, ...] = ()
     styles: tuple[str, ...] = ()
+    workflow: str | None = None
+    workload: str | None = None
     excluded_candidate: str | None = None
 
     def section_priority(self, section):
@@ -50,12 +54,18 @@ class RevisionFocus:
     def missing(self, candidate, contexts):
         sections = candidate.sections
         codes = {s.course_id.upper().replace(" ", "") for s in sections}
+        workflow = workload = None
+        if self.workflow or self.workload:
+            profile = SimpleNamespace(preferred_workflow=self.workflow, preferred_workload=self.workload)
+            workflow, workload, _, _ = assess_coursework(candidate, contexts, profile)
         return [
             *(f"course {value}" for value in self.courses if value.upper().replace(" ", "") not in codes),
             *(f"subject {value}" for value in self.interests if not any(matches_interest(s, value) for s in sections)),
             *(f"professor {value}" for value in self.instructors if not any(same_instructor(s.instructor, value) for s in sections)),
             *(f"review evidence for {value}" for value in self.styles
               if not any(review_supports_style(review, value) for item in contexts for review in item.reviews)),
+            *(["requested coursework format"] if self.workflow and not workflow else []),
+            *(["requested workload fit"] if self.workload and workload != 1.0 else []),
             *(["a different schedule"] if candidate.id == self.excluded_candidate else []),
         ]
 
@@ -130,6 +140,11 @@ class PreferencesAgent:
             match = max((matches_interest(s, interest) for s in group for interest in interests), default=0)
             teacher = any(same_instructor(s.instructor, name) for s in group
                           for name in request.profile.preferred_instructors)
+            workflow = request.profile.preferred_workflow
+            format_rank = 0
+            if workflow:
+                supported = coursework_evidence(group[0])
+                format_rank = 2 if workflow in supported["catalog"] else int(workflow in supported["community"])
             possible = any(
                 s.status == "open" and s.meetings is not None and s.prerequisites is not None
                 and (not s.prerequisites or any(set(group) <= completed for group in s.prerequisites))
@@ -140,7 +155,7 @@ class PreferencesAgent:
                 and course in {"COMS W3157", "COMS W3203", "MATH UN2015"}
             )
             return (not possible, course in completed, not sophomore_foundation,
-                    -needed[course], course not in preferred, not teacher, -match, course not in unlocks, course)
+                    -needed[course], course not in preferred, not teacher, -format_rank, -match, course not in unlocks, course)
 
         return sorted(groups.values(), key=key)
 
@@ -358,6 +373,19 @@ RUBRIC = {"graduation_progress": .38, "course_load": .12, "preference_match": .2
           "instructor_fit": .20, "workload_balance": .08}
 
 
+def score_rubric(profile):
+    reserved = {}
+    if profile.preferred_workflow:
+        reserved["coursework_fit"] = .12
+    if profile.preferred_workload:
+        reserved["workload_balance"] = .15
+    if not reserved:
+        return RUBRIC
+    base = {name: weight for name, weight in RUBRIC.items() if name not in reserved}
+    factor = (1 - sum(reserved.values())) / sum(base.values())
+    return {**{name: weight * factor for name, weight in base.items()}, **reserved}
+
+
 class EvaluationAgent:
     def score(self, candidate, evidence, request, snapshot):
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
@@ -406,17 +434,14 @@ class EvaluationAgent:
             citations[review.source.id] = review.source
 
         section_fit = []
-        section_workloads = []
         for item in evidence:
             fits = [review.fit for review in item.reviews if review.fit is not None]
-            workloads = [review.heavy for review in item.reviews if review.heavy is not None]
             if fits:
                 section_fit.append(sum(fits) / len(fits))
-            if workloads:
-                section_workloads.append(sum(workloads) / len(workloads))
-        workload = None
-        if request.workload_target is not None and len(section_workloads) == len(candidate.sections):
-            workload = max(0.0, 1 - abs(sum(section_workloads) - request.workload_target) / len(candidate.sections))
+        workflow, workload, fit_notes, fit_sources = assess_coursework(candidate, evidence, request.profile,
+                                                                       request.workload_target)
+        rationale.extend(fit_notes)
+        citations.update({source.id: source for source in fit_sources})
         preference_count = len(preferred) + len(interests)
         preference_hits = len(preferred & courses) + sum(
             max((matches_interest(section, interest) for section in candidate.sections), default=0) / 2
@@ -452,6 +477,8 @@ class EvaluationAgent:
             "instructor_fit": instructor_fit,
             "workload_balance": workload,
         }
+        if request.profile.preferred_workflow:
+            components["coursework_fit"] = workflow
         policy = load_guidance(request.profile.major)
         course_total = count_courses(candidate.sections)
         if policy:
@@ -475,7 +502,7 @@ class EvaluationAgent:
                 rationale.append(next((f"{section.course_id} review · {r.workload}" for r in item.reviews if r.workload),
                                       f"{section.course_id} has no reliable workload rating in the matched reviews."))
 
-        weights = RUBRIC
+        weights = score_rubric(request.profile)
         # Unavailable evidence remains null. Its weight contributes to neither side of the average.
         active = [(weights[name], value) for name, value in components.items() if value is not None]
         score = sum(weight * value for weight, value in active) / sum(weight for weight, _ in active) if active else 0.0
@@ -513,7 +540,7 @@ class EvaluationAgent:
                 elif key(item)[3] > key(winner)[3]:
                     explanation = "The recommended schedule advances more directly toward the published degree requirements."
                 elif item.score < winner.score:
-                    comparable = [name for name in RUBRIC if item.components.get(name) is not None
+                    comparable = [name for name in score_rubric(request.profile) if item.components.get(name) is not None
                                   and winner.components.get(name) is not None
                                   and item.components[name] < winner.components[name]]
                     label = ", ".join(name.replace("_", " ") for name in comparable)
@@ -726,7 +753,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v4", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v5", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
-                              alternatives=alternatives, rejected=rejected, rubric=RUBRIC,
+                              alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None)
