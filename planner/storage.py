@@ -1,6 +1,7 @@
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock
 from uuid import UUID
@@ -115,3 +116,73 @@ class SQLiteStore:
     def close(self):
         with self.lock:
             self.db.close()
+
+
+class PostgresStore:
+    """Persist server-only state through the Supabase database connection."""
+
+    adapters = SQLiteStore.adapters
+
+    def __init__(self, catalog):
+        self.catalog = catalog
+        self.connection = ContextVar("planner_postgres_connection", default=None)
+
+    @contextmanager
+    def transaction(self):
+        if self.connection.get() is not None:
+            yield
+            return
+        # Match the SQLite store's serialized write transactions across server processes.
+        with closing(self.catalog.connect()) as conn, conn:
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext('planner.run_state'))")
+            token = self.connection.set(conn)
+            try:
+                yield
+            finally:
+                self.connection.reset(token)
+
+    @contextmanager
+    def cursor(self, *, write=False):
+        active = self.connection.get()
+        if active is not None:
+            with active.cursor() as cursor:
+                yield cursor
+        elif write:
+            with self.transaction(), self.cursor() as cursor:
+                yield cursor
+        else:
+            with closing(self.catalog.connect()) as conn, conn.cursor() as cursor:
+                yield cursor
+
+    def get(self, kind, owner, record_id):
+        with self.cursor() as cursor:
+            cursor.execute("SELECT data::text FROM planner.run_state WHERE kind=%s AND owner=%s AND record_id=%s",
+                           (kind, str(owner), str(record_id)))
+            row = cursor.fetchone()
+        return self.adapters[kind].validate_json(row[0]) if row else None
+
+    def put(self, kind, owner, record_id, data):
+        payload = self.adapters[kind].dump_json(data).decode()
+        with self.cursor(write=True) as cursor:
+            cursor.execute("""
+                INSERT INTO planner.run_state(kind, owner, record_id, data) VALUES (%s, %s, %s, %s::jsonb)
+                ON CONFLICT(kind, owner, record_id) DO UPDATE SET data=excluded.data
+                """, (kind, str(owner), str(record_id), payload))
+
+    def for_owner(self, kind, owner, *, limit=-1):
+        with self.cursor() as cursor:
+            cursor.execute("""
+                SELECT data::text FROM planner.run_state WHERE kind=%s AND owner=%s
+                ORDER BY seq DESC LIMIT %s
+                """, (kind, str(owner), None if limit == -1 else limit))
+            return [self.adapters[kind].validate_json(row[0]) for row in cursor.fetchall()]
+
+    def delete(self, kind, owner, record_id):
+        with self.cursor(write=True) as cursor:
+            cursor.execute("DELETE FROM planner.run_state WHERE kind=%s AND owner=%s AND record_id=%s",
+                           (kind, str(owner), str(record_id)))
+
+    def close(self):
+        # Connections are opened and closed by each context manager.
+        pass

@@ -2,7 +2,7 @@
 
 import argparse
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 import os
@@ -122,7 +122,16 @@ class CatalogDatabase:
                       registrar_term(profile.graduation_term), profile.max_credits, profile.interests,
                       profile.completed_course_codes))
 
-    def save_schedule(self, owner, inputs, result, *, selected=False):
+    @contextmanager
+    def _write_cursor(self, connection=None):
+        if connection is not None:
+            with connection.cursor() as cursor:
+                yield cursor
+        else:
+            with closing(self.connect()) as conn, conn, conn.cursor() as cursor:
+                yield cursor
+
+    def save_schedule(self, owner, inputs, result, *, selected=False, connection=None):
         owner, plan = str(owner), str(result.plan_id)
         term = registrar_term(inputs.term)
         status = "selected" if selected else "draft"
@@ -133,7 +142,7 @@ class CatalogDatabase:
             if section_term != inputs.term or not re.fullmatch(r"\d{5}", call):
                 raise ValueError("Schedule includes a section outside the stored Columbia catalog.")
             details.append((plan, owner, term, call, position, Json(section.model_dump(mode="json"))))
-        with closing(self.connect()) as conn, conn, conn.cursor() as cur:
+        with self._write_cursor(connection) as cur:
             cur.execute("INSERT INTO planner.users (id) VALUES (%s) ON CONFLICT DO NOTHING", (owner,))
             cur.execute("SELECT id FROM planner.users WHERE id = %s FOR UPDATE", (owner,))
             if selected:

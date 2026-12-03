@@ -30,7 +30,7 @@ from .schema import (
 )
 from .registration import POLICY_RECORDS, REGISTRATION
 from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews
-from .storage import Conversation, PlanRecord, SQLiteStore
+from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
 from .workflow import PlanningWorkflow
@@ -50,6 +50,8 @@ async def identity(
     key = request.app.state.supabase_key
     if not project or not key:
         raise HTTPException(503, "Authentication is not configured.")
+    if getattr(request.app.state, "require_cloud_database", False):
+        raise HTTPException(503, "The signed-in planner requires a Supabase database connection.")
     try:
         async with httpx.AsyncClient(timeout=4, follow_redirects=False) as client:
             response = await client.get(f"{project}/auth/v1/user", headers={
@@ -93,7 +95,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     router = router or ChatRouter()
     comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
     workflow, intake, semester = PlanningWorkflow(), PreferencesIntake(), SemesterAgent()
-    store = api.state.store = SQLiteStore(db_path)
+    catalog_dsn = os.getenv("PLANNER_CATALOG_DATABASE_URL")
+    catalog = CatalogDatabase(catalog_dsn) if catalog_dsn else None
+    if cloud_students and catalog is None:
+        # Keep the app importable for local tools, but refuse unauthenticated or
+        # unconfigured hosted writes at their normal identity boundary.
+        api.state.require_cloud_database = True
+    store = api.state.store = PostgresStore(catalog) if cloud_students and catalog else SQLiteStore(":memory:" if cloud_students else db_path)
     calendar = GoogleCalendar(store)
     gmail = GoogleOAuth(store, service="gmail")
     calendar_write = GoogleOAuth(store, service="calendar_write")
@@ -104,9 +112,6 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return user
 
     Student = Annotated[UUID, Depends(traced_identity)]
-    catalog_dsn = os.getenv("PLANNER_CATALOG_DATABASE_URL")
-    catalog = CatalogDatabase(catalog_dsn) if catalog_dsn else None
-
     async def stored_rows(term):
         if catalog is None:
             return [], None
@@ -149,9 +154,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     def persist_plan(user, inputs, result, source):
         if isinstance(result, ScheduleResult):
-            if cloud_students and catalog and not result.demo:
-                cloud_operation(catalog.save_schedule, user, inputs, result)
-            store.put("plans", user, result.plan_id, PlanRecord(result=result, inputs=inputs, snapshot=source))
+            record = PlanRecord(result=result, inputs=inputs, snapshot=source)
+            if isinstance(store, PostgresStore) and not result.demo:
+                with store.transaction():
+                    cloud_operation(catalog.save_schedule, user, inputs, result,
+                                    connection=store.connection.get())
+                    store.put("plans", user, result.plan_id, record)
+            else:
+                store.put("plans", user, result.plan_id, record)
         return result
 
     @api.get("/v1/calendar/connect")
@@ -371,16 +381,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.get("/v1/profile")
     async def read_profile(user: Student) -> ProfileSettings | None:
-        saved = store.get("profiles", user, "planning")
-        if saved is None and cloud_students and catalog:
-            saved = await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
-        return saved
+        if cloud_students and catalog:
+            return await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
+        return store.get("profiles", user, "planning")
 
     @api.put("/v1/profile")
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
         if cloud_students and catalog:
             await run_in_threadpool(cloud_operation, catalog.save_preferences, user, body)
-        store.put("profiles", user, "planning", body)
+        else:
+            store.put("profiles", user, "planning", body)
         return body
 
     @api.post("/v1/transcripts/extract", response_model_exclude_unset=True)
@@ -561,8 +571,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation.")
-            if cloud_students and catalog and not result.demo:
-                cloud_operation(catalog.save_schedule, user, inputs, result, selected=True)
+            if isinstance(store, PostgresStore) and not result.demo:
+                cloud_operation(catalog.save_schedule, user, inputs, result, selected=True,
+                                connection=store.connection.get())
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
             record.pending = None
             record.revision += 1
@@ -680,8 +691,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
-                                "Your profile is saved. Schedule planning currently supports Computer Science in "
-                                "Columbia Engineering (SEAS)."
+                                "Your profile is saved. Planning supports SEAS Computer Science and Columbia College "
+                                "Psychology and Political Science."
                             ))
                         else:
                             with span("skill", "Use saved profile"):
@@ -792,7 +803,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             active_trace.reset(token)
             if trace.owner is not None and status not in {401, 403, 404, 422}:
                 report = trace.report(status)
-                store.put("traces", trace.owner, trace.run_id, report)
+                try:
+                    store.put("traces", trace.owner, trace.run_id, report)
+                except psycopg2.Error:
+                    logger.warning("Supabase could not save a copy of trace %s.", trace.run_id)
                 if trace_dir is not None:
                     try:
                         write_trace(trace_dir, report)
