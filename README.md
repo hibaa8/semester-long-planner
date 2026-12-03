@@ -46,10 +46,32 @@ The localhost runner uses `.planner/web-test.sqlite3` for student data and a loc
 
 ## Architecture
 
+```mermaid
+flowchart TD
+    Chat["Student message in React chat"] --> Triage["FastAPI · Triage and preference intake"]
+
+    Triage -->|"New schedule or different term"| Pref["Preferences Agent<br/>Profile, degree progress, interests and availability"]
+    Pref --> Schedule["Scheduling Agent<br/>Generate up to ten candidates"]
+    Schedule --> Validate["Validator<br/>Remove invalid schedules"]
+    Validate --> Teacher["Teacher Agent<br/>Attach instructor and CULPA evidence"]
+    Teacher --> Rank["Evaluation Agent<br/>Rank and explain viable schedules"]
+    Rank --> Proposal["Draft recommendation and alternatives<br/>Student selects a schedule explicitly"]
+
+    Triage -->|"Follow-up to a schedule suggestion"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
+    Recheck --> Match{"Does a valid candidate fit?"}
+    Match -->|"Yes · reuse it"| Teacher
+    Match -->|"No · run the full pipeline"| Pref
+
+    Triage -->|"Manage classes during the semester"| Semester["Semester Assistant<br/>Read schedule, deadlines, policies and saved items"]
+    Semester --> Guidance["Answer the question or prepare a draft action"]
+    Semester -.->|"Section change or conflict via repair"| Pref
+```
+
 - **React frontend** in `frontend/` provides chat, profile and transcript intake, schedule results, trace inspection, and the side-by-side comparison.
 - **FastAPI backend** in `planner/api.py` validates requests, scopes student records to the session, and orchestrates planning and follow-ups.
-- **Triage** sends new planning requests through **Preferences → Scheduling → Validator → Teacher → Evaluation**. The validator removes schedules that fail hard checks such as prerequisites, credits, or time conflicts. The Teacher Agent attaches section-specific instructor evidence to all valid candidates. Evaluation ranks them and explains the recommendation and alternatives.
-- **Semester Assistant** handles questions about a student’s current classes, deadlines, workload, and policies. Schedule revisions can revalidate and re-rank existing candidates before generating new ones.
+- **New schedule requests** use the full planning pipeline. The Validator checks prerequisites, credits, and conflicts. The Teacher Agent attaches evidence to all valid candidates, then Evaluation ranks them.
+- **Follow-ups on a suggestion** such as “I want to add another course” start with saved candidates. If none fit the updated request, Triage sends the updated inputs through the full pipeline. The revised recommendation is a draft.
+- **In-semester requests** go to the Semester Assistant for current classes, deadlines, workload, and policies. A repair of a selected schedule can run the planner again. Applying a repair or exporting calendar events requires student approval.
 - **Data and evidence** come from the Columbia Bulletin, Course Directory, stored catalog snapshots when needed, and CULPA. **One Shot** generates a separate proposal, and the **Blind Judge** compares the two schedules against the same rubric after validation.
 
 See [system architecture, database schema, and guardrails](docs/planner-system.md) and the [20-profile evaluation](docs/columbia-evaluation-degree-fit.md).
