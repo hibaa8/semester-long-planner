@@ -101,7 +101,12 @@ class CatalogDatabase:
         settings = {"sslmode": self.sslmode, "connect_timeout": 5}
         if self.sslmode == "verify-full":
             import certifi
-            settings["sslrootcert"] = os.getenv("PLANNER_CATALOG_SSLROOTCERT") or certifi.where()
+            configured = os.getenv("PLANNER_CATALOG_SSLROOTCERT")
+            hostname = psycopg2.extensions.parse_dsn(self.dsn).get("host", "")
+            supabase_host = hostname.endswith((".supabase.co", ".pooler.supabase.com"))
+            if supabase_host and (not configured or (os.getenv("VERCEL") == "1" and not Path(configured).is_file())):
+                configured = str(Path(__file__).with_name("resources") / "supabase-root-2021.pem")
+            settings["sslrootcert"] = configured or certifi.where()
         return psycopg2.connect(self.dsn, **settings)
 
     def save_preferences(self, owner, profile):

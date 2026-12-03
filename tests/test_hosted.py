@@ -5,10 +5,35 @@ from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
-from planner.api import create_app, identity
+from planner.api import GUEST_COOKIE, create_app, identity
 
 
 class HostedPlanner(unittest.TestCase):
+    def test_guest_mode_profiles_are_private_to_each_browser(self):
+        with patch.dict(os.environ, {"PLANNER_CATALOG_DATABASE_URL": "", "VERCEL": "1", "OPENAI_API_KEY": "unused"}):
+            app = create_app(guest_mode=True)
+            with TestClient(app, base_url="https://planner.test") as first, TestClient(
+                app, base_url="https://planner.test"
+            ) as second:
+                self.assertEqual(first.get("/v1/profile").status_code, 401)
+                setup = first.get("/v1/session/config")
+                self.assertFalse(setup.json()["sign_in_required"])
+                self.assertTrue(setup.json()["guest_mode"])
+                self.assertNotIn("supabase_key", setup.json())
+                cookie = setup.headers["set-cookie"]
+                self.assertIn("HttpOnly", cookie)
+                self.assertIn("Secure", cookie)
+                self.assertEqual(setup.headers["cache-control"], "private, no-store")
+                self.assertNotIn("set-cookie", first.get("/v1/session/config").headers)
+                profile = {"school": "SEAS", "major": "Computer Science", "year": 2, "term": "2027-spring",
+                           "graduation_term": "2029-spring", "max_credits": 18, "interests": ["AI"]}
+                self.assertEqual(first.put("/v1/profile", json=profile).status_code, 200)
+                self.assertEqual(first.get("/v1/profile").json()["interests"], ["AI"])
+                second.get("/v1/session/config")
+                self.assertNotEqual(first.cookies[GUEST_COOKIE], second.cookies[GUEST_COOKIE])
+                self.assertIsNone(second.get("/v1/profile").json())
+                self.assertEqual(second.get("/v1/calendar/connect").status_code, 403)
+
     def test_config_exposes_only_a_publishable_key_and_requires_bearer(self):
         values = {
             "VERCEL": "1",

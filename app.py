@@ -1,4 +1,4 @@
-"""Vercel entry point for the signed-in planner and compiled React UI."""
+"""Vercel entry point for the planner and compiled React UI."""
 
 from pathlib import Path
 

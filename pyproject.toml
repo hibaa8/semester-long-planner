@@ -22,7 +22,7 @@ planner-chat = "planner.cli:main"
 include = ["planner*"]
 
 [tool.setuptools.package-data]
-planner = ["resources/*.swift"]
+planner = ["resources/*.swift", "resources/*.pem"]
 
 [tool.vercel.scripts]
 build = "npm --prefix frontend ci && npm --prefix frontend run build"

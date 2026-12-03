@@ -224,7 +224,7 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
     {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
     <button className="secondary select" type="button" disabled={saving || saved} onClick={select}>{saving ? 'Selecting…' : saved ? 'Schedule selected' : 'Select schedule'}</button>
     {comparable && <a className="comparison-link" href="#one-shot">Compare with One Shot</a>}
-    {saved && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
+    {saved && !result.demo && calendarEnabled && <CalendarExport planId={result.plan_id} enabled />}
     {notice && <p role="status">{notice}</p>}
   </>;
 }
@@ -502,7 +502,7 @@ function Benchmark({ report }) {
   </section>;
 }
 
-function Comparison({ plan, selected, onTrace, reference, referenceError }) {
+function Comparison({ plan, selected, onTrace, reference, referenceError, guestMode }) {
   const [baseline, setBaseline] = useState(null);
   const [judgment, setJudgment] = useState(null);
   const [error, setError] = useState('');
@@ -533,10 +533,11 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
     {reference ? <blockquote className="comparison-prompt">{reference.prompt}</blockquote>
       : <p className="muted">{referenceError || 'Loading the One Shot prompt…'}</p>}
     <div className="comparison-actions">
-      <button type="button" className="secondary" disabled={!plan || !!pending || !!baseline} onClick={() => run('one-shot')}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
-      <button type="button" className="primary" disabled={!baseline || !!pending} onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
+      <button type="button" className="secondary" disabled={guestMode || !plan || !!pending || !!baseline} onClick={() => run('one-shot')}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
+      <button type="button" className="primary" disabled={guestMode || !baseline || !!pending} onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
       {!!pending && <span className="muted" role="status">{pending === 'one-shot' ? 'Generating a schedule…' : 'Comparing both schedules…'}</span>}
     </div>
+    {guestMode && <p className="muted">One Shot and Evaluate are unavailable in guest mode.</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {plan ? <div className="comparison-grid schedule-comparison">
       <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
@@ -679,7 +680,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                 {turn.error && <p role="alert" className="error">{turn.error}</p>}
                 {turn.result?.type === 'schedule_result'
                   ? <Schedule result={turn.result} onTrace={refreshRuns} calendarEnabled={calendarEnabled}
-                      onSelect={setSelectedPlan} comparable={comparisonPlan?.plan_id === turn.result.plan_id} />
+                      onSelect={setSelectedPlan}
+                      comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />
                   : turn.result && <>
                     <p>{turn.result.message}</p>
                     {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
@@ -698,7 +700,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         </section>
         <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
           plan={comparisonPlan} selected={!!selectedPlan} onTrace={refreshRuns}
-          reference={comparisonReference} referenceError={referenceError} />
+          reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} />
         <Benchmark report={comparisonReference?.benchmark} />
       </div>
       <aside className="sidebar" aria-label="Planning controls">

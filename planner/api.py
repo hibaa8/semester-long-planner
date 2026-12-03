@@ -6,14 +6,15 @@ import os
 import re
 from hashlib import sha256
 from pathlib import Path
-from secrets import compare_digest
+from secrets import compare_digest, token_urlsafe
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -42,12 +43,20 @@ from .workflow import PlanningWorkflow, RevisionFocus
 
 logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False)
+GUEST_COOKIE = "__Host-planner-guest"
+GUEST_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 async def identity(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
-) -> UUID:
+) -> UUID | str:
+    if request.app.state.guest_mode:
+        token = request.cookies.get(GUEST_COOKIE, "")
+        if not GUEST_TOKEN.fullmatch(token):
+            raise HTTPException(401, "Open the planner to start a guest session.")
+        # Use a separate namespace and keep the browser credential out of storage and traces.
+        return "guest:" + sha256(token.encode()).hexdigest()
     if credentials is None:
         raise HTTPException(401, "A Supabase access token is required.", {"WWW-Authenticate": "Bearer"})
     project = request.app.state.supabase_url
@@ -77,8 +86,12 @@ async def identity(
 
 
 def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None = None,
-               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False, cloud_students: bool = False) -> FastAPI:
+               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False,
+               cloud_students: bool = False, guest_mode: bool = False) -> FastAPI:
+    if guest_mode and cloud_students:
+        raise ValueError("Choose either guest sessions or signed-in student accounts.")
     api = FastAPI(title="Semester Planner", version="0.1.0")
+    api.state.guest_mode = guest_mode
     api.state.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     api.state.supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
     hosted = os.getenv("VERCEL") == "1"
@@ -98,8 +111,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         snapshot = snapshot.model_copy(update={
             "policies": [record for record in snapshot.policies if record.source.url] + POLICY_RECORDS,
         })
-    router = router or ChatRouter()
-    comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
+    router = ChatRouter(model="") if guest_mode else router or ChatRouter()
+    comparison_model = None
+    if not guest_mode:
+        comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
     workflow, intake, semester = PlanningWorkflow(), PreferencesIntake(), SemesterAgent()
     catalog_dsn = os.getenv("PLANNER_CATALOG_DATABASE_URL")
     catalog = CatalogDatabase(catalog_dsn) if catalog_dsn else None
@@ -107,17 +122,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         # Keep the app importable for local tools, but refuse unauthenticated or
         # unconfigured hosted writes at their normal identity boundary.
         api.state.require_cloud_database = True
-    store = api.state.store = PostgresStore(catalog) if cloud_students and catalog else SQLiteStore(":memory:" if cloud_students else db_path)
+    store = api.state.store = (
+        PostgresStore(catalog) if catalog and (cloud_students or guest_mode)
+        else SQLiteStore(":memory:" if cloud_students or guest_mode else db_path)
+    )
     calendar = GoogleCalendar(store)
     gmail = GoogleOAuth(store, service="gmail")
     calendar_write = GoogleOAuth(store, service="calendar_write")
-    async def traced_identity(user: Annotated[UUID, Depends(identity)]) -> UUID:
+    async def traced_identity(user: Annotated[UUID | str, Depends(identity)]) -> UUID | str:
         trace = active_trace.get()
         if trace is not None:
             trace.owner = user
         return user
 
-    Student = Annotated[UUID, Depends(traced_identity)]
+    Student = Annotated[UUID | str, Depends(traced_identity)]
     async def stored_rows(term):
         if catalog is None:
             return [], None
@@ -138,6 +156,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def inputs_with_availability(user, inputs):
         if not inputs.google_calendar_ids:
             return inputs
+        if guest_mode:
+            raise CalendarUnavailable("Google Calendar connections are unavailable in guest mode.")
         blocks = await calendar.busy(user, inputs.term, list(dict.fromkeys(inputs.google_calendar_ids)))
         return inputs.model_copy(update={"busy_blocks": [*inputs.busy_blocks, *blocks]})
 
@@ -161,7 +181,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     def persist_plan(user, inputs, result, source):
         if isinstance(result, ScheduleResult):
             record = PlanRecord(result=result, inputs=inputs, snapshot=source)
-            if isinstance(store, PostgresStore) and not result.demo:
+            if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 with store.transaction():
                     cloud_operation(catalog.save_schedule, user, inputs, result,
                                     connection=store.connection.get())
@@ -452,11 +472,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def health():
         return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
                 "planning_terms": list(TERM_DATES) if use_live else [snapshot.term],
-                "calendar_write": calendar_write.configured() and identity not in api.dependency_overrides}
+                "calendar_write": not guest_mode and calendar_write.configured() and identity not in api.dependency_overrides}
 
     @api.get("/v1/session/config")
-    async def session_config():
+    async def session_config(request: Request, response: Response):
         config = {"sign_in_required": cloud_students, "transcript_limit": transcript_limit, "transcript_ocr": not hosted}
+        if guest_mode:
+            if not GUEST_TOKEN.fullmatch(request.cookies.get(GUEST_COOKIE, "")):
+                response.set_cookie(GUEST_COOKIE, token_urlsafe(32), path="/", secure=True, httponly=True,
+                                    samesite="lax", max_age=30 * 24 * 60 * 60)
+            return {**config, "guest_mode": True}
         if not cloud_students:
             return config
         project, key = api.state.supabase_url, api.state.supabase_key
@@ -634,7 +659,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation.")
-            if isinstance(store, PostgresStore) and not result.demo:
+            if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 cloud_operation(catalog.save_schedule, user, inputs, result, selected=True,
                                 connection=store.connection.get())
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
@@ -939,10 +964,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     except OSError:
                         logger.warning("Could not save trace file for run %s. The database copy may still be available.", trace.run_id)
 
+    if guest_mode:
+        @api.middleware("http")
+        async def guest_access(request: Request, call_next):
+            path = request.url.path
+            if (path.startswith(("/v1/gmail/", "/v1/calendar/", "/v1/email-drafts"))
+                    or path.endswith("/calendar-export") or path == "/v1/catalog/courses/refresh"):
+                return JSONResponse({"detail": "This action is unavailable in guest mode."}, status_code=403)
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("Sec-Fetch-Site") == "cross-site":
+                return JSONResponse({"detail": "Open the planner to make changes."}, status_code=403)
+            response = await call_next(request)
+            if path.startswith("/v1/"):
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
+
     return api
 
 
 load_settings()
+hosted_guest = os.getenv("VERCEL") == "1" and os.getenv("PLANNER_HOSTED_SIGN_IN") != "1"
 app = create_app(db_path=os.getenv("PLANNER_DB_PATH", DEFAULT_DB),
                  trace_dir=None if os.getenv("VERCEL") == "1" else os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR),
-                 live=True, cloud_students=True)
+                 live=True, cloud_students=not hosted_guest, guest_mode=hosted_guest)
