@@ -90,6 +90,8 @@ const rejectionText = {
   PREREQ_UNKNOWN: 'Prerequisites could not be verified',
   PREREQ_UNMET: 'Prerequisites are unmet',
   SCHOOL_CREDIT_LIMIT: 'Above the school’s standard credit limit',
+  HARD_CONSTRAINT_VIOLATION: 'Outside the requested days or times',
+  EXCLUDED_COURSE_OR_INSTRUCTOR: 'Includes a course or professor you asked to avoid',
 };
 
 function PlannerRubric({ result }) {
@@ -533,7 +535,13 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
         {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
         {!!profile.preferred_instructors?.length && <p>Preferred professors: {profile.preferred_instructors.join(', ')}</p>}
         {!!profile.preferred_teaching_styles?.length && <p>Teaching styles: {profile.preferred_teaching_styles.join(', ')}</p>}
+        {!!profile.excluded_courses?.length && <p>Courses to avoid: {profile.excluded_courses.join(', ')}</p>}
+        {!!profile.excluded_instructors?.length && <p>Professors to avoid: {profile.excluded_instructors.join(', ')}</p>}
         {profile.earliest_start && <p>Earliest start: {profile.earliest_start}</p>}
+        {profile.latest_end && <p>Latest end: {profile.latest_end}</p>}
+        {!!profile.avoid_weekdays?.length && <p>Days kept free: {profile.avoid_weekdays.map(day =>
+          ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'][day]).join(', ')}</p>}
+        {profile.course_count && <p>Requested course count: {profile.course_count}</p>}
         <p>Completed: {profile.completed_courses.join(', ') || 'None supplied'}</p>
         <p>Calendar: {judgment.evidence.calendar_coverage} · {judgment.evidence.busy_block_count} busy blocks</p>
         <p><a href={judgment.evidence.sources.columbia_sequence} target="_blank" rel="noreferrer">Columbia Bulletin</a></p>

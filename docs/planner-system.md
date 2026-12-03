@@ -46,6 +46,10 @@ To use instructor preferences, include them in the planning request. For example
 
 The current rubric ranks verified major progress ahead of Core-only progress, then compares the weighted criteria within each tier. Courses are assigned to distinct requirement slots except where a published rule permits overlap. Course interests use both catalog titles and descriptions, with stronger credit for a title or topic match. When a plan falls back to Core or electives, the result explains observed enrollment, prerequisite, or permission limits.
 
+In a follow-up, ask for another schedule, a different course count, a subject, a professor, a teaching style, or a time constraint. Triage starts from the current plan’s inputs. The Validator rechecks the saved candidates, then the evaluator favors schedules that match the new request while preserving as many current courses as possible. If none match, the full pipeline runs and reports any requested preference it could not verify. The result is a proposal you can review and select.
+
+Preferences guide the scheduler before its bounded search, so relevant courses have a chance to appear among the candidates. After validation, the Teacher Agent attaches evidence from the exact course and instructor. The final evaluator scores subject preferences and instructor fit separately and explains the tradeoffs.
+
 These are Python skills and service adapters. They have no OpenAI SDK function-tool registrations, SDK lifecycle hooks or SDK handoffs. The app controls the calls and validates typed model outputs before using them.
 
 ## Policies and hooks
