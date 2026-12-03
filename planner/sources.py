@@ -242,8 +242,17 @@ def elective_rules(sections):
 
 
 async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
-    if term not in TERM_DATES or major != "SEAS-CS-BS":
-        raise SourceUnavailable("Live catalog support currently covers Spring 2027 Columbia Engineering Computer Science BS.")
+    if major != "SEAS-CS-BS":
+        raise SourceUnavailable("Live catalog support currently covers Columbia Engineering Computer Science BS.")
+    if term not in TERM_DATES:
+        if not re.fullmatch(r"20\d{2}-(spring|summer|fall)", term):
+            raise SourceUnavailable("Specify a term such as Spring 2027.")
+        try:
+            rows, _, _ = await directory_rows(client, term, stored=stored)
+        except (httpx.HTTPError, ValueError):
+            rows = []
+        detail = "Section data was found, but verified instructional dates are missing." if rows else "No verified section data and instructional dates were available."
+        raise SourceUnavailable(f"Cannot build a verified schedule for {term}. {detail}")
     urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS),
             "https://bulletin.columbia.edu/columbia-college/departments-instruction/mathematics/",
             "https://bulletin.columbia.edu/columbia-college/departments-instruction/statistics/"]

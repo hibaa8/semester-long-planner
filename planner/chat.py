@@ -21,8 +21,19 @@ NEW_PLAN = re.compile(
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"
-    r"|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
+    r"|what classes (?:are|do|on)|who teaches|why (?:was|were|is)|workload|hardest|calendar|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
 )
+
+
+TERM = re.compile(r"\b(?:(spring|summer|fall)\s+(20\d{2})|(20\d{2})[-\s]+(spring|summer|fall))\b", re.I)
+DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def requested_term(message):
+    match = TERM.search(message)
+    if match:
+        return f"{match[2] or match[3]}-{(match[1] or match[4]).lower()}"
+    return None
 
 
 class ChatIntent(StrictModel):
@@ -52,6 +63,21 @@ class SemesterAgent:
                       else "Confirm individual exceptions with your Columbia advisor.")
             return Message(message=f"{excerpts}\n\n{caveat}", citations=[r.source for r in records])
         query = message.casefold()
+        if "email" in query and any(word in query for word in ("draft", "write", "compose")):
+            section = next((s for s in plan.recommended.candidate.sections
+                            if s.course_id.casefold() in query or s.title.casefold() in query), None) if plan else None
+            course = section.course_id if section else "[Course]"
+            greeting = f"Hello Professor {section.instructor}," if section and section.instructor else "Hello Professor,"
+            question = ("Could you let me know when and where you hold office hours this semester?"
+                        if "office hours" in query else
+                        "Is there anything you recommend reviewing before the semester begins?")
+            return Message(message=f"Subject: {course} question\n\n{greeting}\n\n"
+                                   f"I’m planning to take {course} this semester. {question}\n\nThank you,\n[Your name]")
+        if "calendar" in query and any(word in query for word in ("add", "export", "sync")):
+            return Message(message=(
+                "Use Add classes to Google Calendar on your schedule card to preview and approve the meetings."
+                if plan else "Create or select a schedule first, then use the calendar action on that schedule."
+            ))
         if any(word in query for word in ("deadline", "due", "office hours")):
             kind = "office_hours" if "office hours" in query else "deadline"
             items = sorted(
@@ -71,6 +97,31 @@ class SemesterAgent:
         if plan and (MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
             recommendation = plan.recommended
             candidate = recommendation.candidate
+            day = next((day for day in DAYS if re.search(rf"\b{day}s?\b", query)), None)
+            if day:
+                zone = ZoneInfo("America/New_York")
+                slots = set()
+                for section in candidate.sections:
+                    for meeting in section.meetings or []:
+                        start, end = meeting.start.astimezone(zone), meeting.end.astimezone(zone)
+                        if start.weekday() == DAYS.index(day):
+                            slots.add((start.time(), end.time(), section.title))
+                lines = [f"{start:%-I:%M %p}–{end:%-I:%M %p} ET · {title}" for start, end, title in sorted(slots)]
+                return Message(message=f"{day.title()}\n" + ("\n".join(lines) if lines else "No listed meetings."),
+                               citations=recommendation.citations)
+            if "why " in query:
+                return Message(message="\n".join(recommendation.rationale), citations=recommendation.citations)
+            if "workload" in query or "hardest" in query or "demanding" in query:
+                evidence = [f"{section.course_id} · {review.summary}"
+                            for section in candidate.sections for group in recommendation.instructor_context
+                            if group.section_id == section.id for review in group.reviews if review.heavy or review.workload]
+                return Message(message=f"{candidate.credits:g} credits. " + (
+                    "Student-reported workload (experiences vary)\n" + "\n".join(evidence[:8]) if evidence else
+                    "There is too little matched review evidence to rank these classes by workload."
+                ), citations=recommendation.citations)
+            if "who teaches" in query:
+                return Message(message="\n".join(f"{s.course_id} · {s.instructor or 'Instructor pending'}"
+                                                   for s in candidate.sections), citations=recommendation.citations)
             titles = ", ".join(dict.fromkeys(section.title for section in candidate.sections))
             focus = ""
             if profile and (profile.profile.goals or profile.profile.interests):
@@ -138,7 +189,9 @@ class ChatRouter:
             query = message.casefold()
             # An existing-schedule request should not enter intake, even if the model
             # mistakes a mention of a course or schedule for a new planning request.
-            if intent.action == "planning" and MANAGE_PLAN.search(query) and not NEW_PLAN.search(query):
+            if NEW_PLAN.search(query):
+                intent = intent.model_copy(update={"action": "planning"})
+            elif MANAGE_PLAN.search(query) and intent.action in {"planning", "unsupported"}:
                 intent = intent.model_copy(update={"action": "semester"})
                 decision["route_reason"] = "existing_schedule_request"
             decision["route"] = intent.action
@@ -159,6 +212,9 @@ class ChatRouter:
         return ChatIntent.model_validate({
             **{key: None for key in ChatIntent.model_fields},
             "action": "policy" if matches else action, "policy_ids": matches,
+            "year": 2 if "sophomore" in query else None,
+            "major": "SEAS-CS-BS" if re.search(r"\b(?:cs|computer science)\b", query) else None,
+            "term": requested_term(message),
         })
 
     async def _classify(self, message, snapshot, draft, has_selected_plan):

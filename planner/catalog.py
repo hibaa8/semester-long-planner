@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import closing
 from datetime import datetime, timezone
 import json
 import os
@@ -14,6 +15,7 @@ from psycopg2.extras import Json, execute_values
 
 from .config import load_settings
 from .directory import DEFAULT_BACKUP, directory_rows, registrar_term
+from .schema import Candidate, ProfileSettings, ScheduleResult, ScoredCandidate, Section
 
 
 TERM_PATTERN = r"^20[0-9]{2}-(spring|summer|fall)$"
@@ -101,6 +103,103 @@ class CatalogDatabase:
             import certifi
             settings["sslrootcert"] = certifi.where()
         return psycopg2.connect(self.dsn, **settings)
+
+    def save_preferences(self, owner, profile):
+        with closing(self.connect()) as conn, conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO planner.users (id) VALUES (%s) ON CONFLICT DO NOTHING", (str(owner),))
+            cur.execute("""
+                INSERT INTO planner.preferences
+                    (user_id, school, major, class_year, target_term_code, graduation_term_code,
+                     max_credits, interests, completed_course_codes)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (user_id) DO UPDATE SET
+                    school = EXCLUDED.school, major = EXCLUDED.major, class_year = EXCLUDED.class_year,
+                    target_term_code = EXCLUDED.target_term_code,
+                    graduation_term_code = EXCLUDED.graduation_term_code, max_credits = EXCLUDED.max_credits,
+                    interests = EXCLUDED.interests, completed_course_codes = EXCLUDED.completed_course_codes,
+                    updated_at = now()
+                """, (str(owner), profile.school, profile.major, profile.year, registrar_term(profile.term),
+                      registrar_term(profile.graduation_term), profile.max_credits, profile.interests,
+                      profile.completed_course_codes))
+
+    def save_schedule(self, owner, inputs, result, *, selected=False):
+        owner, plan = str(owner), str(result.plan_id)
+        term = registrar_term(inputs.term)
+        status = "selected" if selected else "draft"
+        sections = result.recommended.candidate.sections
+        details = []
+        for position, section in enumerate(sections):
+            section_term, _, call = section.id.partition(":")
+            if section_term != inputs.term or not re.fullmatch(r"\d{5}", call):
+                raise ValueError("Schedule includes a section outside the stored Columbia catalog.")
+            details.append((plan, owner, term, call, position, Json(section.model_dump(mode="json"))))
+        with closing(self.connect()) as conn, conn, conn.cursor() as cur:
+            cur.execute("INSERT INTO planner.users (id) VALUES (%s) ON CONFLICT DO NOTHING", (owner,))
+            cur.execute("SELECT id FROM planner.users WHERE id = %s FOR UPDATE", (owner,))
+            if selected:
+                cur.execute("""
+                    UPDATE planner.schedules SET status = 'archived'
+                    WHERE user_id = %s AND term_code = %s AND status = 'selected' AND id <> %s
+                    """, (owner, term, plan))
+            cur.execute("""
+                INSERT INTO planner.schedules (id, user_id, term_code, status, score, selected_at)
+                VALUES (%s, %s, %s, %s, %s, CASE WHEN %s THEN now() END)
+                ON CONFLICT (id) DO UPDATE SET status = EXCLUDED.status, score = EXCLUDED.score,
+                    selected_at = EXCLUDED.selected_at
+                WHERE planner.schedules.user_id = EXCLUDED.user_id
+                    AND planner.schedules.term_code = EXCLUDED.term_code
+                RETURNING id
+                """, (plan, owner, term, status, result.recommended.score, selected))
+            if not cur.fetchone():
+                raise ValueError("Schedule does not belong to this student and term.")
+            cur.execute("DELETE FROM planner.schedule_classes WHERE schedule_id = %s AND user_id = %s", (plan, owner))
+            execute_values(cur, """
+                INSERT INTO planner.schedule_classes
+                    (schedule_id, user_id, term_code, call_number, position, class_details)
+                VALUES %s
+                """, details)
+
+    def load_preferences(self, owner):
+        with closing(self.connect()) as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT school, major, class_year, target_term_code, graduation_term_code,
+                       max_credits, interests, completed_course_codes
+                FROM planner.preferences WHERE user_id = %s
+                """, (str(owner),))
+            row = cur.fetchone()
+        if row is None:
+            return None
+        school, major, year, target, graduation, credits, interests, completed = row
+        return ProfileSettings(school=school, major=major, year=year,
+                               term=f"{target[:4]}-{SEASONS[target[-1]]}",
+                               graduation_term=f"{graduation[:4]}-{SEASONS[graduation[-1]]}",
+                               max_credits=credits, interests=interests, completed_course_codes=completed)
+
+    def latest_selected_schedule(self, owner):
+        with closing(self.connect()) as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT s.id, s.created_at, s.score, jsonb_agg(sc.class_details ORDER BY sc.position)
+                FROM (
+                    SELECT id, created_at, score FROM planner.schedules
+                    WHERE user_id = %s AND status = 'selected' ORDER BY selected_at DESC LIMIT 1
+                ) s JOIN planner.schedule_classes sc ON sc.schedule_id = s.id
+                GROUP BY s.id, s.created_at, s.score
+                """, (str(owner),))
+            row = cur.fetchone()
+        if row is None:
+            return None
+        plan_id, created_at, score, saved_classes = row
+        sections = [Section.model_validate(saved) for saved in saved_classes]
+        candidate = Candidate(id=str(plan_id), sections=sections, credits=sum(s.credits for s in sections))
+        recommendation = ScoredCandidate(
+            candidate=candidate, instructor_context=[], score=float(score or 0), components={},
+            citations=list({s.source.id: s.source for s in sections}.values()),
+            rationale=["The selected classes were restored from the saved schedule. The original run trace has the ranking details."],
+            instructor_coverage=0,
+        )
+        return ScheduleResult(plan_id=plan_id, snapshot_id="saved-selected-schedule", source_as_of=created_at,
+                              demo=False, recommended=recommendation, generated_count=1,
+                              validated_count=1, search_limited=False)
 
     def import_term(self, term, rows, source, observed_at):
         code = registrar_term(term)

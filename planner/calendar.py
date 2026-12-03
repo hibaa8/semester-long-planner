@@ -1,8 +1,9 @@
-"""Google Calendar consent and read-only FreeBusy."""
+"""Google consent, Calendar availability, and approved schedule export."""
 
 from base64 import urlsafe_b64encode
 from datetime import datetime, time, timedelta
 from hashlib import sha256
+import json
 import os
 from secrets import token_urlsafe
 from time import time as now
@@ -18,6 +19,8 @@ from .tracing import span
 
 
 SCOPE = "https://www.googleapis.com/auth/calendar.freebusy"
+WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.events.owned"
+EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 GMAIL_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
@@ -32,7 +35,7 @@ class GoogleOAuth:
         self.store = store
         self.transport = transport
         self.service = service
-        self.scope = SCOPE if service == "calendar" else GMAIL_SCOPE
+        self.scope = {"calendar": SCOPE, "calendar_write": WRITE_SCOPE, "gmail": GMAIL_SCOPE}[service]
         prefix = f"GOOGLE_{service.upper()}"
         self.client_id = os.getenv(f"{prefix}_CLIENT_ID")
         self.client_secret = os.getenv(f"{prefix}_CLIENT_SECRET")
@@ -125,3 +128,41 @@ class GoogleCalendar(GoogleOAuth):
                     return blocks
         except (httpx.HTTPError, ValueError, TypeError, KeyError, InvalidToken):
             raise CalendarUnavailable("Calendar fetch failed. Reconnect Google Calendar or use manual availability.") from None
+
+
+def schedule_event_preview(user, plan):
+    events = []
+    for section in plan.recommended.candidate.sections:
+        for meeting in section.meetings or []:
+            key = f"{user}:{section.id}:{meeting.start.isoformat()}"
+            events.append({
+                "id": sha256(key.encode()).hexdigest(),
+                "summary": f"{section.course_id} · {section.title}",
+                "start": {"dateTime": meeting.start.isoformat()},
+                "end": {"dateTime": meeting.end.isoformat()},
+            })
+    digest = sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
+    return events, digest
+
+
+async def add_schedule_events(service, user, events):
+    import asyncio
+
+    async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(60):
+        token = await service.access_token(client, user)
+        slots = asyncio.Semaphore(4)
+
+        async def insert(event):
+            async with slots:
+                try:
+                    reply = await client.post(EVENTS_URL, headers={"Authorization": f"Bearer {token}"},
+                                              json=event, params={"sendUpdates": "none"})
+                    return "already_added" if reply.status_code == 409 else "added" if reply.is_success else "failed"
+                except httpx.HTTPError:
+                    return "failed"
+
+        with span("tool", "Insert approved Google Calendar events", event_count=len(events)) as details:
+            statuses = await asyncio.gather(*(insert(event) for event in events))
+            report = {status: statuses.count(status) for status in ("added", "already_added", "failed")}
+            details.update(report)
+            return report

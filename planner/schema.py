@@ -207,6 +207,7 @@ class Message(StrictModel):
     type: Literal["message"] = "message"
     message: str
     citations: list[Citation] = Field(default_factory=list)
+    email_draft_id: UUID | None = None
 
 
 class NeedsInput(StrictModel):

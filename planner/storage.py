@@ -7,6 +7,7 @@ from uuid import UUID
 
 from pydantic import Field, TypeAdapter
 
+from .comparison import OneShotResult
 from .schema import (
     ChatInput, ChatResult, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleResult, Selection,
     SemesterUpdate, StrictModel, TermSnapshot,
@@ -33,11 +34,13 @@ class Conversation(StrictModel):
     draft: dict = Field(default_factory=dict)
     profile: PlanInput | None = None
     revision: int = 0
+    plan_id: UUID | None = None
 
 
 class SQLiteStore:
     adapters = {
         "plans": TypeAdapter(PlanRecord),
+        "one_shots": TypeAdapter(OneShotResult),
         "profiles": TypeAdapter(ProfileSettings),
         "conversations": TypeAdapter(Conversation),
         "messages": TypeAdapter(tuple[ChatInput, ChatResult]),

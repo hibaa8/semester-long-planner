@@ -1,5 +1,7 @@
+import asyncio
 import logging
 import os
+import re
 from hashlib import sha256
 from pathlib import Path
 from secrets import compare_digest
@@ -14,11 +16,12 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .calendar import CalendarUnavailable, GoogleCalendar, GoogleOAuth
+from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events, schedule_event_preview)
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows
 from .directory import directory_rows
-from .config import DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import ChatRouter, PreferencesIntake, SemesterAgent
+from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
+from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_term
+from .comparison import community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .mail import draft_email, send_approved
 from .schema import (
@@ -68,7 +71,7 @@ async def identity(
 
 
 def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None = None,
-               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False) -> FastAPI:
+               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False, cloud_students: bool = False) -> FastAPI:
     api = FastAPI(title="Semester Planner", version="0.1.0")
     api.state.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     api.state.supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
@@ -88,10 +91,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             "policies": [record for record in snapshot.policies if record.source.url] + POLICY_RECORDS,
         })
     router = router or ChatRouter()
+    comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
     workflow, intake, semester = PlanningWorkflow(), PreferencesIntake(), SemesterAgent()
     store = api.state.store = SQLiteStore(db_path)
     calendar = GoogleCalendar(store)
     gmail = GoogleOAuth(store, service="gmail")
+    calendar_write = GoogleOAuth(store, service="calendar_write")
     async def traced_identity(user: Annotated[UUID, Depends(identity)]) -> UUID:
         trace = active_trace.get()
         if trace is not None:
@@ -134,8 +139,18 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return await live_planner.plan(effective)
         return workflow.run(effective, snapshot), snapshot
 
+    def cloud_operation(operation, *args, **kwargs):
+        try:
+            with span("tool", "Read or persist student data in Supabase"):
+                return operation(*args, **kwargs)
+        except (psycopg2.Error, ValueError) as exc:
+            logger.warning("Supabase student operation unavailable (%s)", type(exc).__name__)
+            raise HTTPException(503, "Supabase could not read or save the schedule or profile.") from exc
+
     def persist_plan(user, inputs, result, source):
         if isinstance(result, ScheduleResult):
+            if cloud_students and catalog and not result.demo:
+                cloud_operation(catalog.save_schedule, user, inputs, result)
             store.put("plans", user, result.plan_id, PlanRecord(result=result, inputs=inputs, snapshot=source))
         return result
 
@@ -158,6 +173,50 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def disconnect_calendar(user: Student):
         store.delete("calendar_connections", user, "calendar")
         return {"connected": False}
+
+    @api.get("/v1/calendar/write/connect")
+    async def connect_calendar_write(user: Student):
+        try:
+            return {"authorization_url": calendar_write.connect(user)}
+        except CalendarUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+
+    @api.get("/v1/calendar/write/callback")
+    async def calendar_write_callback(state: str, code: str | None = None):
+        try:
+            await calendar_write.callback(state, code)
+        except CalendarUnavailable as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {"connected": True}
+
+    @api.delete("/v1/calendar/write/connection")
+    async def disconnect_calendar_write(user: Student):
+        store.delete("calendar_connections", user, "calendar_write")
+        return {"connected": False}
+
+    def calendar_preview(user, plan_id):
+        record = plan_for(user, plan_id)
+        if record.selected is None or record.selected.demo:
+            raise HTTPException(409, "Select a verified Columbia schedule before exporting it.")
+        return schedule_event_preview(user, record.selected)
+
+    @api.get("/v1/plans/{plan_id}/calendar-export")
+    async def preview_calendar(plan_id: UUID, user: Student):
+        events, digest = calendar_preview(user, plan_id)
+        return {"events": events, "approval_digest": digest, "calendar": "primary",
+                "connected": bool(store.get("calendar_connections", user, "calendar_write"))}
+
+    @api.post("/v1/plans/{plan_id}/calendar-export")
+    async def export_calendar(plan_id: UUID, body: EmailApproval, user: Student):
+        events, digest = calendar_preview(user, plan_id)
+        if identity in api.dependency_overrides and not cloud_students:
+            raise HTTPException(403, "Calendar writes require normal sign-in.")
+        if not compare_digest(body.approval_digest, digest):
+            raise HTTPException(409, "The schedule changed. Review the current meeting list.")
+        try:
+            return await add_schedule_events(calendar_write, user, events)
+        except (CalendarUnavailable, httpx.HTTPError, TimeoutError, ValueError, KeyError) as exc:
+            raise HTTPException(503, "Calendar export could not finish. Connect Google Calendar or retry the same approval.") from exc
 
     @api.get("/v1/gmail/connect")
     async def connect_gmail(user: Student):
@@ -312,10 +371,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.get("/v1/profile")
     async def read_profile(user: Student) -> ProfileSettings | None:
-        return store.get("profiles", user, "planning")
+        saved = store.get("profiles", user, "planning")
+        if saved is None and cloud_students and catalog:
+            saved = await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
+        return saved
 
     @api.put("/v1/profile")
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
+        if cloud_students and catalog:
+            await run_in_threadpool(cloud_operation, catalog.save_preferences, user, body)
         store.put("profiles", user, "planning", body)
         return body
 
@@ -334,7 +398,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     @api.get("/health")
     async def health():
         return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
-                "planning_terms": list(TERM_DATES) if use_live else [snapshot.term]}
+                "planning_terms": list(TERM_DATES) if use_live else [snapshot.term],
+                "calendar_write": calendar_write.configured() and identity not in api.dependency_overrides}
 
     @api.post("/v1/plans")
     async def create_plan(body: PlanInput, user: Student) -> ScheduleResult | Blocked:
@@ -344,6 +409,65 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     @api.get("/v1/plans/{plan_id}")
     async def get_plan(plan_id: UUID, user: Student) -> PlanView:
         return plan_for(user, plan_id).view()
+
+    def baseline_key(record):
+        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}"
+
+    @api.post("/v1/plans/{plan_id}/one-shot")
+    async def one_shot(plan_id: UUID, user: Student):
+        record = plan_for(user, plan_id)
+        key = baseline_key(record)
+        existing = store.get("one_shots", user, key)
+        if existing is not None:
+            with span("tool", "Read saved One Shot proposal"):
+                return existing
+        if not comparison_model:
+            raise HTTPException(503, "Configure OpenAI to run One Shot.")
+        try:
+            effective = await inputs_with_availability(user, record.inputs)
+            proposal = await generate_one_shot(comparison_model, effective, record.snapshot, workflow)
+        except Exception as exc:
+            logger.warning("One Shot unavailable (%s)", type(exc).__name__)
+            raise HTTPException(503, "One Shot is temporarily unavailable. Check the run trace.") from exc
+        with store.transaction():
+            existing = store.get("one_shots", user, key)
+            if existing is None:
+                store.put("one_shots", user, key, proposal)
+        return existing or proposal
+
+    @api.post("/v1/plans/{plan_id}/evaluate")
+    async def evaluate(plan_id: UUID, user: Student):
+        record = plan_for(user, plan_id)
+        proposal = store.get("one_shots", user, baseline_key(record))
+        if proposal is None:
+            raise HTTPException(409, "Run One Shot before evaluating.")
+        if not comparison_model:
+            raise HTTPException(503, "Configure OpenAI to run the judge.")
+        primary = record.result.recommended.candidate
+        sections = {s.id: s for s in [*primary.sections, *proposal.candidate.sections]}
+        reviews = {(r.section_id, r.source.id): r for r in record.snapshot.reviews if r.section_id in sections}
+        warnings = []
+        with span("skill", "Collect shared comparison evidence") as evidence:
+            if not record.snapshot.demo:
+                uncovered = set(sections) - {r.section_id for r in reviews.values()}
+                if uncovered:
+                    try:
+                        async with asyncio.timeout(12), httpx.AsyncClient(timeout=7) as client:
+                            extra, warnings = await fetch_reviews(client, [sections[id_] for id_ in sorted(uncovered)])
+                        reviews.update({(r.section_id, r.source.id): r for r in extra})
+                    except (httpx.HTTPError, TimeoutError):
+                        warnings = ["Some CULPA review evidence was unavailable."]
+            community = community_evidence(sections.values())
+            evidence.update(review_count=len(reviews), community_sources=len(community))
+        try:
+            effective = await inputs_with_availability(user, record.inputs)
+            result = await judge_schedules(comparison_model, primary, proposal, effective, record.snapshot,
+                                           workflow, list(reviews.values()), community)
+        except Exception as exc:
+            logger.warning("Schedule judge unavailable (%s)", type(exc).__name__)
+            raise HTTPException(503, "Comparison is temporarily unavailable. Check the run trace.") from exc
+        result.evidence["warnings"] = warnings
+        return result
 
     @api.post("/v1/plans/{plan_id}/repair")
     async def repair(plan_id: UUID, body: RepairInput, user: Student) -> PlanView | Blocked:
@@ -429,6 +553,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation.")
+            if cloud_students and catalog and not result.demo:
+                cloud_operation(catalog.save_schedule, user, inputs, result, selected=True)
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
             record.pending = None
             record.revision += 1
@@ -471,9 +597,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         intent = None
         recent = None
         if inputs is None:
-            with span("tool", "Find selected plan") as details:
-                recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
-                details["has_selected_plan"] = recent is not None
+            with span("tool", "Find conversation or selected schedule") as details:
+                if conversation.plan_id:
+                    recent = store.get("plans", user, conversation.plan_id)
+                if recent is None:
+                    recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+                details["has_schedule_context"] = recent is not None
             try:
                 intent = await router.classify(body.message, snapshot, conversation.draft,
                                                has_selected_plan=recent is not None)
@@ -485,8 +614,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if intent.action == "planning":
                 with span("agent", "Preferences Agent", context={"draft_fields_present": sorted(conversation.draft)}):
                     with span("tool", "Read saved planning profile") as details:
-                        saved = store.get("profiles", user, "planning")
+                        saved = await read_profile(user)
                         details["profile_found"] = saved is not None
+                    explicit = requested_term(body.message) or intent.term
                     if saved is not None:
                         outcome = saved.to_plan_input()
                         if outcome is None:
@@ -496,10 +626,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             ))
                         else:
                             with span("skill", "Use saved profile"):
-                                inputs = outcome
+                                fields = {"year", "completed_courses", "graduation_term", "interests", "goals",
+                                          "preferred_courses", "min_credits", "max_credits"}
+                                changes = intent.model_dump(include=fields, exclude_none=True)
+                                try:
+                                    profile = type(outcome.profile).model_validate({**outcome.profile.model_dump(), **changes})
+                                    inputs = outcome.model_copy(update={"term": explicit or saved.term, "profile": profile})
+                                except ValueError:
+                                    outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
                     else:
+                        defaults = {"term": snapshot.term, "min_credits": 12, "max_credits": 16}
+                        if explicit:
+                            intent = intent.model_copy(update={"term": explicit})
                         with span("skill", "Collect planning inputs", context={"required_fields": list(intake.required)}) as details:
-                            conversation.draft, outcome = intake.draft(intent, conversation.draft)
+                            conversation.draft, outcome = intake.draft(intent, {**defaults, **conversation.draft})
                             details["missing_fields"] = getattr(outcome, "fields", [])
                         if isinstance(outcome, PlanInput):
                             inputs = outcome
@@ -509,14 +649,27 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}):
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
-                        details.update(has_selected_plan=recent is not None, semester_items=len(events))
+                        current_plan = (recent.selected or recent.result) if recent else None
+                        current_profile = recent.inputs if recent else conversation.profile
+                        if current_plan is None and cloud_students and catalog:
+                            current_plan = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
+                            if current_plan and current_profile is None:
+                                saved = await read_profile(user)
+                                current_profile = saved.to_plan_input() if saved else None
+                        details.update(has_schedule_context=current_plan is not None, semester_items=len(events))
                     with span("skill", "Give grounded semester guidance") as details:
                         outcome = semester.answer(
                             message=body.message, snapshot=snapshot,
-                            profile=recent.inputs if recent else conversation.profile,
-                            policy_ids=intent.policy_ids,
-                            plan=recent.selected if recent else None, events=events,
+                            profile=current_profile, policy_ids=intent.policy_ids,
+                            plan=current_plan, events=events,
                         )
+                        query = body.message.casefold()
+                        if router.model and "email" in query and re.search(r"\b(draft|write|compose)\b", query):
+                            addresses = list(dict.fromkeys(re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", body.message)))[:10]
+                            if addresses:
+                                draft = await create_email(EmailRequest(to=addresses, purpose=body.message[:1200]), user)
+                                outcome = Message(message=f"Subject: {draft.content.subject}\n\n{draft.content.body}",
+                                                  email_draft_id=draft.id)
                         details["citation_ids"] = [source.id for source in outcome.citations]
         if inputs is not None:
             outcome, plan_source = await build_plan(user, inputs)
@@ -531,6 +684,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if inputs is not None:
                 persist_plan(user, inputs, outcome, plan_source)
                 if isinstance(outcome, ScheduleResult):
+                    conversation.plan_id = outcome.plan_id
                     conversation.profile = inputs
                     conversation.draft = {}
             conversation.revision += 1
@@ -553,7 +707,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         operation = path if path in operations else None
         if path.startswith("/v1/plans/") and path.count("/") == 4:
             action = path.rsplit("/", 1)[-1]
-            if action in {"repair", "selection"}:
+            if action in {"repair", "selection", "one-shot", "evaluate", "calendar-export"}:
                 operation = "/v1/plans/{plan_id}/" + action
         if path.startswith("/v1/email-drafts/") and path.count("/") == 4 and path.endswith("/approve"):
             operation = "/v1/email-drafts/{draft_id}/approve"
@@ -584,4 +738,4 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
 load_settings()
 app = create_app(db_path=os.getenv("PLANNER_DB_PATH", DEFAULT_DB),
-                 trace_dir=os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR), live=True)
+                 trace_dir=os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR), live=True, cloud_students=True)
