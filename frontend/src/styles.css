@@ -37,6 +37,7 @@ button:disabled { cursor: default; opacity: .5; }
 .topbar-actions { gap: 14px; }
 .mode { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; padding-top: 16px; }
+.chat-workspace { min-width: 0; }
 .sidebar { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
 .panel-heading { padding: 13px 0; }
 
@@ -166,24 +167,50 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
 .rubric-table th, .rubric-table td { border-bottom: 1px solid var(--line); padding: 6px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .rubric-table small { display: block; font-weight: normal; }
 
-.comparison-actions { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
-.comparison-actions button + button { margin-left: 8px; }
-.comparison-results { margin-top: 20px; border-top: 1px solid var(--line); }
+.comparison-link { margin-left: 12px; font-size: 12px; }
+.comparison-results, .benchmark { min-width: 0; margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; }
+.prompt-heading { margin-top: 12px; }
+.comparison-prompt {
+  margin: 5px 0 10px;
+  padding: 8px 12px;
+  border-left: 2px solid var(--blue);
+  background: var(--surface);
+  font-size: 13px;
+}
+.comparison-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 8px 0; }
-.comparison-column, .criterion p, .comparison-evidence { overflow-wrap: anywhere; }
+.comparison-column, .comparison-evidence { overflow-wrap: anywhere; }
 .comparison-column .courses { margin-top: 6px; }
-.criterion { border-top: 1px solid var(--line); padding-top: 8px; }
-.criterion p, .comparison-evidence { font-size: 13px; }
-.criterion .criterion-description { color: var(--muted); }
-.comparison-evidence { border-top: 1px solid var(--line); padding-top: 8px; }
+.comparison-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0; }
+.comparison-table :is(td, th) { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.comparison-table thead { background: var(--surface); }
+.comparison-table small { display: block; color: var(--muted); margin-top: 3px; font-size: inherit; font-weight: normal; }
+.schedule-table, .judge-table { table-layout: fixed; overflow-wrap: anywhere; }
+.judge-table th:first-child { width: 24%; }
+.judge-table td p { margin-top: 3px; }
+.judge-results { margin-top: 14px; }
+.winning-score { background: var(--blue-light); }
+.winner { color: var(--blue-hover); font-size: 13px; }
+.comparison-evidence { padding-top: 8px; font-size: 13px; }
+.benchmark-scroll { max-width: 100%; overflow-x: auto; margin-top: 8px; }
+.benchmark-table caption { text-align: left; font-weight: 650; margin-bottom: 4px; }
+.benchmark-table th { min-width: 64px; }
+.benchmark-table th:nth-last-child(-n+2):not(:nth-child(-n+3)) { min-width: 165px; }
 .calendar-list { max-height: 180px; overflow: auto; }
 
 @media (max-width: 760px) {
   .shell { padding-inline: 16px; }
   .layout { grid-template-columns: minmax(0, 1fr); gap: 24px; }
-  .sidebar { border-left: 0; border-top: 1px solid var(--line); padding-left: 0; }
+  .chat-workspace { display: contents; }
+  .sidebar { order: 1; border-left: 0; border-top: 1px solid var(--line); padding-left: 0; }
+  .comparison-results { order: 2; }
+  .benchmark { order: 3; }
+  .comparison-results, .benchmark { margin-top: 0; }
   .chat { min-height: 340px; height: min(560px, 70dvh); }
   .empty { padding-top: 22px; }
+}
+@media (max-width: 540px) {
+  .schedule-comparison { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 420px) {
   .topbar-actions { gap: 8px; }

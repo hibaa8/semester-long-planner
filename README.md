@@ -31,7 +31,9 @@ Set `OPENAI_API_KEY` in an untracked `.env` at the repository root. If you have 
 .venv/bin/python -m planner.webdev --live-catalog --openai-chat
 ```
 
-Stop the demo server first if it’s using the same port. Live schedule generation currently covers Spring 2027 for SEAS Computer Science and Columbia College Psychology and Political Science. Try **“Plan my schedule. I prefer discussion-based classes.”** to test teaching-style preferences. **One Shot** and **Evaluate** are available after generating a schedule when OpenAI is configured.
+Stop the demo server first if it’s using the same port. Live schedule generation currently covers Spring 2027 for SEAS Computer Science and Columbia College Psychology and Political Science. Try **“Plan my schedule. I prefer discussion-based classes.”** to test teaching-style preferences.
+
+Scroll below chat to see the **One Shot prompt**. Once you have a planner schedule and OpenAI is configured, click **One Shot**, then **Evaluate** to see both schedules, rubric scores, and the winner. The shared benchmark below reads the published synthetic evaluation report when the page loads.
 
 The localhost runner uses `.planner/web-test.sqlite3` for student data and a local test identity. The signed-in service uses Supabase Auth and the private Postgres `planner` schema. Use the localhost runner for development on your own machine.
 

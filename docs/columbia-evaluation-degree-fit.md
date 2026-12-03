@@ -2,16 +2,16 @@
 
 Spring 2027. The same 20 synthetic profiles, the Supabase catalog and the blind `gpt-4.1-mini` judge. The refreshed runs use the expanded Columbia sources. The seven Psychology cases were rerun after verifying the department’s published Special Elective list. The other 13 cases use the first refreshed run.
 
-| Outcome | Original planner | Updated planner |
-|---|---:|---:|
-| Mean judge score | 6.46 | 6.75 |
-| Passed hard validation | 20/20 | 20/20 |
-| Calendar fit | 7.35 | 8.00 |
-| Workload | 7.35 | 7.30 |
-| Degree fit | 6.25 | 7.00 |
-| Preference fit | 4.30 | 3.90 |
+| Outcome | Original planner | Updated planner | One Shot |
+|---|---:|---:|---:|
+| Mean judge score | 6.46 | 6.75 | 3.60 |
+| Passed hard validation | 20/20 | 20/20 | 0/20 |
+| Calendar fit | 7.35 | 8.00 | 2.85 |
+| Workload | 7.35 | 7.30 | 5.85 |
+| Degree fit | 6.25 | 7.00 | 3.90 |
+| Preference fit | 4.30 | 3.90 | 3.50 |
 
-The refreshed One Shot mean was **3.60**. It passed validation in 0/20 cases. The planner won all 20 comparisons under the hard-validation rule.
+The updated planner won all 20 comparisons under the hard-validation rule.
 
 12/20 updated comparisons had no matched instructor reviews for either proposal. This benchmark uses academic interests and availability. A separate live chat test requested Professor Adam Cannon and discussion-based teaching. It selected Cannon’s section of COMS W3203 and reported that the matched reviews did not verify that teaching style. The trace is `ece75fda-4c42-408b-8538-d9d02b16cb89.json` in the local traces directory.
 

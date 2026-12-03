@@ -21,7 +21,7 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_course_count, requested_earliest_start, requested_term
-from .comparison import community_evidence, generate_one_shot, judge_schedules
+from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, send_approved
@@ -455,6 +455,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     @api.get("/v1/plans/{plan_id}")
     async def get_plan(plan_id: UUID, user: Student) -> PlanView:
         return plan_for(user, plan_id).view()
+
+    @api.get("/v1/comparison/reference")
+    def comparison_reference():
+        report = Path(__file__).resolve().parents[1] / "docs" / "columbia-evaluation-degree-fit.md"
+        try:
+            benchmark = report.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            benchmark = None
+        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark}
 
     def baseline_key(record):
         return f"{record.result.plan_id}:{record.result.recommended.candidate.id}"

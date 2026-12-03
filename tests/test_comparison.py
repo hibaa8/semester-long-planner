@@ -27,10 +27,13 @@ class ComparisonTests(TestCase):
         with patch("planner.comparison._run", new_callable=AsyncMock, side_effect=[proposal, result]) as run:
             primary = self.client.post("/v1/plans", json=body).json()
             route = f"/v1/plans/{primary['plan_id']}"
+            reference = self.client.get("/v1/comparison/reference").json()
+            self.assertIn("| Case | Program |", reference["benchmark"])
             self.assertEqual(self.client.post(route + "/evaluate").status_code, 409)
             run.assert_not_awaited()
             response = self.client.post(route + "/one-shot")
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(run.await_args.args[2], reference["prompt"])
             self.assertIn("UNKNOWN_OR_DUPLICATE_SECTION", response.json()["validation_errors"])
             self.assertEqual(self.client.post(route + "/one-shot").json(), response.json())
             with patch("planner.comparison.randbelow", return_value=1):
