@@ -100,8 +100,8 @@ function PlannerRubric({ result }) {
   const other = valid[alternative];
   const marks = [result.recommended, ...(other ? [other] : [])];
   if (!Object.keys(result.rubric || {}).length && !rejected.length) return null;
-  return <details className="notes rubric-details" open>
-    <summary>Score breakdown and schedule alternatives</summary>
+  return <details className="notes rubric-details">
+    <summary>Score and alternatives</summary>
     <p className="muted">The planner averages the weighted scores from available evidence. During a revision it first favors keeping your current courses and sections.</p>
     {other && <label className="alternative-picker">Compare with
       <select value={alternative} onChange={event => setAlternative(Number(event.target.value))}>
@@ -469,6 +469,23 @@ function Comparison({ plan, onTrace, destination }) {
   </>;
 }
 
+const runLabels = {
+  '/v1/chat/messages': 'Chat',
+  '/v1/plans': 'Schedule',
+  '/v1/plans/{plan_id}/selection': 'Schedule selection',
+  '/v1/plans/{plan_id}/repair': 'Schedule repair',
+  '/v1/plans/{plan_id}/one-shot': 'One Shot',
+  '/v1/plans/{plan_id}/evaluate': 'Schedule comparison',
+  '/v1/plans/{plan_id}/calendar-export': 'Calendar export',
+  '/v1/email-drafts': 'Email draft',
+  '/v1/email-drafts/{draft_id}/approve': 'Email approval',
+  '/v1/semester/events': 'Semester item',
+};
+
+function runLabel(operation) {
+  return runLabels[operation] || 'Planner run';
+}
+
 function App() {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
@@ -520,17 +537,20 @@ function App() {
 
   return <div className="shell">
     <header className="topbar">
-      <div className="brand"><span className="brand-mark" aria-hidden="true">SP</span><h1>Semester Planner</h1></div>
-      <span className="mode">{mode === 'live' ? 'Live Columbia data' : mode === 'demo' ? 'Demo data' : mode === 'snapshot' ? 'Local snapshot' : 'Local workspace'}</span>
+      <h1>Semester Planner</h1>
+      <div className="topbar-actions">
+        {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
+        <button className="secondary" type="button" disabled={pending || !turns.length}
+          onClick={() => { setConversation(null); setTurns([]); }}>New chat</button>
+      </div>
     </header>
     {backendError && <p role="alert" className="error">{backendError}</p>}
     <main className="layout">
-      <section className="panel chat" aria-labelledby="chat-heading">
-        <div className="panel-heading"><h2 id="chat-heading">Chat</h2><button className="text-button" type="button" disabled={pending || !turns.length}
-          onClick={() => { setConversation(null); setTurns([]); }}>New chat</button></div>
+      <section className="chat" aria-label="Planner chat">
         <div className="thread" aria-live="polite">
-          {!turns.length && <div className="empty"><p>Save your planning profile, then ask for a schedule or start with a semester question.</p>
-            <p className="muted">The planner uses your own records and approved public academic sources.</p>
+          {!turns.length && <div className="empty">
+            <h2>Plan your semester</h2>
+            <p>Save your profile to build a schedule, or ask a question about the semester.</p>
             <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
               <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
           {turns.map(turn => <article className="turn" key={turn.id}>
@@ -555,15 +575,18 @@ function App() {
           <button className="primary" disabled={pending || !input.trim()}>Send</button>
         </form>
       </section>
-      <aside>
+      <aside className="sidebar" aria-label="Planning controls">
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
         {latestPlan && <Comparison key={latestPlan.plan_id} plan={latestPlan} onTrace={refreshRuns} destination={comparisonDestination} />}
-        <section className="panel history" aria-labelledby="runs-heading">
-          <div className="panel-heading"><h2 id="runs-heading">Recent runs</h2><button type="button" className="text-button" onClick={refreshRuns}>Refresh</button></div>
-          {!runs.length && <p className="muted">Completed runs appear here.</p>}
-          {runs.map(run => <Trace key={run.run_id} runId={run.run_id}
-            label={run.operation.replace('/v1/', '') + ' · ' + new Date(run.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} />)}
-        </section>
+        <details className="history">
+          <summary>Recent runs</summary>
+          <button type="button" className="text-button" onClick={refreshRuns}>Refresh runs</button>
+          {!runs.length && <p className="muted">No completed runs yet.</p>}
+          <div className="history-list">
+            {runs.map(run => <Trace key={run.run_id} runId={run.run_id}
+              label={runLabel(run.operation) + ' · ' + new Date(run.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} />)}
+          </div>
+        </details>
       </aside>
     </main>
     <div ref={setComparisonDestination} />
