@@ -65,10 +65,68 @@ function Trace({ runId, label = 'View trace' }) {
     {error && <p role="alert" className="error">{error}</p>}
     {report && <>
       <Metrics entries={[[ 'Total', `${report.duration_ms} ms` ], [ 'Status', report.http_status ], [ 'Steps', report.steps.length ]]} />
-      <p className="muted trace-note">Expand a step to see recorded context and outputs. Private inputs are summarized.</p>
-      {report.steps.length ? <TraceSteps steps={report.steps} /> : <p className="muted">No agent steps recorded.</p>}
+      {!!report.agent_summaries?.length && <div className="trace-summaries">
+        {report.agent_summaries.map(({ name, summary }, index) => <div key={index}><h4>{name}</h4><p>{summary}</p></div>)}
+      </div>}
+      <details className="notes"><summary>Recorded steps and context</summary>
+        {report.steps.length ? <TraceSteps steps={report.steps} /> : <p className="muted">No agent steps recorded.</p>}
+      </details>
       <a className="download" href={`/v1/traces/${runId}`} download={`${runId}.json`}>Download JSON</a>
     </>}
+  </details>;
+}
+
+const plannerCriteria = {
+  graduation_progress: ['Degree progress', 'Credits that apply to outstanding published requirements.'],
+  course_load: ['Course load', 'How closely this schedule reaches the school’s credit and course-count targets.'],
+  preference_match: ['Student preferences', 'Match to requested courses and interests.'],
+  instructor_fit: ['Professor evidence', 'Mean fit across sections with matched instructor reviews.'],
+  workload_balance: ['Workload balance', 'Fit to the requested workload when reviews cover the schedule.'],
+};
+const rejectionText = {
+  COURSE_COUNT_MISMATCH: 'Different course count than requested',
+  SECTION_TIME_CONFLICT: 'Class meetings overlap',
+  CALENDAR_CONFLICT: 'Conflicts with student availability',
+  PREREQ_UNKNOWN: 'Prerequisites could not be verified',
+  PREREQ_UNMET: 'Prerequisites are unmet',
+  SCHOOL_CREDIT_LIMIT: 'Above the school’s standard credit limit',
+};
+
+function PlannerRubric({ result }) {
+  const [alternative, setAlternative] = useState(0);
+  const valid = result.alternatives || [];
+  const rejected = result.rejected || [];
+  const other = valid[alternative];
+  const marks = [result.recommended, ...(other ? [other] : [])];
+  if (!Object.keys(result.rubric || {}).length && !rejected.length) return null;
+  return <details className="notes rubric-details" open>
+    <summary>Score breakdown and schedule alternatives</summary>
+    <p className="muted">The planner averages the weighted scores from available evidence. During a revision it first favors keeping your current courses and sections.</p>
+    {other && <label className="alternative-picker">Compare with
+      <select value={alternative} onChange={event => setAlternative(Number(event.target.value))}>
+        {valid.map((item, index) => <option key={item.candidate.id} value={index}>
+          Alternative {index + 1} · {item.candidate.credits} credits · {(item.score * 10).toFixed(2)} / 10
+        </option>)}
+      </select>
+    </label>}
+    {other && <div className="comparison-grid">
+      <CandidateColumn title="Recommended" candidate={marks[0].candidate} />
+      <CandidateColumn title={`Alternative ${alternative + 1}`} candidate={other.candidate} />
+    </div>}
+    {other && <p><strong>Why this alternative ranked lower</strong> {other.ranking_reason}</p>}
+    <table className="rubric-table">
+      <thead><tr><th scope="col">Rubric criterion</th><th scope="col">Recommended</th>{other && <th scope="col">Alternative</th>}</tr></thead>
+      <tbody>{Object.entries(result.rubric).map(([key, weight]) => <tr key={key}>
+        <th scope="row"><strong>{plannerCriteria[key]?.[0] || key} · {Math.round(weight * 100)}%</strong><small>{plannerCriteria[key]?.[1]}</small></th>
+        {marks.map(item => <td key={item.candidate.id}>{item.components[key] == null ? 'Unavailable' : `${(item.components[key] * 10).toFixed(2)} / 10`}</td>)}
+      </tr>)}</tbody>
+    </table>
+    {!!rejected.length && <details className="notes"><summary>Schedules that failed validation ({rejected.length})</summary>
+      <ul>{rejected.map(item => <li key={item.candidate_id}>
+        <strong>{item.candidate?.credits} credits</strong>{' · '}{item.candidate?.sections.map(s => `${s.course_id} (${s.instructor || 'instructor pending'})`).join(', ')}
+        <p>{item.codes.map(code => rejectionText[code] || code.toLowerCase().replaceAll('_', ' ')).join(' · ')}</p>
+      </li>)}</ul>
+    </details>}
   </details>;
 }
 
@@ -115,6 +173,7 @@ function Schedule({ result, onTrace, calendarEnabled }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const { candidate, citations, rationale, score } = result.recommended;
+  const courseCount = new Set(candidate.sections.filter(s => s.credits > 0).map(s => s.course_id)).size;
   async function select() {
     setSaving(true);
     try {
@@ -130,13 +189,16 @@ function Schedule({ result, onTrace, calendarEnabled }) {
   const displayTime = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
   return <>
     <div className="result-heading"><h3>Recommended schedule</h3>{result.demo && <span className="mode">Demo data</span>}</div>
-    <Metrics entries={[[ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', score.toFixed(3) ]]} />
+    {result.revision_note && <p>{result.revision_note}</p>}
+    <Metrics entries={[[ 'Courses', courseCount ], [ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', `${(score * 10).toFixed(2)} / 10` ]]} />
     <ul className="courses">{candidate.sections.map(section => {
       const meetings = [...new Set((section.meetings || []).map(m => displayTime.format(new Date(m.start))))];
       return <li key={section.id}><div><span className="course-code">{section.course_id}</span><strong>{section.title}</strong>
-        <p>{meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span>{section.credits} cr</span></li>;
+        <p>{section.instructor || 'Instructor pending'}</p><p>{meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span>{section.credits} cr</span></li>;
     })}</ul>
-    {rationale?.length > 0 && <details className="notes"><summary>Why this schedule?</summary><ul>{rationale.map(line => <li key={line}>{line}</li>)}</ul></details>}
+    {result.load_guidance && <p className="muted">{result.load_guidance}</p>}
+    <PlannerRubric result={result} />
+    {rationale?.length > 0 && <details className="notes"><summary>Course and professor evidence</summary><ul>{rationale.map((line, i) => <li key={i}>{line}</li>)}</ul></details>}
     {citations?.length > 0 && <details className="notes"><summary>Sources ({citations.length})</summary>
       <ul>{citations.map(s => <li key={s.id}>{s.url && /^https?:\/\//i.test(s.url)
         ? <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : s.title}</li>)}</ul></details>}
@@ -148,7 +210,7 @@ function Schedule({ result, onTrace, calendarEnabled }) {
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
-  graduation_term: '2029-spring', max_credits: '16', interests: '' };
+  graduation_term: '2029-spring', max_credits: '18', interests: '' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
 function termLabel(value) {
@@ -363,6 +425,7 @@ function Comparison({ plan, onTrace, destination }) {
       {judgment && <>
         {Object.entries(judgment.rubric).map(([key, [weight]]) => <div className="criterion" key={key}>
           <h4>{criterionNames[key]} · {weight}%</h4>
+          <p className="criterion-description">{judgment.rubric[key][1]}</p>
           <div className="comparison-grid">{[judgment.primary, judgment.one_shot].map(card => <p key={card.label}>
             <strong>{card.marks[key].score} / 10</strong> {card.marks[key].reason}</p>)}</div>
         </div>)}

@@ -92,3 +92,13 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 6px; background: #eaf0ea; ov
 .criterion p, .comparison-evidence { font-size: .84rem; overflow-wrap: anywhere; }
 .comparison-evidence { border-top: 1px solid #e6ece4; padding: 12px; }
 .calendar-list { max-height: 180px; overflow: auto; }
+
+.trace-summaries { display: grid; gap: 10px; margin: 12px 0; font-size: .84rem; }
+.trace-summaries h4 { margin-bottom: 2px; }
+.rubric-details { margin-top: 12px; }
+.alternative-picker { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.alternative-picker select { max-width: 100%; }
+.rubric-table { width: 100%; border-collapse: collapse; font-size: .82rem; margin-top: 8px; }
+.rubric-table th, .rubric-table td { border-bottom: 1px solid #e6ece4; padding: 6px; text-align: left; vertical-align: top; }
+.rubric-table small { display: block; font-weight: normal; }
+.criterion .criterion-description { padding: 3px 12px 0; color: #536960; }
