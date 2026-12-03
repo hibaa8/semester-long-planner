@@ -10,8 +10,8 @@ from .tracing import span
 from .course_load import count_courses, load_guidance
 from .coursework import assess_workload
 from .preference_evidence import matches_interest, review_supports_style, same_instructor
-from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, needs_college_seminar_permission,
-                       requirement_priority, sequence_courses)
+from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, major_course_codes,
+                       needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
@@ -132,6 +132,7 @@ class PreferencesAgent:
         assigned = requirement_assignment(snapshot.requirements, completed)
         needed = defaultdict(int)
         sequence = sequence_courses(request.profile, snapshot.requirements)
+        major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         redundant = set()
         if request.profile.major.endswith(("-CS-BS", "-CS-BA")):
             restrictions = CS_EQUIVALENTS if request.profile.major == "SEAS-CS-BS" else CS_BA_EQUIVALENTS
@@ -167,8 +168,9 @@ class PreferencesAgent:
                 for s in group
             )
             return (not possible, course in completed, course not in preferred,
-                    not (course in sequence and needed[course] >= 3), -needed[course],
-                    course not in unlocks, not teacher, -match, course)
+                    not (course in sequence and needed[course] >= 3), needed[course] != 4,
+                    not teacher, course not in major_courses, -needed[course],
+                    course not in unlocks, -match, course)
 
         return sorted(groups.values(), key=key)
 
@@ -228,27 +230,37 @@ class SchedulingAgent:
         exclusive = {course: indices[0] for course, indices in memberships.items()
                      if len(indices) == 1 and requirements[indices[0]].count == 1}
         group_slots = [exclusive.get(group[0].course_id) for group in groups]
+        major_courses = major_course_codes(request.profile.major,
+                                         (section for group in groups for section in group), requirements)
+        in_major = [group[0].course_id in major_courses for group in groups]
 
-        def visit(index, sections, credits, target, meetings):
+        def visit(indices, sections, credits, target, meetings, phase, minimum_major, major_count):
             nonlocal examined, limited
             examined += 1
             if examined > 20_000 or monotonic() - start > 0.5:
                 limited = True
                 return
-            if credits >= request.profile.min_credits and (target is None or count_courses(sections) == target):
+            if phase and (examined > phase[0] or monotonic() > phase[1]):
+                return
+            if minimum_major > major_count and sum(in_major[i] for i in indices) < minimum_major - major_count:
+                return
+            if (major_count >= minimum_major and credits >= request.profile.min_credits
+                    and (target is None or count_courses(sections) == target)):
                 key = "\n".join(sorted(s.id for s in sections))
                 yield Candidate(id=sha256(key.encode()).hexdigest()[:20],
                                 sections=sections, credits=credits)
             if target is not None:
                 remaining = target - count_courses(sections)
-                if remaining <= 0 or len(bundles) - index < remaining:
+                if remaining <= 0 or len(indices) < remaining:
                     return
             used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
             scheduled = {s.course_id for s in sections}
-            indices = range(index, len(bundles))
+            choices = list(enumerate(indices))
             if used:
-                indices = sorted(indices, key=lambda i: group_slots[i] in used)
-            for i in indices:
+                choices.sort(key=lambda entry: group_slots[entry[1]] in used)
+            for position, i in choices:
+                if limited or (phase and (examined > phase[0] or monotonic() > phase[1])):
+                    return
                 code = groups[i][0].course_id
                 if use_load_target and alternatives.get(code, set()) & scheduled:
                     continue
@@ -262,21 +274,24 @@ class SchedulingAgent:
                     # Keep the targeted search focused on compatible partial combinations.
                     if any(a.overlaps(b) for a in next_meetings for b in meetings):
                         continue
-                    yield from visit(i + 1, [*sections, *bundle], total, target, [*meetings, *next_meetings])
+                    yield from visit(indices[position + 1:], [*sections, *bundle], total, target,
+                                     [*meetings, *next_meetings], phase, minimum_major, major_count + in_major[i])
 
-        def proposals(target):
-            roots = [(i, bundle) for i, choices in enumerate(bundles) for bundle in choices]
+        def proposals(target, indices, phase=None, minimum_major=0):
+            roots = [(position, bundle) for position, i in enumerate(indices) for bundle in bundles[i]]
             if guided:
                 # Give each course a first look before spending the budget on other sections of it.
-                roots = [(i, choices[option]) for option in range(max(map(len, bundles), default=0))
-                         for i, choices in enumerate(bundles) if option < len(choices)]
+                roots = [(position, bundles[i][option])
+                         for option in range(max((len(bundles[i]) for i in indices), default=0))
+                         for position, i in enumerate(indices) if option < len(bundles[i])]
             active = [
-                visit(i + 1, list(bundle), sum(s.credits for s in bundle), target,
-                      [m for s in bundle for m in (s.meetings or [])] if guided else [])
-                for i, bundle in roots
+                visit(indices[position + 1:], list(bundle), sum(s.credits for s in bundle), target,
+                      [m for s in bundle for m in (s.meetings or [])] if guided else [], phase,
+                      minimum_major, in_major[indices[position]])
+                for position, bundle in roots
                 if sum(s.credits for s in bundle) <= request.profile.max_credits
             ]
-            while active and not limited:
+            while active and not limited and (not phase or (examined <= phase[0] and monotonic() <= phase[1])):
                 remaining = []
                 for root in active:
                     if limited:
@@ -289,16 +304,46 @@ class SchedulingAgent:
 
         policy = load_guidance(request.profile.major)
         target = request.profile.course_count
+        all_indices = tuple(i for i, choices in enumerate(bundles) if choices)
+        candidates = {}
+        if use_load_target and limit > 1:
+            degree_courses = {course for rule in requirements if requirement_priority(rule) >= 2
+                              for course in rule.courses}
+            priority_courses = major_courses | degree_courses | preferred
+            priority_indices = tuple(
+                i for i in all_indices
+                if groups[i][0].course_id in priority_courses
+                or any(s.id in preferred_order
+                       or any(same_instructor(s.instructor, name) for name in request.profile.preferred_instructors)
+                       for s in groups[i])
+            )
+            if priority_indices and priority_indices != all_indices:
+                # Reserve space and time for the full catalog if the focused pool cannot fill the term.
+                phase = (examined + 2_000, monotonic() + .06)
+                for candidate in proposals(target, priority_indices, phase):
+                    candidates.setdefault(candidate.id, candidate)
+                    if len(candidates) >= max(1, limit // 3):
+                        break
+                preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
+                major_target = min(sum(in_major[i] for i in all_indices), preferred_load or 4)
+                for minimum_major in range(major_target, 1, -1):
+                    phase = (examined + 1_000, monotonic() + .025)
+                    for candidate in proposals(preferred_load, all_indices, phase, minimum_major):
+                        candidates.setdefault(candidate.id, candidate)
+                        if len(candidates) >= (limit + 1) // 2:
+                            break
+                    if len(candidates) >= (limit + 1) // 2:
+                        break
+
         if target:
-            active = [proposals(target)]
+            active = [proposals(target, all_indices)]
         elif use_load_target and policy and policy["targets"]:
             # Produce a feasible lightweight candidate before spending the bounded
             # search on the school's preferred number of courses.
-            active = [proposals(None), proposals(policy["targets"][0])]
+            active = [proposals(None, all_indices), proposals(policy["targets"][0], all_indices)]
         else:
-            active = [proposals(None)]
+            active = [proposals(None, all_indices)]
 
-        candidates = {}
         # Give both the recommended load and lighter options a chance in the same run.
         while active and not limited and len(candidates) < limit:
             remaining = []
@@ -554,6 +599,8 @@ class EvaluationAgent:
                    for candidate in valid}
         sequence = sequence_courses(request.profile, snapshot.requirements)
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
+        preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
 
         def key(result):
             candidate = result.candidate
@@ -563,14 +610,19 @@ class EvaluationAgent:
                 if course in courses:
                     credited[course] = max(credited.get(course, 0), requirement_priority(snapshot.requirements[index]))
             levels = Counter(credited.values())
+            professors = sum(
+                any(same_instructor(s.instructor, name) for s in candidate.sections)
+                for name in request.profile.preferred_instructors
+            )
             progress_tier = (
                 -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
-                -levels[4], -levels[3], -levels[2], -levels[1],
+                -levels[4], -len(courses & preferred), -professors, -len(courses & major_courses),
+                -levels[3], -levels[2], -levels[1],
             )
             if not previous:
-                return missing[candidate.id], 0, 0, progress_tier, -result.score, candidate.id
+                return missing[candidate.id], progress_tier, 0, 0, -result.score, candidate.id
             sections = {s.id for s in candidate.sections}
-            return missing[candidate.id], len(old_courses ^ courses), len(old_sections ^ sections), progress_tier, -result.score, candidate.id
+            return missing[candidate.id], progress_tier, len(old_courses ^ courses), len(old_sections ^ sections), -result.score, candidate.id
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
@@ -582,10 +634,11 @@ class EvaluationAgent:
                 rank = ranks[item.candidate.id]
                 if rank[0] > winning_rank[0]:
                     explanation = "Matches fewer of the requested schedule changes."
-                elif rank[1:3] > winning_rank[1:3]:
+                elif rank[1] > winning_rank[1]:
+                    explanation = ("The recommended schedule better fits the published degree sequence, "
+                                   "specific requests, or coursework in the major.")
+                elif rank[2:4] > winning_rank[2:4]:
                     explanation = "Would change more of the current schedule."
-                elif rank[3] > winning_rank[3]:
-                    explanation = "The recommended schedule covers more of the published sequence or specific degree requirements."
                 elif item.score < winner.score:
                     comparable = [name for name in score_rubric(request.profile) if item.components.get(name) is not None
                                   and winner.components.get(name) is not None
@@ -804,7 +857,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v6", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v7", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None)

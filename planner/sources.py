@@ -14,9 +14,10 @@ import httpx
 from .directory import directory_rows, merge_directory
 from .guardrails import public_evidence_get
 from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
-from .programs import (ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_PROGRAM,
+from .programs import (ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
                        ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
-                       college_rules, engineering_core_rules, environmental_engineering_rules, gs_core_rules)
+                       college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
+                       gs_core_rules)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -287,8 +288,7 @@ def arts_cs_requirements(html, major):
     return results
 
 
-CS_ELECTIVE_PREFIXES = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
-GTE_PREFIXES = CS_ELECTIVE_PREFIXES | {
+GTE_PREFIXES = CS_DEPARTMENTS | {
     "APMA", "APPH", "BMEN", "CHEN", "CIEN", "EAEE", "ELEN", "ENGI", "IEOR", "MECE",
     "MSEE", "MSAE", "ASTR", "BINF", "BIOL", "CHEM", "EESC", "EEEB", "MATH", "PHYS",
     "PSYC", "STAT", "ECON",
@@ -303,9 +303,7 @@ def elective_rules(sections, major="SEAS-CS-BS"):
         match = COURSE.fullmatch(code)
         if match and section.credits >= 3 and int(match[3]) >= 3000 and code not in REVIEW_REQUIRED_ELECTIVES:
             eligible[code] = match[1]
-    cs_courses = sorted(code for code, prefix in eligible.items() if prefix != "CSER" and (
-        prefix in CS_ELECTIVE_PREFIXES or prefix.startswith("CS") or prefix.endswith("CS")
-    ))
+    cs_courses = sorted(code for code, prefix in eligible.items() if computer_science_subject(prefix))
     if major != "SEAS-CS-BS":
         return [Requirement(
             source=Citation(id=f"{major[:2].lower()}-cs-electives", kind="requirement",

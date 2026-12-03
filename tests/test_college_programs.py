@@ -86,3 +86,45 @@ class CollegePrograms(unittest.TestCase):
         self.assertEqual(workflow.validator.errors(candidate, inputs, snapshot), [])
         matched = requirement_assignment(rules, {"STAT GU4001"}, ["STAT UN1201"])
         self.assertNotIn("STAT UN1201", matched.values())
+
+    def test_cs_electives_stay_in_major_after_elective_slots_are_filled(self):
+        snapshot = demo_snapshot()
+        courses = {
+            "COMS W4170": "User Interface Design",
+            "COMS W4181": "Security",
+            "CSEE W4824": "Computer Architecture",
+            "IEOR E4012": "Responsible AI",
+            "ECON GU4630": "Climate Finance",
+            "IEOR E4511": "Industry Projects in Analytics",
+        }
+        sections = [
+            snapshot.sections[0].model_copy(update={
+                "id": code, "course_id": code, "title": title, "credits": 3, "status": "open",
+                "prerequisites": [], "topics": [], "description": "",
+                "meetings": meetings_for([f"{day} 9:00am - 9:50am"], snapshot.term),
+            })
+            for (code, title), day in zip(courses.items(), ("M", "T", "W", "Th", "F", "Sa"))
+        ]
+        requirements = [
+            program_rule("cs-electives", "CS Electives", ["COMS W4111", *list(courses)[:3]]),
+            program_rule("technical-electives", "General Technical Electives", list(courses)[3:], 3),
+        ]
+        snapshot = snapshot.model_copy(update={
+            "sections": sections, "requirements": requirements, "reviews": [], "demo": False,
+        })
+        inputs = ProfileSettings(
+            school="SEAS", major="Computer Science", term=snapshot.term, graduation_term="2029-spring", year=3,
+            max_credits=18, completed_course_codes=["COMS W4111"], interests=["AI"],
+        ).to_plan_input()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        recommended = {section.course_id for section in result.recommended.candidate.sections}
+        self.assertTrue(set(list(courses)[:3]) <= recommended)
+        self.assertEqual(workflow.validator.errors(result.recommended.candidate, inputs, snapshot), [])
+
+        explicit = inputs.model_copy(update={
+            "profile": inputs.profile.model_copy(update={"preferred_courses": ["IEOR E4012"], "course_count": 4}),
+        })
+        result = workflow.run(explicit, snapshot)
+        recommended = {section.course_id for section in result.recommended.candidate.sections}
+        self.assertEqual(recommended, {*list(courses)[:3], "IEOR E4012"})

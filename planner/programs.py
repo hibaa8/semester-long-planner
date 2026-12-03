@@ -48,6 +48,27 @@ CS_BA_EQUIVALENTS = (
     CS_EQUIVALENTS[1],
     {"COMS W4771", "COMS W4721"},
 )
+CS_DEPARTMENTS = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
+
+
+def computer_science_subject(subject):
+    return subject != "CSER" and (subject in CS_DEPARTMENTS or subject.startswith("CS") or subject.endswith("CS"))
+
+
+def major_course_codes(major, sections, requirements):
+    if major.endswith(("-CS-BS", "-CS-BA")):
+        department_match = computer_science_subject
+        # The Bulletin also names specific cross-department area foundations.
+        foundations = {course for rule in requirements if "-cs-foundation-" in rule.source.id for course in rule.courses}
+    else:
+        departments = {
+            "PSYC": {"PSYC"}, "POLS": {"POLS"}, "EEE": {"EAEE", "EACE", "EEAE"},
+        }.get(major.split("-")[1] if "-" in major else "", set())
+        department_match = departments.__contains__
+        foundations = set()
+    return foundations | {
+        section.course_id for section in sections if department_match(section.course_id.split()[0])
+    }
 
 
 def requirement_priority(rule):
