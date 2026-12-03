@@ -92,6 +92,21 @@ class Sources(unittest.TestCase):
         self.assertEqual(method, "live_api")
         self.assertEqual(rows, [{"Term": "20271"}])
 
+    def test_directory_adds_a_section_when_only_the_bulletin_description_exists(self):
+        templates = {}
+        html = """<div class="courseblock">
+            <p class="courseblocktitle">MATH UN2015 Linear Algebra and Probability. 4 points.</p>
+            <p class="courseblockdesc">An undergraduate mathematics course.</p>
+        </div>"""
+        term = "2027-spring"
+        self.assertEqual(list(bulletin_sections(html, PROGRAM, term, course_templates=templates)), [])
+        row = {"Course": "MATH2015W001", "DivisionCode": "IF", "CallNumber": "10026", "TypeCode": "LC",
+               "EnrollmentStatus": "O", "NumFixedUnits": "040", "Meets1": "TR 11:40A-12:55P"}
+        added, = merge_directory([], [row], term, meetings_for, templates=templates)
+        self.assertEqual((added.course_id, added.status, added.credits), ("MATH UN2015", "open", 4))
+        self.assertEqual(added.prerequisites, [])
+        self.assertEqual(merge_directory([], [dict(row, DivisionCode="GS")], term, meetings_for, templates=templates), [])
+
     def test_registration_distinguishes_advance_and_last_add(self):
         with TestClient(create_app(router=ChatRouter(model=""))) as client:
             response = client.get("/v1/registration/2027-spring").json()

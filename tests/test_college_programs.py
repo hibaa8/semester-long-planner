@@ -2,9 +2,11 @@ import unittest
 
 from planner.comparison import judge_payload
 from planner.fixture import demo_snapshot
-from planner.programs import COLLEGE_PROGRAMS, college_rules, needs_college_seminar_permission
+from planner.programs import (COLLEGE_PROGRAMS, college_rules, environmental_engineering_rules, gs_core_rules,
+                              needs_college_seminar_permission)
 from planner.schema import Candidate, ProfileSettings
-from planner.sources import course_code
+from planner.sources import course_code, elective_rules, meetings_for, program_rule
+from planner.workflow import PlanningWorkflow, requirement_assignment
 
 
 class CollegePrograms(unittest.TestCase):
@@ -37,3 +39,50 @@ class CollegePrograms(unittest.TestCase):
         self.assertTrue(needs_college_seminar_permission("PSYC GU4244"))
         self.assertFalse(needs_college_seminar_permission("PSYC UN2235"))
         self.assertFalse(needs_college_seminar_permission("POLS UN3220"))
+
+    def test_program_resolution_keeps_school_requirements_separate(self):
+        profile = ProfileSettings(
+            school="General Studies", major="Computer Science", term="2027-spring",
+            graduation_term="2029-spring", year=2, max_credits=20,
+        ).to_plan_input().profile
+        self.assertEqual((profile.major, profile.max_credits), ("GS-CS-BA", 18))
+        self.assertIn("ENGL GS1010", {code for rule in gs_core_rules() for code in rule.courses})
+        self.assertNotIn("ENGL CC1010", {code for rule in gs_core_rules() for code in rule.courses})
+        self.assertTrue(any(rule.courses == ["STAT GU4001"] for rule in environmental_engineering_rules()))
+
+    def test_cs_sophomore_schedule_uses_foundations_before_generic_statistics_electives(self):
+        snapshot = demo_snapshot()
+        template = snapshot.sections[0]
+        courses = ["COMS W3157", "COMS W3203", "MATH UN2015", "COMS W4170", "CSEE W3827",
+                   "STAT GU4001", "STAT UN1201", "STAT GU4221", "STAT GU4261", "MATH GU4200"]
+        sections = [
+            template.model_copy(update={
+                "id": code, "course_id": code, "credits": 3, "status": "open",
+                "prerequisites": [["COMS W3134"]] if code == "COMS W3157" else [],
+                "meetings": meetings_for([f"{('M', 'T', 'W', 'Th', 'F')[i % 5]} "
+                                          f"{9 + i // 5}:00am - {9 + i // 5}:50am"], snapshot.term),
+            })
+            for i, code in enumerate(courses)
+        ]
+        rules = [
+            program_rule("math-2", "Linear Algebra", ["MATH UN2015"]),
+            program_rule("math-3", "Probability", ["MATH UN2015", "STAT GU4001", "STAT UN1201"]),
+            *(program_rule(f"core-{i}", "Computer Science Core", [code])
+              for i, code in enumerate(("COMS W3157", "COMS W3203", "CSEE W3827"), 1)),
+            program_rule("foundation-1", "Area Foundation Courses", ["COMS W4170"], 4),
+            *elective_rules(sections),
+        ]
+        snapshot = snapshot.model_copy(update={"sections": sections, "requirements": rules, "reviews": [], "demo": False})
+        inputs = ProfileSettings(
+            school="SEAS", major="Computer Science", term=snapshot.term, graduation_term="2029-spring", year=2,
+            max_credits=18, completed_course_codes=["COMS W3134"],
+        ).to_plan_input()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        candidate = result.recommended.candidate
+        recommended = {section.course_id for section in candidate.sections}
+        self.assertTrue({"COMS W3157", "COMS W3203", "MATH UN2015", "COMS W4170"} <= recommended)
+        self.assertFalse({"STAT GU4001", "STAT UN1201"} & recommended)
+        self.assertEqual(workflow.validator.errors(candidate, inputs, snapshot), [])
+        matched = requirement_assignment(rules, {"STAT GU4001"}, ["STAT UN1201"])
+        self.assertNotIn("STAT UN1201", matched.values())

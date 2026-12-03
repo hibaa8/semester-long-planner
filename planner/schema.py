@@ -91,15 +91,23 @@ class ProfileSettings(StrictModel):
         seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
                           "fufoundationschoolofengineeringandappliedscience"}
         cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
+        eee = major in {"earthandenvironmentalengineering", "earthenvironmentalengineering", "eee", "seas-eee-bs"}
         college = school in {"cc", "columbiacollege"}
+        gs = school in {"gs", "generalstudies", "schoolofgeneralstudies", "columbiageneralstudies"}
+        arts_school = "GS" if gs else "CC"
         code = ("SEAS-CS-BS" if seas and cs else
-                "CC-PSYC-BA" if college and major in {"psychology", "psyc", "cc-psyc-ba"} else
-                "CC-POLS-BA" if college and major in {"politicalscience", "polisci", "pols", "cc-pols-ba"} else None)
+                "SEAS-EEE-BS" if seas and eee else
+                f"{arts_school}-CS-BA" if (college or gs) and (cs or major == f"{arts_school.lower()}-cs-ba") else
+                f"{arts_school}-PSYC-BA" if (college or gs) and major in {
+                    "psychology", "psyc", f"{arts_school.lower()}-psyc-ba"} else
+                f"{arts_school}-POLS-BA" if (college or gs) and major in {
+                    "politicalscience", "polisci", "pols", f"{arts_school.lower()}-pols-ba"} else None)
         if code is None:
             return None
         return PlanInput(term=self.term, profile=Profile(
             major=code, year=self.year, graduation_term=self.graduation_term,
-            min_credits=12, max_credits=min(self.max_credits, 18) if college else self.max_credits, interests=self.interests,
+            min_credits=12, max_credits=min(self.max_credits, 18) if (college or gs) else self.max_credits,
+            interests=self.interests,
             preferred_workload=self.preferred_workload,
             completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
         ))

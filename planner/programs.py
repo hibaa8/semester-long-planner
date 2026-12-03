@@ -1,12 +1,24 @@
-"""Columbia College major rules covered by the Spring 2027 planner."""
+"""Source URLs and verified requirement rules for supported Columbia programs."""
 
 from .schema import Citation, Requirement
 
 COLLEGE = "https://bulletin.columbia.edu/columbia-college/departments-instruction"
+ENGINEERING = "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs"
+CS_PROGRAM = f"{ENGINEERING}/computer-science/undergraduate-programs/computer-science-bs/"
+EEE_PROGRAM = f"{ENGINEERING}/earth-environmental-engineering/undergraduate-programs/earth-environmental-engineering-bs/"
+GS = "https://bulletin.columbia.edu/general-studies"
 COLLEGE_PROGRAMS = {
+    "CC-CS-BA": f"{COLLEGE}/computer-science/",
     "CC-PSYC-BA": f"{COLLEGE}/psychology/",
     "CC-POLS-BA": f"{COLLEGE}/political-science/",
 }
+ARTS_PROGRAMS = {
+    **COLLEGE_PROGRAMS,
+    "GS-CS-BA": f"{GS}/majors-concentrations/computer-science/",
+    "GS-PSYC-BA": f"{GS}/majors-concentrations/psychology/",
+    "GS-POLS-BA": f"{GS}/majors-concentrations/political-science/",
+}
+PROGRAM_URLS = {"SEAS-CS-BS": CS_PROGRAM, "SEAS-EEE-BS": EEE_PROGRAM, **ARTS_PROGRAMS}
 COLLEGE_SUBJECTS = ("statistics", "sociology", "philosophy", "anthropology", "economics",
                     "mathematics", "psychology", "political-science")
 CORE = "https://bulletin.columbia.edu/columbia-college/core-curriculum"
@@ -26,10 +38,32 @@ CORE_PREREQUISITES = {
 POLITICAL_INTRO = "UN2000 UN2101 UN2201 UN2501 UN2601"
 POLITICAL_METHODS = "UN3220 UN3289 UN3704 UN3706 UN3720 UN3768 GU4710 GU4712 GU4716 GU4720 GU4722 GU4724 GU4726 GU4762 GU4764 GU4792"
 PSYCHOLOGY_SPECIAL_ELECTIVE = "https://psychology.columbia.edu/content/special-elective"
+CS_EQUIVALENTS = (
+    {"IEOR E3658", "STAT UN1201", "STAT GU4001"},
+    {"MATH UN2015", "MATH UN2010", "APMA E3101", "COMS W3251"},
+    {"COMS W4771", "COMS W4721", "STAT GU4241"},
+)
+CS_BA_EQUIVALENTS = (
+    {"IEOR E3658", "STAT UN1201", "MATH UN2015"},
+    CS_EQUIVALENTS[1],
+    {"COMS W4771", "COMS W4721"},
+)
+
+
+def requirement_priority(rule):
+    """Prioritize named requirements over large elective pools."""
+    key = rule.source.id
+    if key == "seas-cs-technical-electives":
+        return 1
+    if key.startswith(("cc-core-", "gs-core-", "seas-core-")):
+        return 2
+    if "-cs-foundation-" in key or key.endswith(("-cs-electives", "-elective", "-electives")):
+        return 3
+    return 4
 
 
 def college_rules(major, sections, *, special_electives=()):
-    url = COLLEGE_PROGRAMS[major]
+    url = ARTS_PROGRAMS[major]
 
     def rule(key, title, courses, count=1, *, source_url=url):
         return Requirement(source=Citation(id=f"{major.lower()}-{key}", kind="requirement",
@@ -38,7 +72,7 @@ def college_rules(major, sections, *, special_electives=()):
     def codes(prefix, numbers):
         return [f"{prefix} {number}" for number in numbers.split()]
 
-    if major == "CC-POLS-BA":
+    if major.endswith("-POLS-BA"):
         intros = codes("POLS", POLITICAL_INTRO)
         methods = codes("POLS", POLITICAL_METHODS) + ["PSAM UN3707"]
         seminars = codes("POLS", "UN3911 UN3921 UN3951 UN3952 UN3961 UN3962")
@@ -83,6 +117,86 @@ def college_core_rules():
                                     title=title, url=f"{CORE}/{page}/"), courses=[code], count=1)
         for page, (title, courses) in CORE_COURSES.items() for code in courses
     ]
+
+
+def gs_core_rules():
+    # Fixed course options only. GS applies transfer and distribution rules separately.
+    return [
+        Requirement(source=Citation(id=f"gs-core-{page}", kind="requirement", title=title,
+                                    url=f"{GS}/the-core/{page}/"), courses=courses, count=1)
+        for page, title, courses in (
+            ("writing", "GS University Writing", ["ENGL GS1010", "ENGL GS1014"]),
+            ("art-humanities", "GS Art Humanities", ["HUMA UN1121", "AHUM UN2604", "AHUM UN2901", "AHUM UN2800"]),
+            ("music-humanities", "GS Music Humanities", ["HUMA UN1123", "AHMM UN3320"]),
+        )
+    ]
+
+
+def engineering_core_rules(url):
+    return [
+        Requirement(source=Citation(id=f"seas-core-{key}", kind="requirement", title=title, url=url),
+                    courses=courses, count=1)
+        for key, title, courses in (
+            ("writing", "Engineering University Writing", ["ENGL CC1010"]),
+            ("economics", "Engineering economics", ["ECON UN1105"]),
+            ("arts", "Engineering Art or Music Humanities", ["HUMA UN1121", "HUMA UN1123"]),
+            ("design", "The Art of Engineering", ["ENGI E1102"]),
+        )
+    ]
+
+
+def environmental_engineering_rules():
+    # Fixed courses and unambiguous choices from the published sample sequence.
+    # Paired chemistry/lab sequences and adviser-dependent electives need separate verification.
+    groups = (
+        ("Calculus I or Honors Mathematics A", ["MATH UN1101", "MATH UN1207"]),
+        ("Calculus II or Honors Mathematics B", ["MATH UN1102", "MATH UN1208"]),
+        ("Introductory computing", ["ENGI E1006"]),
+        ("Multivariable calculus", ["APMA E2000"]),
+        ("Second-year science", ["CHEM UN2443", "PHYS UN1403", "PHYS UN2601", "BIOL UN2005"]),
+        ("Earth environmental systems", ["EESC UN2100", "EESC UN2200"]),
+        ("Earth and Environmental Engineering design", ["EAEE E2100"]),
+        ("Second-year mathematics", ["APMA E2101", "MATH UN2030"]),
+        ("Probability and statistics for Earth and Environmental Engineering", ["STAT GU4001"]),
+        ("Foundations of Environmental Engineering", ["EACE E4252"]),
+        ("Energy, minerals and material systems", ["EAEE E3103"]),
+        ("Transport and chemical rate phenomena", ["EAEE E3200"]),
+        ("Chemical engineering thermodynamics", ["CHEE E3010"]),
+        ("Aquatic chemistry", ["EAEE E4003"]),
+        ("Hydrosystems engineering", ["EACE E3250"]),
+        ("Earth and environmental engineering lab", ["EAEE E3800"]),
+        ("Environmental microbiology", ["EAEE E3901"]),
+        ("Undergraduate design project I", ["EAEE E3998"]),
+        ("Solid and hazardous waste management", ["EAEE E4160"]),
+        ("Environmental control and pollution reduction", ["EACE E3255"]),
+        ("Undergraduate design project II", ["EAEE E3999"]),
+    )
+    return [
+        Requirement(source=Citation(id=f"seas-eee-{index}", kind="requirement", title=title, url=EEE_PROGRAM),
+                    courses=courses, count=1)
+        for index, (title, courses) in enumerate(groups, start=1)
+    ]
+
+
+SEAS_CS_SEQUENCE = {
+    1: {"ENGI E1006", "COMS W1004", "COMS W1007", "MATH UN1101", "MATH UN1102"},
+    2: {"COMS W3134", "COMS W3137", "COMS W3203", "COMS W3157", "MATH UN2015"},
+    3: {"CSEE W3827", "COMS W3261"},
+}
+
+
+def sequence_courses(profile, rules):
+    year, major = profile.year, profile.major
+    if major.endswith(("-CS-BS", "-CS-BA")):
+        courses = set().union(*(courses for start, courses in SEAS_CS_SEQUENCE.items() if start <= year))
+        return courses if major == "SEAS-CS-BS" else courses - {"ENGI E1006", "MATH UN1101", "MATH UN1102"}
+    if major == "SEAS-EEE-BS":
+        last = {1: 3, 2: 10, 3: 17}.get(year, 21)
+        return {course for rule in rules[:last] for course in rule.courses}
+    wanted = ("-intro", "-stats") if major.endswith("-PSYC-BA") else ("-intro",)
+    if year >= 2:
+        wanted = (*wanted, "-methods")
+    return {course for rule in rules if rule.source.id.endswith(wanted) for course in rule.courses}
 
 
 def needs_college_seminar_permission(course_code):

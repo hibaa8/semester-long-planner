@@ -13,7 +13,7 @@ from pydantic import Field
 from .schema import Candidate, ReviewContext, StrictModel
 from .course_load import load_guidance
 from .coursework import assess_workload, community_evidence
-from .programs import COLLEGE_PROGRAMS
+from .programs import PROGRAM_URLS
 from .tracing import span
 
 RUBRIC = {
@@ -106,10 +106,13 @@ def preferences_context(inputs, snapshot):
             if profile.major == "SEAS-CS-BS" and profile.year == 2 else
             "Begin with introductory psychology, then statistics before research methods. Complete both by the "
             "end of junior year where feasible, and reserve advanced seminars for later study."
-            if profile.major == "CC-PSYC-BA" else
+            if profile.major.endswith("-PSYC-BA") else
             "Complete two Columbia introductory courses, then balance the primary and secondary subfields, "
             "approved research methods by the end of junior year, and two permission-based seminars with one in the primary subfield."
-            if profile.major == "CC-POLS-BA" else None
+            if profile.major.endswith("-POLS-BA") else
+            "Follow the published Earth and Environmental Engineering sequence: basic sciences and mathematics "
+            "early, environmental engineering foundations in year two, specialized engineering courses and design later."
+            if profile.major == "SEAS-EEE-BS" else None
         ),
     }
 
@@ -162,10 +165,7 @@ def judge_payload(candidates, inputs, snapshot, reviews, community=None):
     payload = preferences_context(inputs, snapshot)
     payload["rubric"] = RUBRIC
     payload["common_sources"] = {
-        "columbia_sequence": COLLEGE_PROGRAMS.get(
-            inputs.profile.major,
-            "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/computer-science/undergraduate-programs/computer-science-bs/",
-        ),
+        "columbia_sequence": PROGRAM_URLS.get(inputs.profile.major),
         "community": community or [],
     }
     payload["schedules"] = {}

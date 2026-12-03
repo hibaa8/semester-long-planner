@@ -10,7 +10,8 @@ from .tracing import span
 from .course_load import count_courses, load_guidance
 from .coursework import assess_workload
 from .preference_evidence import matches_interest, review_supports_style, same_instructor
-from .programs import CORE_PREREQUISITES, needs_college_seminar_permission
+from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, needs_college_seminar_permission,
+                       requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
@@ -32,6 +33,17 @@ def section_excluded(section, profile):
     return (any(section.course_id.upper().replace(" ", "") == code.upper().replace(" ", "")
                 for code in profile.excluded_courses)
             or any(same_instructor(section.instructor, name) for name in profile.excluded_instructors))
+
+
+def automatic_alternatives(major, requirements):
+    # A student may explicitly request another course in these slots, but
+    # automatically filling a term with substitutes rarely advances the degree.
+    if major.endswith(("-CS-BS", "-CS-BA")):
+        restrictions = CS_EQUIVALENTS if major == "SEAS-CS-BS" else CS_BA_EQUIVALENTS
+        return (*restrictions, *(set(rule.courses) for rule in requirements if "-cs-math-" in rule.source.id))
+    if major.endswith("-PSYC-BA"):
+        return tuple(set(rule.courses) for rule in requirements if rule.source.id.endswith("-stats"))
+    return ()
 
 
 @dataclass(frozen=True)
@@ -72,6 +84,10 @@ def requirement_assignment(requirements, completed, planned=()):
             for course in rule.courses:
                 choices[course].append((rule_index, slot))
     assignment = {}
+    ids = [rule.source.id for rule in requirements]
+    restrictions = (CS_EQUIVALENTS if any(key.startswith("seas-cs-") for key in ids) else
+                    CS_BA_EQUIVALENTS if any(key.startswith(("cc-cs-", "gs-cs-")) for key in ids) else ())
+    equivalents = set()
 
     def place(course, visited, allowed_slots):
         for slot in allowed_slots:
@@ -84,22 +100,27 @@ def requirement_assignment(requirements, completed, planned=()):
             visited.add(slot)
             previous = assignment[slot]
             options = choices[previous] if previous != "MATH UN2015" else [
-                option for option in choices[previous] if requirements[option[0]].source.id.startswith("seas-cs-math-")
+                option for option in choices[previous] if "-cs-math-" in requirements[option[0]].source.id
             ]
             if place(previous, visited, options):
                 assignment[slot] = course
                 return True
         return False
 
-    for course in [*sorted(completed, key=lambda value: (len(choices[value]), value)), *planned]:
+    for course in [*sorted(completed, key=lambda value: (value != "MATH UN2015", len(choices[value]), value)), *planned]:
+        groups = {index for index, codes in enumerate(restrictions) if course in codes}
+        if groups & equivalents:
+            continue
         options = choices[course]
         if course == "MATH UN2015":
-            math_options = [option for option in options if requirements[option[0]].source.id.startswith("seas-cs-math-")]
+            math_options = [option for option in options if "-cs-math-" in requirements[option[0]].source.id]
             if math_options:
                 for option in math_options:
-                    place(course, set(), [option])
+                    if place(course, set(), [option]):
+                        equivalents.update(groups)
                 continue
-        place(course, set(), options)
+        if place(course, set(), options):
+            equivalents.update(groups)
     return assignment
 
 
@@ -110,12 +131,18 @@ class PreferencesAgent:
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         assigned = requirement_assignment(snapshot.requirements, completed)
         needed = defaultdict(int)
+        sequence = sequence_courses(request.profile, snapshot.requirements)
+        redundant = set()
+        if request.profile.major.endswith(("-CS-BS", "-CS-BA")):
+            restrictions = CS_EQUIVALENTS if request.profile.major == "SEAS-CS-BS" else CS_BA_EQUIVALENTS
+            redundant = set().union(*(codes for codes in restrictions if completed & codes))
         for index, rule in enumerate(snapshot.requirements):
             if sum(rule_index == index for rule_index, _ in assigned) >= rule.count:
                 continue
-            priority = 1 if rule.source.id.startswith("cc-core-") else 2
+            priority = requirement_priority(rule)
             for course in rule.courses:
-                needed[course] = max(needed[course], priority)
+                if course not in redundant:
+                    needed[course] = max(needed[course], priority)
         unlocks = {
             next(iter(missing))
             for section in snapshot.sections
@@ -139,12 +166,9 @@ class PreferencesAgent:
                 and (not s.prerequisites or any(set(group) <= completed for group in s.prerequisites))
                 for s in group
             )
-            sophomore_foundation = (
-                request.profile.major == "SEAS-CS-BS" and request.profile.year == 2
-                and course in {"COMS W3157", "COMS W3203", "MATH UN2015"}
-            )
-            return (not possible, course in completed, not sophomore_foundation,
-                    -needed[course], course not in preferred, not teacher, -match, course not in unlocks, course)
+            return (not possible, course in completed, course not in preferred,
+                    not (course in sequence and needed[course] >= 3), -needed[course],
+                    course not in unlocks, not teacher, -match, course)
 
         return sorted(groups.values(), key=key)
 
@@ -155,6 +179,12 @@ class SchedulingAgent:
         """Generate bounded hypotheses. The independent validator decides validity."""
         start = monotonic()
         examined = 0
+        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
+        alternatives = defaultdict(set)
+        for choices in automatic_alternatives(request.profile.major, requirements):
+            for code in choices - preferred:
+                alternatives[code].update(choices - {code})
         preferred_order = {section.id for section in previous}
         groups = sorted(groups, key=lambda group: (
             -max(map(focus.section_priority, group)) if focus else 0,
@@ -162,6 +192,9 @@ class SchedulingAgent:
         ))
         bundles = []
         for group in groups:
+            if use_load_target and completed & alternatives.get(group[0].course_id, set()):
+                bundles.append([])
+                continue
             by_id = {section.id: section for section in group}
             choices = {}
             for section in group:
@@ -211,10 +244,16 @@ class SchedulingAgent:
                 if remaining <= 0 or len(bundles) - index < remaining:
                     return
             used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
+            scheduled = {s.course_id for s in sections}
             indices = range(index, len(bundles))
             if used:
                 indices = sorted(indices, key=lambda i: group_slots[i] in used)
             for i in indices:
+                code = groups[i][0].course_id
+                if use_load_target and alternatives.get(code, set()) & scheduled:
+                    continue
+                if use_load_target and any(code in alternatives.get(course, ()) for course in scheduled):
+                    continue
                 for bundle in bundles[i]:
                     total = credits + sum(s.credits for s in bundle)
                     if total > request.profile.max_credits or limited:
@@ -252,7 +291,7 @@ class SchedulingAgent:
         target = request.profile.course_count
         if target:
             active = [proposals(target)]
-        elif use_load_target and policy:
+        elif use_load_target and policy and policy["targets"]:
             # Produce a feasible lightweight candidate before spending the bounded
             # search on the school's preferred number of courses.
             active = [proposals(None), proposals(policy["targets"][0])]
@@ -405,6 +444,9 @@ class EvaluationAgent:
         redundant = (courses & {course for rule in rules for course in rule.courses}) - counted
         if redundant:
             rationale.append(f"{', '.join(sorted(redundant))} adds no separate requirement credit in this plan.")
+        unmatched = set(candidate_credits) - counted - redundant
+        if rules and unmatched:
+            rationale.append(f"No verified degree requirement was assigned to {', '.join(sorted(unmatched))}.")
         if not gained:
             rationale.append("No additional requirements matched in this snapshot.")
         matches = sorted({
@@ -413,6 +455,19 @@ class EvaluationAgent:
         })
         if matches:
             rationale.append("Matches your stated preferences: " + ", ".join(matches) + ".")
+        new_prerequisites = {}
+        for section in snapshot.sections:
+            if (section.course_id in courses or section.course_id in completed
+                    or not (section.course_id in preferred or any(matches_interest(section, interest) for interest in interests))):
+                continue
+            for option in section.prerequisites or []:
+                missing = set(option) - completed
+                if missing and missing <= candidate_credits.keys():
+                    new_prerequisites.setdefault(section.course_id, (missing, section.source))
+                    break
+        for course, (prereqs, source) in sorted(new_prerequisites.items())[:3]:
+            rationale.append(f"Completing {', '.join(sorted(prereqs))} would meet the listed prerequisites for {course}.")
+            citations[source.id] = source
         reviews = [r for item in evidence for r in item.reviews]
         for review in reviews:
             citations[review.source.id] = review.source
@@ -467,11 +522,11 @@ class EvaluationAgent:
             source = Citation(id="school-course-load", kind="policy",
                               title=f"{policy['school']} course-load guidance", url=policy["source"])
             citations[source.id] = source
-            credit_target = policy["average_credits"]
-            count_target = request.profile.course_count or policy["targets"][0]
-            credit_fit = min(1, candidate.credits / credit_target)
-            count_fit = min(1, course_total / count_target)
-            components["course_load"] = (credit_fit + count_fit) / 2
+            if policy["targets"]:
+                credit_fit = min(1, candidate.credits / policy["average_credits"])
+                count_target = request.profile.course_count or policy["targets"][0]
+                count_fit = min(1, course_total / count_target)
+                components["course_load"] = (credit_fit + count_fit) / 2
             rationale.append(f"{course_total} courses and {candidate.credits:g} credits. {policy['description']}")
         for section, item in zip(candidate.sections, evidence):
             matches = [r.fit for r in item.reviews if r.fit is not None]
@@ -497,30 +552,40 @@ class EvaluationAgent:
         old_sections = {s.id for s in previous}
         missing = {candidate.id: len(focus.missing(candidate, contexts[candidate.id])) if focus else 0
                    for candidate in valid}
+        sequence = sequence_courses(request.profile, snapshot.requirements)
+        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
 
         def key(result):
             candidate = result.candidate
-            degree_advance = any(source.kind == "requirement" and not source.id.startswith("cc-core-")
-                                 for source in result.citations)
-            core_advance = any(source.id.startswith("cc-core-") for source in result.citations)
-            progress_tier = 0 if degree_advance else 1 if core_advance else 2
+            courses = {s.course_id for s in candidate.sections if s.credits}
+            credited = {}
+            for (index, _), course in requirement_assignment(snapshot.requirements, completed, sorted(courses)).items():
+                if course in courses:
+                    credited[course] = max(credited.get(course, 0), requirement_priority(snapshot.requirements[index]))
+            levels = Counter(credited.values())
+            progress_tier = (
+                -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
+                -levels[4], -levels[3], -levels[2], -levels[1],
+            )
             if not previous:
                 return missing[candidate.id], 0, 0, progress_tier, -result.score, candidate.id
-            courses = {s.course_id for s in candidate.sections}
             sections = {s.id for s in candidate.sections}
             return missing[candidate.id], len(old_courses ^ courses), len(old_sections ^ sections), progress_tier, -result.score, candidate.id
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
-            ranked = sorted(scored, key=key)
+            ranks = {result.candidate.id: key(result) for result in scored}
+            ranked = sorted(scored, key=lambda result: ranks[result.candidate.id])
             winner, *alternatives = ranked
+            winning_rank = ranks[winner.candidate.id]
             for item in alternatives:
-                if key(item)[0] > key(winner)[0]:
+                rank = ranks[item.candidate.id]
+                if rank[0] > winning_rank[0]:
                     explanation = "Matches fewer of the requested schedule changes."
-                elif key(item)[1:3] > key(winner)[1:3]:
+                elif rank[1:3] > winning_rank[1:3]:
                     explanation = "Would change more of the current schedule."
-                elif key(item)[3] > key(winner)[3]:
-                    explanation = "The recommended schedule advances more directly toward the published degree requirements."
+                elif rank[3] > winning_rank[3]:
+                    explanation = "The recommended schedule covers more of the published sequence or specific degree requirements."
                 elif item.score < winner.score:
                     comparable = [name for name in score_rubric(request.profile) if item.components.get(name) is not None
                                   and winner.components.get(name) is not None
@@ -533,7 +598,7 @@ class EvaluationAgent:
                 item.ranking_reason = explanation
             details["scores"] = [
                 {"candidate_id": item.candidate.id, "score": round(item.score, 4),
-                 "components": item.components, "rank_key": key(item)[:-1]}
+                 "components": item.components, "rank_key": ranks[item.candidate.id][:-1]}
                 for item in scored
             ]
             details["winner"] = winner.candidate.id
@@ -578,6 +643,7 @@ class PlanningWorkflow:
             if not snapshot.demo:
                 with span("tool", "Find open, eligible sections") as details:
                     completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+                    preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
                     original = sum(map(len, groups))
                     def available(section):
                         if any(not allowed_times(m, request.profile) for m in section.meetings):
@@ -586,6 +652,8 @@ class PlanningWorkflow:
 
                     groups = [
                         [s for s in group if s.course_id not in completed and s.status == "open"
+                         and (not s.course_id[-4:].isdigit() or int(s.course_id[-4:]) < 5000
+                              or s.course_id in preferred)
                          and not section_excluded(s, request.profile)
                          and s.meetings is not None and s.prerequisites is not None
                          and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
@@ -700,11 +768,12 @@ class PlanningWorkflow:
             )
         policy = load_guidance(request.profile.major)
         warnings = list(snapshot.warnings)
+        priorities = {rule.source.id: requirement_priority(rule) for rule in snapshot.requirements}
         if snapshot.requirements and not any(
-            source.kind == "requirement" and not source.id.startswith("cc-core-") for source in winner.citations
+            priorities.get(source.id, 0) >= 3 for source in winner.citations
         ):
             completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
-            major_rules = [rule for rule in snapshot.requirements if not rule.source.id.startswith("cc-core-")]
+            major_rules = [rule for rule in snapshot.requirements if priorities[rule.source.id] >= 3]
             assigned = requirement_assignment(major_rules, completed)
             outstanding = {
                 course for i, rule in enumerate(major_rules)
@@ -722,20 +791,20 @@ class PlanningWorkflow:
                     blockers["have unverified prerequisites"] += 1
                 elif section.prerequisites and not any(set(option) <= completed for option in section.prerequisites):
                     blockers["have unmet prerequisites"] += 1
-            if any(source.id.startswith("cc-core-") for source in winner.citations):
-                warnings.append("This schedule makes verified Core progress. The candidate search could not verify additional major progress.")
+            if any(priorities.get(source.id) in {1, 2} for source in winner.citations):
+                warnings.append("This schedule covers school requirements or general technical electives. The candidate search did not find a feasible schedule with more direct major progress.")
             else:
                 warnings.append("The candidate search could not verify new major or Core progress. Check remaining requirements and options with your advisor.")
             if blockers:
                 warnings.append("Published sections for outstanding major requirements include: " +
                                 "; ".join(f"{count} {reason}" for reason, count in blockers.most_common()) + ".")
-        if policy and winner.candidate.credits < policy["average_credits"]:
+        if policy and policy["average_credits"] and winner.candidate.credits < policy["average_credits"]:
             warnings.append(
                 f"This schedule is below the school's {policy['average_credits']:g}-credit average for eight-term "
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v5", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v6", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None)

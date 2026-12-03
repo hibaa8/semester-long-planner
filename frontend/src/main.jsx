@@ -362,8 +362,8 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
     <form className="profile-fields" onSubmit={submit}>
       {select('term', 'Target term', targetTerms.map(term => [term, termLabel(term)]))}
       {select('graduation_term', 'Graduation term', graduationTerms.map(term => [term, termLabel(term)]))}
-      {field('school', 'School', { placeholder: 'SEAS', required: true, maxLength: 160 })}
-      {field('major', 'Major', { placeholder: 'Computer Science, Psychology, or Political Science', required: true, maxLength: 160 })}
+      {field('school', 'School', { placeholder: 'SEAS, Columbia College, or General Studies', required: true, maxLength: 160 })}
+      {field('major', 'Major', { placeholder: 'e.g. Computer Science', required: true, maxLength: 160 })}
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>

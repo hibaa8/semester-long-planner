@@ -5,6 +5,7 @@ ENGINEERING_HANDBOOK = (
     "Columbia%20Engineering%20Handbook%202026%20-%202027.pdf#page=13"
 )
 COLLEGE_REGULATIONS = "https://bulletin.columbia.edu/columbia-college/regulations/"
+GS_ENROLLMENT = "https://bulletin.columbia.edu/general-studies/academic-policies/enrollment-and-courseload/"
 
 
 def load_guidance(major):
@@ -30,6 +31,18 @@ def load_guidance(major):
             "description": (
                 "Columbia College targets an average of 15.5 credits, normally four or five academic courses. "
                 "The standard full-time range is 12–18 credits."
+            ),
+        }
+    if major.startswith("GS-"):
+        return {
+            "school": "School of General Studies",
+            "average_credits": None,
+            "targets": (),
+            "regular_max": 18,
+            "source": GS_ENROLLMENT,
+            "description": (
+                "General Studies allows full- or part-time study. Full-time enrollment begins at 12 credits "
+                "in fall and spring. More than 18 credits requires approval."
             ),
         }
     return None

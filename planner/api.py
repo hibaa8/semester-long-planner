@@ -378,7 +378,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         except (psycopg2.Error, ValueError) as exc:
             raise HTTPException(503, "Catalog import could not complete.") from exc
         if live_planner:
-            live_planner.snapshots.pop((term, "SEAS-CS-BS"), None)
+            for key in list(live_planner.snapshots):
+                if key[0] == term:
+                    live_planner.snapshots.pop(key, None)
         return imported
 
     @api.get("/v1/catalog/reviews")
@@ -807,8 +809,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
-                                "Your profile is saved. Planning supports SEAS Computer Science and Columbia College "
-                                "Psychology and Political Science."
+                                "Your profile is saved. Verified planning covers Computer Science in Engineering, "
+                                "Columbia College, and General Studies, Earth and Environmental Engineering in Engineering, "
+                                "and Psychology and Political Science in Columbia College and General Studies."
                             ))
                         else:
                             with span("skill", "Use saved profile"):
