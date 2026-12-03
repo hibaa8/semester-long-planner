@@ -41,13 +41,19 @@ class Profile(StrictModel):
     preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
     preferred_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
     preferred_teaching_styles: list[ShortText] = Field(default_factory=list, max_length=10)
+    excluded_courses: list[Code] = Field(default_factory=list, max_length=40)
+    excluded_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
     earliest_start: time | None = None
+    latest_end: time | None = None
+    avoid_weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=list, max_length=7)
     course_count: int | None = Field(default=None, ge=1, le=10)
 
     @model_validator(mode="after")
     def credit_range(self):
         if self.min_credits > self.max_credits:
             raise ValueError("Minimum credits must not exceed maximum credits.")
+        if self.earliest_start and self.latest_end and self.earliest_start.replace(tzinfo=None) >= self.latest_end.replace(tzinfo=None):
+            raise ValueError("The start of the meeting window must be before its end.")
         return self
 
 
@@ -136,6 +142,7 @@ class Review(StrictModel):
     heavy: bool | None = None
     summary: str
     workload: str | None = None
+    teaching_styles: list[str] = Field(default_factory=list)
     provider_instructor_id: int | None = None
     provider_instructor_name: str | None = None
     provider_course_id: int | None = None

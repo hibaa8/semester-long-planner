@@ -1,4 +1,5 @@
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from hashlib import sha256
 from itertools import combinations
 from time import monotonic
@@ -7,12 +8,56 @@ from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
-from .preference_evidence import matches_interest, same_instructor, supports_style
+from .preference_evidence import matches_interest, review_supports_style, same_instructor
 from .programs import CORE_PREREQUISITES, needs_college_seminar_permission
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
 )
+
+NEW_YORK = ZoneInfo("America/New_York")
+
+
+def allowed_times(interval, profile):
+    start, end = interval.start.astimezone(NEW_YORK), interval.end.astimezone(NEW_YORK)
+    return (
+        start.weekday() not in profile.avoid_weekdays
+        and (profile.earliest_start is None or start.time() >= profile.earliest_start.replace(tzinfo=None))
+        and (profile.latest_end is None or end.time() <= profile.latest_end.replace(tzinfo=None))
+    )
+
+
+def section_excluded(section, profile):
+    return (any(section.course_id.upper().replace(" ", "") == code.upper().replace(" ", "")
+                for code in profile.excluded_courses)
+            or any(same_instructor(section.instructor, name) for name in profile.excluded_instructors))
+
+
+@dataclass(frozen=True)
+class RevisionFocus:
+    courses: tuple[str, ...] = ()
+    interests: tuple[str, ...] = ()
+    instructors: tuple[str, ...] = ()
+    styles: tuple[str, ...] = ()
+    excluded_candidate: str | None = None
+
+    def section_priority(self, section):
+        code = section.course_id.upper().replace(" ", "")
+        return sum(code == value.upper().replace(" ", "") for value in self.courses) + sum(
+            bool(matches_interest(section, value)) for value in self.interests
+        ) + sum(same_instructor(section.instructor, value) for value in self.instructors)
+
+    def missing(self, candidate, contexts):
+        sections = candidate.sections
+        codes = {s.course_id.upper().replace(" ", "") for s in sections}
+        return [
+            *(f"course {value}" for value in self.courses if value.upper().replace(" ", "") not in codes),
+            *(f"subject {value}" for value in self.interests if not any(matches_interest(s, value) for s in sections)),
+            *(f"professor {value}" for value in self.instructors if not any(same_instructor(s.instructor, value) for s in sections)),
+            *(f"review evidence for {value}" for value in self.styles
+              if not any(review_supports_style(review, value) for item in contexts for review in item.reviews)),
+            *(["a different schedule"] if candidate.id == self.excluded_candidate else []),
+        ]
 
 
 def requirement_assignment(requirements, completed, planned=()):
@@ -102,12 +147,15 @@ class PreferencesAgent:
 
 class SchedulingAgent:
     def generate(self, groups, request: PlanInput, *, limit=10, previous=(), use_load_target=False,
-                 requirements=()):
+                 requirements=(), focus=None):
         """Generate bounded hypotheses. The independent validator decides validity."""
         start = monotonic()
         examined = 0
         preferred_order = {section.id for section in previous}
-        groups = sorted(groups, key=lambda group: not any(s.id in preferred_order for s in group))
+        groups = sorted(groups, key=lambda group: (
+            -max(map(focus.section_priority, group)) if focus else 0,
+            not any(s.id in preferred_order for s in group),
+        ))
         bundles = []
         for group in groups:
             by_id = {section.id: section for section in group}
@@ -126,6 +174,7 @@ class SchedulingAgent:
                     choices[tuple(s.id for s in bundle)] = bundle
             choices = sorted(choices.values(), key=lambda bundle: (
                 any(s.status != "open" for s in bundle),
+                -max(map(focus.section_priority, bundle)) if focus else 0,
                 not any(s.id in preferred_order for s in bundle),
                 not any(same_instructor(s.instructor, name) for s in bundle
                         for name in request.profile.preferred_instructors),
@@ -248,6 +297,8 @@ class Validator:
         section_ids = {s.id for s in candidate.sections}
         intervals = []
         for section in candidate.sections:
+            if section_excluded(section, request.profile):
+                codes.add("EXCLUDED_COURSE_OR_INSTRUCTOR")
             if needs_college_seminar_permission(section.course_id):
                 codes.add("INSTRUCTOR_PERMISSION_UNVERIFIED")
             if request.profile.major.startswith("CC-") and not set(
@@ -266,11 +317,7 @@ class Validator:
                 codes.add("MEETING_TIME_UNKNOWN")
             else:
                 intervals.extend(section.meetings)
-        earliest = request.profile.earliest_start
-        if earliest and any(
-            interval.start.astimezone(ZoneInfo("America/New_York")).time() < earliest.replace(tzinfo=None)
-            for interval in intervals
-        ):
+        if any(not allowed_times(interval, request.profile) for interval in intervals):
             codes.add("HARD_CONSTRAINT_VIOLATION")
         if any(a.overlaps(b) for a, b in combinations(intervals, 2)):
             codes.add("SECTION_TIME_CONFLICT")
@@ -296,7 +343,11 @@ class TeacherAgent:
             by_section[review.section_id].append(review)
         return {
             candidate.id: [
-                ReviewContext(section_id=section.id, reviews=by_section[section.id])
+                ReviewContext(section_id=section.id, reviews=[
+                    review for review in by_section[section.id]
+                    if (not review.provider_course_code or review.provider_course_code == section.course_id)
+                    and (not review.provider_instructor_name or same_instructor(section.instructor, review.provider_instructor_name))
+                ])
                 for section in candidate.sections
             ]
             for candidate in candidates
@@ -386,7 +437,7 @@ class EvaluationAgent:
             rationale.append("Preferred professors on this schedule: " + (", ".join(sorted(named_matches)) or "none") + ".")
         if request.profile.preferred_teaching_styles:
             styles = request.profile.preferred_teaching_styles
-            matched_styles = [style for style in styles if any(supports_style(r.summary, style) for r in reviews)]
+            matched_styles = [style for style in styles if any(review_supports_style(r, style) for r in reviews)]
             if matched_styles:
                 instructor_signals.append(len(matched_styles) / len(styles))
                 rationale.append("Teaching styles supported by matched reviews: " + ", ".join(matched_styles) + ".")
@@ -432,9 +483,11 @@ class EvaluationAgent:
                                components=components, citations=list(citations.values()), rationale=rationale,
                                instructor_coverage=len(section_fit) / len(candidate.sections))
 
-    def choose(self, valid, contexts, request, snapshot, previous=()):
+    def choose(self, valid, contexts, request, snapshot, previous=(), *, focus=None):
         old_courses = {s.course_id for s in previous}
         old_sections = {s.id for s in previous}
+        missing = {candidate.id: len(focus.missing(candidate, contexts[candidate.id])) if focus else 0
+                   for candidate in valid}
 
         def key(result):
             candidate = result.candidate
@@ -443,19 +496,21 @@ class EvaluationAgent:
             core_advance = any(source.id.startswith("cc-core-") for source in result.citations)
             progress_tier = 0 if degree_advance else 1 if core_advance else 2
             if not previous:
-                return 0, 0, progress_tier, -result.score, candidate.id
+                return missing[candidate.id], 0, 0, progress_tier, -result.score, candidate.id
             courses = {s.course_id for s in candidate.sections}
             sections = {s.id for s in candidate.sections}
-            return len(old_courses ^ courses), len(old_sections ^ sections), progress_tier, -result.score, candidate.id
+            return missing[candidate.id], len(old_courses ^ courses), len(old_sections ^ sections), progress_tier, -result.score, candidate.id
 
         with span("tool", "Score and compare feasible candidates") as details:
             scored = [self.score(candidate, contexts[candidate.id], request, snapshot) for candidate in valid]
             ranked = sorted(scored, key=key)
             winner, *alternatives = ranked
             for item in alternatives:
-                if key(item)[:2] > key(winner)[:2]:
+                if key(item)[0] > key(winner)[0]:
+                    explanation = "Matches fewer of the requested schedule changes."
+                elif key(item)[1:3] > key(winner)[1:3]:
                     explanation = "Would change more of the current schedule."
-                elif key(item)[2] > key(winner)[2]:
+                elif key(item)[3] > key(winner)[3]:
                     explanation = "The recommended schedule advances more directly toward the published degree requirements."
                 elif item.score < winner.score:
                     comparable = [name for name in RUBRIC if item.components.get(name) is not None
@@ -484,13 +539,13 @@ class PlanningWorkflow:
         self.teacher = TeacherAgent()
         self.evaluation = EvaluationAgent()
 
-    def run(self, request: PlanInput, snapshot: TermSnapshot, previous=()):
-        prepared = self.prepare(request, snapshot, previous)
+    def run(self, request: PlanInput, snapshot: TermSnapshot, previous=(), *, focus=None):
+        prepared = self.prepare(request, snapshot, previous, focus=focus)
         if isinstance(prepared, Blocked):
             return prepared
-        return self.finish(request, snapshot, prepared, previous)
+        return self.finish(request, snapshot, prepared, previous, focus=focus)
 
-    def prepare(self, request, snapshot, previous=()):
+    def prepare(self, request, snapshot, previous=(), *, focus=None):
         if (request.term, request.profile.major) != (snapshot.term, snapshot.major):
             return Blocked(codes=["SNAPSHOT_UNAVAILABLE"], message="This major and term have no available snapshot.")
         with span("agent", "Preferences Agent", context={
@@ -515,17 +570,14 @@ class PlanningWorkflow:
                 with span("tool", "Find open, eligible sections") as details:
                     completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
                     original = sum(map(len, groups))
-                    earliest = request.profile.earliest_start
-                    zone = ZoneInfo("America/New_York")
-
                     def available(section):
-                        if earliest and any(m.start.astimezone(zone).time() < earliest.replace(tzinfo=None)
-                                            for m in section.meetings):
+                        if any(not allowed_times(m, request.profile) for m in section.meetings):
                             return False
                         return not any(m.overlaps(block) for m in section.meetings for block in request.busy_blocks)
 
                     groups = [
                         [s for s in group if s.course_id not in completed and s.status == "open"
+                         and not section_excluded(s, request.profile)
                          and s.meetings is not None and s.prerequisites is not None
                          and (not s.prerequisites or any(set(option) <= completed for option in s.prerequisites))
                          and not needs_college_seminar_permission(s.course_id)
@@ -539,7 +591,7 @@ class PlanningWorkflow:
             with span("tool", "Generate bounded section combinations") as details:
                 candidates, limited = self.scheduling.generate(groups, request, previous=previous,
                                                                use_load_target=not snapshot.demo,
-                                                               requirements=snapshot.requirements)
+                                                               requirements=snapshot.requirements, focus=focus)
                 details.update(candidate_ids=[c.id for c in candidates], search_limited=limited)
             shapes = ", ".join(f"{count_courses(c.sections)} courses/{c.credits:g} credits" for c in candidates)
             agent["summary"] = (
@@ -578,23 +630,40 @@ class PlanningWorkflow:
                                     if limited else "No valid schedule matches these inputs."))
         return candidates, valid, limited, rejected
 
-    def revisit(self, request, snapshot, current):
-        candidates = [current.recommended.candidate, *(item.candidate for item in current.alternatives),
-                      *(item.candidate for item in current.rejected if item.candidate)]
+    def revisit(self, request, snapshot, current, *, focus=None, earlier=()):
+        unique = {}
+        for run in (current, *earlier):
+            for item in (run.recommended, *run.alternatives, *run.rejected):
+                if item.candidate:
+                    unique.setdefault(item.candidate.id, item.candidate)
+        candidates = list(unique.values())
         previous = current.recommended.candidate.sections
         with span("validator", "Validator · review existing candidates") as details:
             valid, rejected = self.validator.filter(candidates, request, snapshot)
             details.update(checked=len(candidates), eligible=len(valid),
                            summary=f"Rechecked {len(candidates)} existing schedules against the updated request. "
-                                   f"{len(valid)} passed all checks, including the updated course or timing preference.")
+                                   f"{len(valid)} passed the updated hard constraints.")
         if not valid:
             return None
-        result = self.finish(request, snapshot, (candidates, valid, current.search_limited, rejected), previous)
+        if focus:
+            with span("skill", "Match requested changes in existing schedules") as details:
+                evidence = self.teacher.enrich(valid, snapshot)
+                matches = sum(not focus.missing(candidate, evidence[candidate.id]) for candidate in valid)
+                details["matching_candidates"] = matches
+                details["summary"] = f"{matches} valid existing schedules matched the requested changes."
+            if not matches:
+                return None
+        result = self.finish(request, snapshot, (candidates, valid, current.search_limited, rejected), previous, focus=focus)
+        note = (
+            "Revalidated existing alternatives. Your current schedule already matches the request."
+            if result.recommended.candidate.id == current.recommended.candidate.id
+            else "Revalidated existing alternatives and ranked the matches with the Evaluation Agent."
+        )
         return result.model_copy(update={
-            "revision_note": "Revalidated existing alternatives and ranked the matches with the Evaluation Agent.",
+            "revision_note": note,
         })
 
-    def finish(self, request, snapshot, prepared, previous=()):
+    def finish(self, request, snapshot, prepared, previous=(), *, focus=None):
         candidates, valid, limited, rejected = prepared
         with span("agent", "Teacher Agent", context={"candidate_ids": [c.id for c in valid]}) as agent, span("tool", "Attach snapshot review evidence") as details:
             contexts = self.teacher.enrich(valid, snapshot)
@@ -610,7 +679,7 @@ class PlanningWorkflow:
         with span("agent", "Evaluation Agent", context={"candidate_ids": [c.id for c in valid]}) as agent, span(
             "skill", "Select best feasible schedule"
         ):
-            winner, alternatives = self.evaluation.choose(valid, contexts, request, snapshot, previous)
+            winner, alternatives = self.evaluation.choose(valid, contexts, request, snapshot, previous, focus=focus)
             factors = ", ".join(f"{name.replace('_', ' ')} {value:.0%}" if value is not None
                                 else f"{name.replace('_', ' ')} unavailable" for name, value in winner.components.items())
             classes = ", ".join(f"{s.course_id} with {s.instructor or 'instructor pending'}" for s in winner.candidate.sections)

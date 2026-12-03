@@ -76,3 +76,7 @@ def supports_style(summary, style):
         if any(f" {alias} " in text for alias in aliases):
             return True
     return False
+
+
+def review_supports_style(review, style):
+    return any(supports_style(value, style) for value in [*review.teaching_styles, review.summary])

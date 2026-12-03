@@ -14,21 +14,28 @@ from .course_load import count_courses
 from .programs import COLLEGE_PROGRAMS
 from .tracing import span
 from .schema import Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot
+from .sources import COURSE
 
 
 NEW_PLAN = re.compile(
     r"\b(?:new schedule|next (?:term|semester)|(?:build|make|create|plan) (?:a |my |the )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
+FRESH_PLAN = re.compile(r"\b(?:new schedule|next (?:term|semester)|from scratch|start over)\b", re.I)
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"
-    r"|what classes (?:are|do|on)|who teaches|why (?:was|were|is)|workload|hardest|calendar|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
+    r"|what classes (?:are|do|on)|next class|upcoming classes|who teaches|why (?:was|were|is)|workload|hardest|calendar|deadline[s]?|due|office hours|course load|repair|drop|swap|replace|email|assignment[s]?)\b"
 )
 
 
 TERM = re.compile(r"\b(?:(spring|summer|fall)\s+(20\d{2})|(20\d{2})[-\s]+(spring|summer|fall))\b", re.I)
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+ANOTHER_SCHEDULE = re.compile(r"\b(?:another|different|alternative) (?:schedule|plan)\b", re.I)
+REVISION_LIST_FIELDS = ("interests", "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
+                        "excluded_courses", "excluded_instructors")
+REVISION_FIELDS = (*REVISION_LIST_FIELDS, "course_count", "min_credits", "max_credits",
+                   "earliest_start", "latest_end", "avoid_weekdays")
 
 
 def requested_term(message):
@@ -70,8 +77,59 @@ def requested_earliest_start(message):
     return None
 
 
+def local_schedule_changes(message, candidate=None):
+    if re.search(r"\b(?:email|calendar|deadline|when|why|who)\b", message, re.I) or re.search(
+        r"\b(?:do not|don't|would not|wouldn't)\s+(?:want to\s+)?(?:add|drop|remove|change|prefer)\b", message, re.I
+    ):
+        return {}
+    fields = {"course_count": requested_course_count(message, candidate),
+              "earliest_start": requested_earliest_start(message)}
+    end = re.search(r"\b(?:end by|finish by|no (?:classes|courses) after)\s+"
+                    r"(1[0-2]|[1-9])(?::([0-5]\d))?\s*(am|pm)\b", message, re.I)
+    if end:
+        fields["latest_end"] = time(int(end[1]) % 12 + (12 if end[3].lower() == "pm" else 0), int(end[2] or 0))
+    days = re.search(r"\b(?:avoid|no (?:classes|courses) on|keep)\s+([a-z ,]+?)(?=\s+free\b|[.;!?]|$)",
+                     message, re.I)
+    if days:
+        blocked = [i for i, day in enumerate(DAYS) if re.search(rf"\b{day}s?\b", days[1], re.I)]
+        if blocked:
+            fields["avoid_weekdays"] = blocked
+    cap = re.search(r"\b(?:at most|no more than|max(?:imum)?(?: of)?)\s+(\d+(?:\.\d+)?)\s+credits\b", message, re.I)
+    if cap:
+        fields["max_credits"] = float(cap[1])
+    courses = [f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(message.upper())]
+    listed = {section.course_id for section in candidate.sections} if candidate else set()
+    if courses and re.search(r"\b(?:avoid|exclude|drop|remove|not to take)\b", message, re.I):
+        fields["excluded_courses"] = list(dict.fromkeys(courses))
+        if candidate and listed.intersection(courses) and re.search(r"\b(?:drop|remove)\b", message, re.I):
+            fields["course_count"] = count_courses(candidate.sections) - len(listed.intersection(courses))
+    elif courses and re.search(r"\b(?:add|include|take|prefer|want)\b", message, re.I):
+        fields["preferred_courses"] = list(dict.fromkeys(courses))
+        if candidate and set(courses) - listed and re.search(r"\badd\b", message, re.I):
+            fields["course_count"] = count_courses(candidate.sections) + len(set(courses) - listed)
+    name = re.search(r"\b(?:professor|prof\.)\s+([\w'-]+(?:\s+[\w'-]+){1,3}?)(?=\s+(?:and|for|if|please)\b|[.,!?]|$)",
+                     message, re.I)
+    if name and re.search(r"\b(?:avoid|exclude|not to take)\b", message, re.I):
+        fields["excluded_instructors"] = [name[1]]
+    elif name and re.search(r"\b(?:prefer|want|with|take)\b", message, re.I):
+        fields["preferred_instructors"] = [name[1]]
+    style = re.search(r"\b(?:discussion[- ]based|hands[- ]on|project[- ]based|lecture[- ]based|clear explanations)\b",
+                      message, re.I)
+    if style and re.search(r"\b(?:prefer|want|like|with)\b", message, re.I):
+        fields["preferred_teaching_styles"] = [style[0]]
+    interest = re.search(r"\b(?:interested in|focus(?:ed)? on|courses? (?:in|about)|classes? (?:in|about)|more)\s+"
+                         r"([\w -]+?)(?=\s+(?:and|with|please)\b|[.,!?]|$)", message, re.I)
+    if not interest and not any(fields.values()):
+        interest = re.search(r"\b(?:i(?:'d| would)? prefer)\s+([\w -]+?)(?:\s+(?:classes|courses))?[.!?]?$", message, re.I)
+    if (interest and not name and not style and not courses
+            and re.search(r"\b(?:prefer|want|add|interested|focus|more)\b", message, re.I)
+            and not set(interest[1].casefold().split()) <= {"classes", "courses"}):
+        fields["interests"] = [interest[1].strip()]
+    return {field: value for field, value in fields.items() if value is not None}
+
+
 class ChatIntent(StrictModel):
-    action: Literal["planning", "policy", "semester", "unsupported"]
+    action: Literal["planning", "revise", "policy", "semester", "unsupported"]
     policy_ids: list[str]
     major: str | None
     term: str | None
@@ -85,6 +143,12 @@ class ChatIntent(StrictModel):
     preferred_courses: list[str] | None
     preferred_instructors: list[str] | None
     preferred_teaching_styles: list[str] | None
+    excluded_courses: list[str] | None = None
+    excluded_instructors: list[str] | None = None
+    course_count: int | None = None
+    earliest_start: time | None = None
+    latest_end: time | None = None
+    avoid_weekdays: list[int] | None = None
 
 
 class SemesterAgent:
@@ -120,19 +184,37 @@ class SemesterAgent:
                 (item.event for item in events if item.event.kind == kind),
                 key=lambda item: (item.when is None, item.when.start if item.when else None),
             )
-            if kind == "deadline" and "this week" in query:
-                local_date = datetime.now(ZoneInfo("America/New_York")).date()
+            zone = ZoneInfo("America/New_York")
+            local_date = datetime.now(zone).date()
+            if "this week" in query or "next week" in query:
                 monday = local_date - timedelta(days=local_date.weekday())
-                sunday = monday + timedelta(days=6)
+                if "next week" in query:
+                    monday += timedelta(days=7)
                 items = [item for item in items if item.when and monday <= item.when.start.astimezone(
-                    ZoneInfo("America/New_York")
-                ).date() <= sunday]
+                    zone
+                ).date() <= monday + timedelta(days=6)]
+            elif "upcoming" in query or "next deadline" in query:
+                items = [item for item in items if item.when and item.when.start.astimezone(zone).date() >= local_date]
             lines = [f"{item.title} · {item.when.start.isoformat()}" if item.when else item.title
                      for item in items[:12]]
-            return Message(message="\n".join(lines) if lines else "There are no saved items of that type.")
+            return Message(message="\n".join(lines) if lines else "There are no saved items of that type for the requested time.")
         if plan and (MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
             recommendation = plan.recommended
             candidate = recommendation.candidate
+            if re.search(r"\b(?:next class|upcoming classes|tomorrow|today)\b", query):
+                zone = ZoneInfo("America/New_York")
+                now = datetime.now(zone)
+                meetings = sorted((meeting.start.astimezone(zone), section.title)
+                                  for section in candidate.sections for meeting in section.meetings or [])
+                if "tomorrow" in query or "today" in query:
+                    day = now.date() + timedelta(days=int("tomorrow" in query))
+                    meetings = [(start, title) for start, title in meetings if start.date() == day]
+                else:
+                    meetings = [(start, title) for start, title in meetings if start >= now]
+                limit = 1 if "next class" in query else 6
+                lines = [f"{start:%a, %b %d at %-I:%M %p} ET · {title}" for start, title in meetings[:limit]]
+                return Message(message="\n".join(lines) if lines else "No listed meetings for the requested time.",
+                               citations=recommendation.citations)
             day = next((day for day in DAYS if re.search(rf"\b{day}s?\b", query)), None)
             if day:
                 zone = ZoneInfo("America/New_York")
@@ -225,9 +307,13 @@ class ChatRouter:
             query = message.casefold()
             # An existing-schedule request should not enter intake, even if the model
             # mistakes a mention of a course or schedule for a new planning request.
-            if NEW_PLAN.search(query):
+            if intent.action == "unsupported":
+                pass
+            elif has_selected_plan and ANOTHER_SCHEDULE.search(query) and not requested_term(message):
+                intent = intent.model_copy(update={"action": "revise"})
+            elif NEW_PLAN.search(query) and (intent.action != "revise" or FRESH_PLAN.search(query)):
                 intent = intent.model_copy(update={"action": "planning"})
-            elif MANAGE_PLAN.search(query) and intent.action in {"planning", "unsupported"}:
+            elif MANAGE_PLAN.search(query) and intent.action == "planning":
                 intent = intent.model_copy(update={"action": "semester"})
                 decision["route_reason"] = "existing_schedule_request"
             decision["route"] = intent.action
@@ -239,8 +325,11 @@ class ChatRouter:
 
     def _offline_intent(self, message, snapshot, draft, has_selected_plan):
         query = message.casefold()
+        changes = local_schedule_changes(message)
         if NEW_PLAN.search(query):
             action = "planning"
+        elif has_selected_plan and (changes or ANOTHER_SCHEDULE.search(query)):
+            action = "revise"
         elif MANAGE_PLAN.search(query):
             action = "semester"
         elif draft or (not has_selected_plan and any(word in query for word in ("schedule", "courses", "classes"))):
@@ -261,6 +350,7 @@ class ChatRouter:
             "action": "policy" if matches else action, "policy_ids": matches,
             "year": year, "major": major,
             "term": requested_term(message),
+            **changes,
         })
 
     async def _classify(self, message, snapshot, draft, has_selected_plan):
@@ -273,6 +363,7 @@ class ChatRouter:
                 "Use null for unstated facts and [] only for an explicitly empty list. "
                 "For planning, capture explicitly preferred professor names in preferred_instructors and "
                 "teaching approaches in preferred_teaching_styles (e.g. discussion-based, hands-on, clear explanations). "
+                "Use excluded_courses and excluded_instructors for explicit requests to avoid named courses or professors. "
                 "Use SEAS-CS-BS for Columbia Engineering Computer Science BS, CC-PSYC-BA for Columbia College "
                 "Psychology, and CC-POLS-BA for Columbia College Political Science. "
                 "Normalize explicitly named terms to YYYY-spring, YYYY-summer, or YYYY-fall. "
@@ -282,6 +373,10 @@ class ChatRouter:
                 "impersonation, restricted Columbia or online material, credentials, or access bypasses are unsupported. "
                 "Use only public academic information and the student's own planner context. No external action is authorized here. "
                 "Route a request to build a new schedule or continue an unfinished intake to planning. "
+                "When an existing schedule is present, route requests to change that plan, add or remove a class, "
+                "try another schedule, or add preferences for subjects, specific course codes, professors, teaching styles, "
+                "credits, or days and times to revise. For an explicit count fill course_count. "
+                "Use 24-hour local times for earliest_start or latest_end, and integers Monday=0 to Sunday=6 for avoid_weekdays. "
                 "Route managing, reviewing or repairing courses already chosen, semester logistics, and academic email to semester. "
                 "A student can request semester help before saving courses in this app. "
                 "When a selected schedule exists, interpret ambiguous references to their schedule as semester. "

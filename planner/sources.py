@@ -13,7 +13,7 @@ import httpx
 
 from .directory import directory_rows, merge_directory
 from .guardrails import public_evidence_get
-from .preference_evidence import normalized_name, same_instructor
+from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
 from .programs import (COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, CORE, CORE_COURSES,
                        PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules, college_rules)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
@@ -400,10 +400,12 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                     ) == code:
                         reviews[row["review_id"]] = row
             result = []
-            for review in list(reviews.values())[:per_pair_limit]:
+            latest = sorted(reviews.values(), key=lambda review: str(review.get("submission_date") or ""), reverse=True)
+            for review in latest[:per_pair_limit]:
                 review_id = review["review_id"]
                 course_id = review["course_header"]["course_id"]
                 rating = review.get("rating")
+                content = " ".join(str(review.get("content") or "").split())
                 source = Citation(id=f"culpa-review:{review_id}", kind="review",
                                   title=f"CULPA review · {instructor} · {code}",
                                   url=f"{CULPA}/course/{quote(str(course_id))}")
@@ -420,7 +422,9 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                                          provider_course_id=course_id, provider_course_code=code,
                                          provider_published_on=published,
                                          fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
-                                         summary=" ".join(str(review.get("content") or "").split())[:140],
+                                         summary=content[:140],
+                                         teaching_styles=[style[0] for style in TEACHING_STYLES
+                                                          if supports_style(content, style[0])],
                                          heavy=workload_rating(review.get("workload")),
                                          workload=" ".join(str(review.get("workload") or "").split())[:180] or None))
             return result
@@ -445,7 +449,7 @@ class LivePlanner:
         self.stored = stored
         self.snapshots = {}
 
-    async def plan(self, request, snapshot=None, previous=()):
+    async def plan(self, request, snapshot=None, previous=(), *, focus=None):
         from time import monotonic
         from .schema import Blocked
 
@@ -468,14 +472,15 @@ class LivePlanner:
                         details["summary"] = snapshot.warnings[0] if snapshot.warnings else "Used the verified term snapshot."
                 except SourceUnavailable as exc:
                     return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
-            prepared = self.workflow.prepare(request, snapshot, previous)
+            prepared = self.workflow.prepare(request, snapshot, previous, focus=focus)
             if isinstance(prepared, Blocked):
                 return prepared, snapshot
             with span("agent", "Teacher Agent · live lookup") as agent:
                 sections = {s.id: s for candidate in prepared[1] for s in candidate.sections}
+                ranked_sections = sorted(sections.values(), key=focus.section_priority, reverse=True) if focus else sections.values()
                 try:
                     async with asyncio.timeout(12):
-                        reviews, warnings = await fetch_reviews(client, sections.values())
+                        reviews, warnings = await fetch_reviews(client, ranked_sections)
                 except TimeoutError:
                     reviews, warnings = [], ["CULPA lookup timed out. Missing instructor scores are shown as unavailable."]
                 with span("skill", "Normalize matched reviews") as details:
@@ -489,4 +494,4 @@ class LivePlanner:
                     "reviews": reviews,
                     "warnings": [*snapshot.warnings, *warnings],
                 })
-            return self.workflow.finish(request, snapshot, prepared, previous), snapshot
+            return self.workflow.finish(request, snapshot, prepared, previous, focus=focus), snapshot

@@ -36,6 +36,7 @@ class Conversation(StrictModel):
     profile: PlanInput | None = None
     revision: int = 0
     plan_id: UUID | None = None
+    prior_plan_ids: list[UUID] = Field(default_factory=list, max_length=4)
 
 
 class SQLiteStore:

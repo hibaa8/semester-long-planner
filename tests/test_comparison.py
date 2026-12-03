@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
 from planner.comparison import BlindJudgment, OneShotChoice
+from planner.fixture import demo_snapshot
 from test_planner import request
 
 
@@ -16,6 +18,46 @@ class ComparisonTests(TestCase):
         self.owner = uuid4()
         self.app.dependency_overrides[identity] = lambda: self.owner
         self.client = TestClient(self.app)
+
+    def test_reuses_an_alternative_for_a_new_professor_and_regenerates_for_an_unmatched_subject(self):
+        snapshot = demo_snapshot()
+        snapshot.sections = [
+            section.model_copy(update={"instructor": "EXAMPLE, JESSIE A"})
+            if section.id == "DEMO-CS1-B" else section for section in snapshot.sections
+        ]
+        app = create_app(snapshot=snapshot, router=ChatRouter(model=""))
+        app.dependency_overrides[identity] = lambda: self.owner
+        client = TestClient(app)
+
+        def chat(text, **context):
+            response = client.post("/v1/chat/messages", json={
+                "message": text, "client_message_id": str(uuid4()), **context,
+            })
+            self.assertEqual(response.status_code, 200)
+            report = client.get("/v1/traces/" + response.headers["X-Planner-Run-ID"]).json()
+            return response.json(), {step["name"] for step in report["steps"]}
+
+        inputs = request().model_dump(mode="json")
+        inputs["profile"]["max_credits"] = 18
+        initial, _ = chat("Plan my schedule", plan_input=inputs)
+        context = {"conversation_id": initial["conversation_id"]}
+        initial_ids = {item["candidate"]["id"] for item in initial["result"]["alternatives"]}
+        result, steps = chat("I prefer Professor Jessie Example.", **context)
+        self.assertIn("Revalidated existing alternatives", result["result"]["revision_note"])
+        self.assertIn(result["result"]["recommended"]["candidate"]["id"], initial_ids)
+        self.assertIn("DEMO-CS1-B", [s["id"] for s in result["result"]["recommended"]["candidate"]["sections"]])
+        self.assertNotIn("Scheduling Agent", steps)
+
+        result, steps = chat("I want to focus on marine biology.", **context)
+        self.assertIn("Scheduling Agent", steps)
+        self.assertIn("could not verify subject marine biology", result["result"]["revision_note"])
+        record = app.state.store.get("plans", self.owner, result["result"]["plan_id"])
+        self.assertEqual(record.inputs.profile.preferred_instructors, ["Jessie Example"])
+        self.assertCountEqual(record.inputs.profile.interests, ["systems", "marine biology"])
+        result, steps = chat("Avoid Professor Jessie Example.", **context)
+        self.assertIn("Revalidated existing alternatives", result["result"]["revision_note"])
+        self.assertNotIn("DEMO-CS1-B", [s["id"] for s in result["result"]["recommended"]["candidate"]["sections"]])
+        self.assertNotIn("Scheduling Agent", steps)
 
     def test_baseline_is_opt_in_and_judge_receives_blind_schedules(self):
         body = request().model_dump(mode="json")
@@ -74,6 +116,24 @@ class ComparisonTests(TestCase):
         different = chat("Plan my schedule for fall 2027.", **conversation)
         self.assertEqual(different["result"]["type"], "blocked")
         self.assertIn("SNAPSHOT_UNAVAILABLE", different["result"]["codes"])
+
+    def test_upcoming_deadlines_exclude_past_semester_items(self):
+        app = create_app(router=ChatRouter(model=""))
+        app.dependency_overrides[identity] = lambda: self.owner
+        client = TestClient(app)
+        now = datetime.now(timezone.utc)
+        for title, offset in (("Past deadline", -3), ("Future deadline", 3)):
+            start = now + timedelta(days=offset)
+            response = client.post("/v1/semester/events", json={
+                "idempotency_key": str(uuid4()), "kind": "deadline", "title": title, "details": "",
+                "when": {"start": start.isoformat(), "end": (start + timedelta(minutes=10)).isoformat()},
+            })
+            self.assertEqual(response.status_code, 200)
+        response = client.post("/v1/chat/messages", json={
+            "message": "What deadlines are coming up? Show upcoming deadlines.", "client_message_id": str(uuid4()),
+        })
+        self.assertIn("Future deadline", response.json()["result"]["message"])
+        self.assertNotIn("Past deadline", response.json()["result"]["message"])
 
 
     def test_revision_revalidates_alternatives_without_a_new_search(self):

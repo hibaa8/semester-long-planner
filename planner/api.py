@@ -20,7 +20,8 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import ChatRouter, PreferencesIntake, SemesterAgent, requested_course_count, requested_earliest_start, requested_term
+from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, ChatRouter, PreferencesIntake,
+                   SemesterAgent, local_schedule_changes, requested_term)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
@@ -34,7 +35,7 @@ from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews, normal
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
-from .workflow import PlanningWorkflow
+from .workflow import PlanningWorkflow, RevisionFocus
 
 
 logger = logging.getLogger(__name__)
@@ -639,6 +640,51 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             store.put("events", user, body.idempotency_key, response)
             return response
 
+    async def revise_plan(user, inputs, recent, current, prior_ids, focus):
+        try:
+            effective = await inputs_with_availability(user, inputs)
+        except CalendarUnavailable as exc:
+            return Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
+        source = recent.snapshot
+        earlier = []
+        reviews = {(review.section_id, review.source.id): review for review in source.reviews}
+        for plan_id in prior_ids:
+            record = store.get("plans", user, plan_id)
+            if record and record.snapshot.id == source.id:
+                earlier.append(record.result)
+                for review in record.snapshot.reviews:
+                    reviews.setdefault((review.section_id, review.source.id), review)
+        source = source.model_copy(update={"reviews": list(reviews.values())})
+        result = workflow.revisit(effective, source, current, focus=focus, earlier=earlier)
+        if result is not None:
+            return result, source
+        with span("skill", "Regenerate after existing candidates miss the preference"):
+            previous = current.recommended.candidate.sections
+            if live_planner:
+                result, source = await live_planner.plan(effective, previous=previous, focus=focus)
+            else:
+                result = workflow.run(effective, source, previous=previous, focus=focus)
+        if isinstance(result, ScheduleResult):
+            recommended = result.recommended
+            missing = focus.missing(recommended.candidate, recommended.instructor_context)
+            if "a different schedule" in missing:
+                return Blocked(codes=["NO_MATCHING_ALTERNATIVE"],
+                               message="The search did not find another valid schedule under the current constraints."), source
+            if missing:
+                result.revision_note = (
+                    "The planner searched again and found a valid schedule, but could not verify "
+                    + ", ".join(missing) + "."
+                )
+            else:
+                result.revision_note = "Existing candidates did not match the request. The planner built and verified new schedules."
+        elif result.type == "blocked" and any(code not in {"LIVE_CATALOG_UNAVAILABLE", "SNAPSHOT_UNAVAILABLE"}
+                                             for code in result.codes):
+            result.message = (
+                f"No verified schedule met the updated constraints within the "
+                f"{inputs.profile.max_credits:g}-credit cap. Review the search trace for the limiting checks."
+            )
+        return result, source
+
     @api.post("/v1/chat/messages")
     async def chat(body: ChatInput, user: Student) -> ChatResult:
         check_request_scope(body.message)
@@ -662,60 +708,68 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
                 details["has_schedule_context"] = recent is not None
             current = (recent.selected or recent.result) if recent else None
-            count = requested_course_count(body.message, current.recommended.candidate if current else None)
-            earliest = requested_earliest_start(body.message)
-            updates = {key: value for key, value in {"course_count": count, "earliest_start": earliest}.items()
-                       if value is not None}
-            if not (current and updates and not requested_term(body.message)):
-                try:
-                    intent = await router.classify(body.message, snapshot, conversation.draft,
-                                                   has_selected_plan=recent is not None)
-                except Exception as exc:
-                    logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
+            local_changes = local_schedule_changes(body.message, current.recommended.candidate if current else None)
+            try:
+                intent = await router.classify(body.message, snapshot, conversation.draft,
+                                               has_selected_plan=recent is not None)
+            except Exception as exc:
+                logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
+                if not current or not (local_changes or ANOTHER_SCHEDULE.search(body.message)):
                     raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
+                intent = await ChatRouter(model="").classify(body.message, snapshot, conversation.draft,
+                                                             has_selected_plan=True)
+            if intent.action in {"planning", "revise"}:
+                updates = intent.model_dump(include=set(REVISION_FIELDS), exclude_none=True)
+                for field, value in local_changes.items():
+                    if field not in REVISION_LIST_FIELDS or field not in updates:
+                        updates[field] = value
+            elif intent.action != "unsupported" and local_changes and current and not FRESH_PLAN.search(body.message):
+                # An explicit local constraint can disambiguate a reported semester route.
+                updates = local_changes
+                intent = intent.model_copy(update={"action": "revise"})
 
         current_recommendation = (recent.selected or recent.result) if recent else None
-        revision = current_recommendation is not None and bool(updates) and not requested_term(body.message)
+        requested = (requested_term(body.message) or intent.term) if intent else None
+        another = bool(intent and intent.action == "revise" and ANOTHER_SCHEDULE.search(body.message))
+        revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
+                        and (updates or another) and requested in (None, recent.inputs.term)
+                        and not FRESH_PLAN.search(body.message))
         if revision:
+            previous = current_recommendation.recommended.candidate
             count = updates.get("course_count")
-            preference = " and ".join(filter(None, [
-                f"{count} courses" if count is not None else None,
-                f"meetings at or after {earliest.strftime('%I:%M %p').lstrip('0')} ET" if earliest else None,
-            ]))
+            focus = RevisionFocus(
+                courses=tuple(updates.get("preferred_courses", [])), interests=tuple(updates.get("interests", [])),
+                instructors=tuple(updates.get("preferred_instructors", [])),
+                styles=tuple(updates.get("preferred_teaching_styles", [])),
+                excluded_candidate=previous.id if another else None,
+            )
             with span("agent", "Schedule revision triage") as details:
-                details["summary"] = (f"Routed the request for {preference} to the Validator. "
-                                      "Preserved the student's term, completed courses, credit cap and availability.")
+                details["updated_fields"] = sorted(updates)
+                details["summary"] = (
+                    "Checked the current plan and earlier candidates before scheduling again. "
+                    "Kept the existing profile and applied the requested changes."
+                )
+            profile_data = recent.inputs.profile.model_dump()
+            for field in (*REVISION_LIST_FIELDS, "avoid_weekdays"):
+                if updates.get(field):
+                    updates[field] = list(dict.fromkeys([*profile_data[field], *updates[field]]))
             if count is not None and not 1 <= count <= 10:
                 outcome = Blocked(codes=["INVALID_COURSE_COUNT"], message="Request between 1 and 10 academic courses.")
             else:
-                profile = recent.inputs.profile.model_copy(update=updates)
-                inputs = recent.inputs.model_copy(update={"profile": profile})
                 try:
-                    effective = await inputs_with_availability(user, inputs)
-                except CalendarUnavailable as exc:
-                    outcome, plan_source = Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
+                    profile = type(recent.inputs.profile).model_validate({**profile_data, **updates})
+                except ValueError:
+                    outcome = Blocked(codes=["INVALID_PREFERENCES"],
+                                      message="Check the requested credit limits, time window, and preference values.")
                 else:
-                    plan_source = recent.snapshot
-                    outcome = workflow.revisit(effective, plan_source, current_recommendation)
-                    if outcome is None:
-                        with span("skill", "Regenerate after existing candidates miss the preference") as details:
-                            details["updated_fields"] = sorted(updates)
-                            if live_planner:
-                                outcome, plan_source = await live_planner.plan(
-                                    effective, previous=current_recommendation.recommended.candidate.sections,
-                                )
-                            else:
-                                outcome = workflow.run(effective, plan_source,
-                                                       previous=current_recommendation.recommended.candidate.sections)
-                        if isinstance(outcome, ScheduleResult):
-                            outcome.revision_note = (
-                                "Existing candidates did not match the request. The planner built and verified new schedules."
-                            )
-                        else:
-                            outcome.message = (f"No verified schedule for {preference} was found under your "
-                                               f"{profile.max_credits:g}-credit cap and current constraints.")
+                    inputs = recent.inputs.model_copy(update={"profile": profile})
+                    outcome, plan_source = await revise_plan(user, inputs, recent, current_recommendation,
+                                                             conversation.prior_plan_ids, focus)
+        elif (intent and intent.action == "revise" and current_recommendation and not FRESH_PLAN.search(body.message)
+              and requested in (None, recent.inputs.term)):
+            outcome = Message(message="Tell me what to change, such as adding a course, choosing a professor, or keeping Fridays free.")
         elif intent is not None:
-            if intent.action == "planning" or updates:
+            if intent.action in {"planning", "revise"} or updates:
                 with span("agent", "Preferences Intake", context={"draft_fields_present": sorted(conversation.draft)}) as agent:
                     with span("tool", "Read saved planning profile") as details:
                         saved = await read_profile(user)
@@ -724,7 +778,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             "Read the saved planning profile and applied explicit chat overrides."
                             if saved is not None else "Collected term, degree program, course history and credit limits from intake."
                         )
-                    explicit = requested_term(body.message) or intent.term
+                    explicit = requested
                     if saved is not None:
                         outcome = saved.to_plan_input()
                         if outcome is None:
@@ -737,10 +791,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 fields = {"year", "completed_courses", "graduation_term", "interests", "goals",
                                           "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
                                           "min_credits", "max_credits"}
-                                changes = intent.model_dump(include=fields, exclude_none=True)
+                                changes = {**intent.model_dump(include=fields, exclude_none=True), **updates}
                                 try:
                                     profile = type(outcome.profile).model_validate({**outcome.profile.model_dump(), **changes})
-                                    profile = profile.model_copy(update=updates)
                                     inputs = outcome.model_copy(update={"term": explicit or saved.term, "profile": profile})
                                 except ValueError:
                                     outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
@@ -800,6 +853,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if inputs is not None:
                 persist_plan(user, inputs, outcome, plan_source)
                 if isinstance(outcome, ScheduleResult):
+                    if revision:
+                        previous_id = current_recommendation.plan_id
+                        conversation.prior_plan_ids = list(dict.fromkeys(
+                            [previous_id, *conversation.prior_plan_ids]
+                        ))[:4]
+                    else:
+                        conversation.prior_plan_ids = []
                     conversation.plan_id = outcome.plan_id
                     conversation.profile = inputs
                     conversation.draft = {}

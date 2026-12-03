@@ -124,7 +124,7 @@ class Sources(unittest.TestCase):
             index = int(path.rsplit("/", 1)[-1])
             review = {"course_header": {"course_code": f"COMS W100{index}", "course_id": index},
                       "review_id": 12 + index, "professor_header": person,
-                      "rating": 4, "content": "Clear lectures", "workload": "heavy workload"}
+                      "rating": 4, "content": "Background. " * 20 + "Clear lectures.", "workload": "heavy workload"}
             return httpx.Response(200, json={"reviews": [
                 review, {**review, "review_id": 100, "professor_header": {"professor_id": 2}},
             ]})
@@ -139,6 +139,8 @@ class Sources(unittest.TestCase):
         self.assertEqual(result.type, "schedule_result")
         self.assertFalse(result.demo)
         self.assertEqual(len(snapshot.reviews), 4)
+        self.assertTrue(all(r.teaching_styles == ["clear explanations"] for r in snapshot.reviews))
+        self.assertTrue(all(r.provider_instructor_name == "Example Instructor" for r in snapshot.reviews))
         self.assertAlmostEqual(result.recommended.components["instructor_fit"], .8)
         self.assertEqual(result.recommended.components["workload_balance"], 1.0)
         self.assertEqual(result.recommended.components["preference_match"], 1.0)
