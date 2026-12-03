@@ -3,6 +3,9 @@ from base64 import urlsafe_b64decode
 from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import json
 from uuid import uuid4
 
 from cryptography.fernet import Fernet
@@ -13,8 +16,9 @@ import unittest
 from planner.api import create_app, identity
 from planner.calendar import GoogleCalendar, SCOPE, TOKEN_URL, FREEBUSY_URL
 from planner.chat import ChatRouter
+from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
 from planner.schema import EmailDraft, PlanInput
-from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections
+from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for
 from planner.storage import SQLiteStore
 from planner.workflow import PlanningWorkflow
 
@@ -42,6 +46,46 @@ class Sources(unittest.TestCase):
         self.assertNotIn("2027-03-15", days)
         self.assertEqual(days[-1], "2027-05-03")
 
+    def test_directory_falls_back_on_auth_redirect_and_normalizes_meetings(self):
+        row = {"Term": "20271", "Course": "COMS1001W001", "CallNumber": "10001",
+               "EnrollmentStatus": "O", "TypeCode": "LC", "NumFixedUnits": "030",
+               "Instructor1Name": "INSTRUCTOR, EXAMPLE", "Meets1": "TR     11:40A-12:55PCHA CHANDLER"}
+        section = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))[0]
+        async def simulate():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda req: httpx.Response(302, headers={"location": "https://cas.columbia.edu/cas/login"})
+            )) as client:
+                return await directory_rows(client, "2027-spring")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "backup.json"
+            path.write_text(json.dumps([row, dict(row, Term="20263")]))
+            with patch.dict("os.environ", {"PLANNER_DIRECTORY_BACKUP": str(path)}):
+                rows, method, observed = asyncio.run(simulate())
+        self.assertEqual(method, "local_backup")
+        self.assertIsNotNone(observed)
+        self.assertEqual(rows, [row])
+        updated = merge_directory([section], rows, "2027-spring", meetings_for)[0]
+        self.assertEqual(updated.credits, 3)
+        self.assertEqual(updated.meetings[0].start.isoformat(), "2027-01-19T11:40:00-05:00")
+        self.assertEqual({meeting.start.weekday() for meeting in updated.meetings}, {1, 3})
+
+    def test_directory_live_json_is_preferred(self):
+        async def simulate():
+            async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json=[{"Term": "20271"}, {"Term": "20263"}])
+            )) as client:
+                return await directory_rows(client, "2027-spring")
+        rows, method, _ = asyncio.run(simulate())
+        self.assertEqual(method, "live_api")
+        self.assertEqual(rows, [{"Term": "20271"}])
+
+    def test_registration_distinguishes_advance_and_last_add(self):
+        with TestClient(create_app(router=ChatRouter(model=""))) as client:
+            response = client.get("/v1/registration/2027-spring").json()
+        self.assertEqual(response["advance_registration_start"], "2026-11-16")
+        self.assertEqual(response["advance_registration_end"], "2026-11-25")
+        self.assertEqual(response["change_of_program_deadline"], "2027-01-29")
+
     def test_live_teacher_enriches_only_validated_sections_with_matched_reviews(self):
         courses = {f"COMS W100{i}": i for i in range(1, 5)}
         pages = "".join(course(i, day) for i, day in enumerate(("M", "T", "W", "Th"), 1))
@@ -49,12 +93,14 @@ class Sources(unittest.TestCase):
         def respond(request):
             url = str(request.url)
             path = request.url.path
+            if url.startswith(DIRECTORY_URL):
+                return httpx.Response(302, headers={"location": "https://cas.columbia.edu/cas/login"})
             if url == PROGRAM:
                 return httpx.Response(200, text="""<h3>Computer Science Core</h3>
                     <table><tr><td class="codecol">COMS W1001</td></tr></table>""")
             if url == f"{BULLETIN}/computer-science/":
                 return httpx.Response(200, text=pages)
-            if url.startswith(BULLETIN):
+            if url.startswith(BULLETIN) or "bulletin.columbia.edu/columbia-college/" in url:
                 return httpx.Response(200, text="<html></html>")
             if path == "/api/course/search":
                 code = request.url.params["queryString"]
@@ -75,7 +121,8 @@ class Sources(unittest.TestCase):
             "min_credits": 12, "max_credits": 12, "preferred_courses": ["COMS W1001", "COMS W1002"],
         }, "workload_target": 4})
         planner = LivePlanner(PlanningWorkflow(), [], transport=httpx.MockTransport(respond))
-        result, snapshot = asyncio.run(planner.plan(inputs))
+        with patch.dict("os.environ", {"PLANNER_DIRECTORY_BACKUP": "/nonexistent/test-backup.json"}):
+            result, snapshot = asyncio.run(planner.plan(inputs))
         self.assertEqual(result.type, "schedule_result")
         self.assertFalse(result.demo)
         self.assertEqual(len(snapshot.reviews), 4)
