@@ -1,27 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
+import { api } from './api.js';
+import { AuthGate, SignOutButton } from './AuthGate.jsx';
+import ConnectionsPanel from './ConnectionsPanel.jsx';
+import EmailPanel from './EmailPanel.jsx';
 
-async function api(path, body, { method = "POST", raw = false, signal } = {}) {
-  const response = await fetch(path, body === undefined ? {} : {
-    method,
-    signal,
-    headers: { 'Content-Type': raw ? 'application/octet-stream' : 'application/json' },
-    body: raw ? body : JSON.stringify(body),
-  });
-  const content = await response.text();
-  let data;
-  try { data = JSON.parse(content); }
-  catch { data = { detail: content || 'The server returned an empty response.' }; }
-  const runId = response.headers.get('X-Planner-Run-ID');
-  if (!response.ok) {
-    const detail = Array.isArray(data.detail)
-      ? data.detail.map(item => `${item.loc?.slice(1).join('.')}: ${item.msg}`).join('; ')
-      : data.detail;
-    throw Object.assign(new Error(detail || 'The request failed.'), { runId });
-  }
-  return { data, runId };
-}
 
 function Metrics({ entries }) {
   return <dl className="metrics">{entries.map(([label, value]) =>
@@ -179,8 +163,9 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
   async function select() {
     setSaving(true);
     try {
+      const { data: current } = await api(`/v1/plans/${result.plan_id}`);
       const response = await api(`/v1/plans/${result.plan_id}/selection`, {
-        candidate_id: candidate.id, expected_revision: 0, idempotency_key: crypto.randomUUID(),
+        candidate_id: candidate.id, expected_revision: current.revision, idempotency_key: crypto.randomUUID(),
       });
       setNotice('Schedule selected. You can now ask about your saved courses.');
       setSaved(true);
@@ -636,6 +621,7 @@ function App() {
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
           onClick={() => { setConversation(null); setTurns([]); setSelectedPlan(null); }}>New chat</button>
+        <SignOutButton />
       </div>
     </header>
     {backendError && <p role="alert" className="error">{backendError}</p>}
@@ -678,6 +664,8 @@ function App() {
       </div>
       <aside className="sidebar" aria-label="Planning controls">
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
+        <ConnectionsPanel />
+        <EmailPanel />
         <details className="history">
           <summary>Recent runs</summary>
           <button type="button" className="text-button" onClick={refreshRuns}>Refresh runs</button>
@@ -692,4 +680,4 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<App />);
+createRoot(document.getElementById('root')).render(<AuthGate><App /></AuthGate>);
