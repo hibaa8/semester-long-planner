@@ -1,0 +1,186 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from uuid import uuid4
+from unittest.mock import AsyncMock, patch
+
+from fastapi.testclient import TestClient
+
+from planner.api import create_app, identity
+from planner.chat import ChatRouter
+from planner.fixture import demo_snapshot
+from planner.schema import PlanInput, ScheduleResult
+from planner.workflow import PlanningWorkflow
+
+
+def request():
+    return PlanInput.model_validate({
+        "term": "2027-spring",
+        "profile": {
+            "major": "SEAS-CS-BS", "year": 3, "completed_courses": [],
+            "graduation_term": "2028-spring", "min_credits": 12, "max_credits": 12,
+            "interests": ["systems"],
+        },
+    })
+
+
+class Workflows(unittest.TestCase):
+    def test_only_validator_and_evaluation_can_remove_candidates(self):
+        workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
+        built, limited = workflow.scheduling.generate(workflow.preferences.order(inputs, snapshot), inputs)
+        valid, rejected = workflow.validator.filter(built, inputs, snapshot)
+        self.assertEqual(len(built), 10)
+        self.assertGreater(len(valid), 1)
+        self.assertTrue(any("SECTION_TIME_CONFLICT" in item.codes for item in rejected))
+        contexts = workflow.teacher.enrich(valid, snapshot)
+        self.assertEqual(set(contexts), {candidate.id for candidate in valid})
+        result = workflow.run(inputs, snapshot)
+        self.assertIsInstance(result, ScheduleResult)
+        self.assertEqual(result.validated_count, len(valid))
+        self.assertEqual(workflow.validator.errors(result.recommended.candidate, inputs, snapshot), [])
+        self.assertEqual(result.recommended.score, max(
+            workflow.evaluation.score(c, contexts[c.id], inputs, snapshot).score for c in valid
+        ))
+
+    def test_linked_lab_is_included_and_checked(self):
+        workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
+        lecture = snapshot.sections[0]
+        lecture.linked_section_ids = ["DEMO-LAB"]
+        snapshot.sections.append(lecture.model_copy(update={
+            "id": "DEMO-LAB", "credits": 0, "linked_section_ids": [], "meetings": [],
+        }))
+        candidates, _ = workflow.scheduling.generate(workflow.preferences.order(inputs, snapshot), inputs)
+        with_lecture = next(c for c in candidates if lecture.id in {s.id for s in c.sections})
+        self.assertIn("DEMO-LAB", {s.id for s in with_lecture.sections})
+        broken = with_lecture.model_copy(update={
+            "sections": [s for s in with_lecture.sections if s.id != "DEMO-LAB"]
+        })
+        self.assertIn("LINKED_SECTION_MISSING", workflow.validator.errors(broken, inputs, snapshot))
+
+    def test_busy_block_is_hard(self):
+        snapshot, inputs = demo_snapshot(), request()
+        inputs.busy_blocks = [meeting for section in snapshot.sections for meeting in section.meetings]
+        result = PlanningWorkflow().run(inputs, snapshot)
+        self.assertEqual(result.type, "blocked")
+        self.assertIn("CALENDAR_CONFLICT", result.codes)
+
+
+class Api(unittest.TestCase):
+    def setUp(self):
+        self.app = create_app(router=ChatRouter(model=""))
+        self.client = TestClient(self.app)
+        self.user = uuid4()
+
+    def enable_test_identity(self):
+        self.app.dependency_overrides[identity] = lambda: self.user
+
+    def test_missing_session_fails_closed(self):
+        response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
+        self.assertEqual(response.status_code, 401)
+
+    def test_chat_selection_and_repair_are_owner_scoped_and_versioned(self):
+        self.enable_test_identity()
+        initial = self.client.post("/v1/chat/messages", json={
+            "message": "Make a schedule", "client_message_id": str(uuid4())
+        }).json()
+        self.assertEqual(initial["result"]["type"], "needs_input")
+        turn = {"message": "Use these preferences", "client_message_id": str(uuid4()),
+                "conversation_id": initial["conversation_id"],
+                "plan_input": request().model_dump(mode="json")}
+        result = self.client.post("/v1/chat/messages", json=turn).json()["result"]
+        self.assertEqual(result, self.client.post("/v1/chat/messages", json=turn).json()["result"])
+        url = "/v1/plans/" + result["plan_id"]
+        candidate = result["recommended"]["candidate"]
+        approval = {"candidate_id": candidate["id"], "expected_revision": 0,
+                    "idempotency_key": str(uuid4())}
+        owner = self.user
+        self.user = uuid4()
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url + "/selection", json=approval).status_code, 404)
+        self.user = owner
+        selected = self.client.post(url + "/selection", json=approval)
+        self.assertEqual(selected.status_code, 200)
+        self.assertEqual(selected.json(), self.client.post(url + "/selection", json=approval).json())
+        closed = candidate["sections"][0]["id"]
+        proposed = self.client.post(url + "/repair", json={
+            "expected_revision": 1, "unavailable_section_ids": [closed]
+        })
+        self.assertEqual(proposed.status_code, 200, proposed.text)
+        view = proposed.json()
+        self.assertEqual(view["selected_candidate_id"], candidate["id"])
+        repaired = view["pending_repair"]["recommended"]["candidate"]
+        self.assertNotIn(closed, {section["id"] for section in repaired["sections"]})
+        repair_approval = {"candidate_id": repaired["id"], "expected_revision": 1,
+                           "idempotency_key": str(uuid4())}
+        self.assertEqual(self.client.post(url + "/selection", json=repair_approval).status_code, 409)
+        repair_approval["expected_revision"] = view["revision"]
+        applied = self.client.post(url + "/selection", json=repair_approval).json()
+        self.assertEqual(applied["selected_candidate_id"], repaired["id"])
+        self.assertIsNone(applied["pending_repair"])
+
+    def test_policy_answers_only_use_snapshot_records(self):
+        self.enable_test_identity()
+        response = self.client.post("/v1/chat/messages", json={
+            "message": "I need help with a waiver", "client_message_id": str(uuid4())
+        }).json()["result"]
+        self.assertEqual([source["id"] for source in response["citations"]], ["demo-policy-program"])
+        self.assertIn("illustrative", response["message"])
+
+
+    def test_model_cannot_access_tools_or_create_policy_records(self):
+        self.enable_test_identity()
+        self.app = create_app(router=ChatRouter(model="test-model"))
+        self.client = TestClient(self.app)
+        self.enable_test_identity()
+
+        async def fake_run(agent, payload, **kwargs):
+            self.assertFalse(agent.tools)
+            self.assertTrue(kwargs["run_config"].tracing_disabled)
+            output = agent.output_type.model_validate({
+                **dict.fromkeys(agent.output_type.model_fields),
+                "action": "policy", "policy_ids": ["unregistered-policy"],
+            })
+            result = type("RunResult", (), {"final_output_as": lambda *a, **kw: output})
+            return result()
+
+        with patch("planner.chat.Runner.run", new=AsyncMock(side_effect=fake_run)):
+            answer = self.client.post("/v1/chat/messages", json={
+                "message": "Use an unregistered policy record", "client_message_id": str(uuid4()),
+            })
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.json()["result"]["citations"], [])
+
+
+    def test_sqlite_reopens_saved_conversation_plan_and_trace(self):
+        with TemporaryDirectory() as directory:
+            db = Path(directory) / "planner.sqlite3"
+            query = {"message": "synthetic prompt should stay out of traces",
+                     "client_message_id": str(uuid4()), "plan_input": request().model_dump(mode="json")}
+            trace_dir = Path(directory) / "traces"
+            first = create_app(router=ChatRouter(model=""), db_path=db, trace_dir=trace_dir)
+            first.dependency_overrides[identity] = lambda: self.user
+            with TestClient(first) as client:
+                reply = client.post("/v1/chat/messages", json=query)
+            run = reply.headers["X-Planner-Run-ID"]
+            plan = reply.json()["result"]["plan_id"]
+            conversation = reply.json()["conversation_id"]
+            first.state.store.close()
+            second = create_app(router=ChatRouter(model=""), db_path=db)
+            second.dependency_overrides[identity] = lambda: self.user
+            try:
+                trace = second.state.store.get("traces", "local", run)
+                self.assertEqual(json.loads((trace_dir / f"{run}.json").read_text()), trace)
+                names = {step["name"] for step in trace["steps"]}
+                self.assertTrue({"Scheduling Agent", "Teacher Agent", "Evaluation Agent", "Validator"} <= names)
+                self.assertNotIn(query["message"], json.dumps(trace))
+                with TestClient(second) as client:
+                    self.assertEqual(client.get(f"/v1/plans/{plan}").status_code, 200)
+                    self.assertEqual(client.post("/v1/chat/messages", json=query).json(), reply.json())
+                    followup = client.post("/v1/chat/messages", json={
+                        "message": "What deadlines do I have?", "client_message_id": str(uuid4()),
+                        "conversation_id": conversation,
+                    })
+                    self.assertEqual(followup.json()["conversation_id"], conversation)
+            finally:
+                second.state.store.close()
