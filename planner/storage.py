@@ -95,11 +95,11 @@ class SQLiteStore:
                 (kind, str(owner), str(record_id), payload),
             )
 
-    def for_owner(self, kind, owner):
+    def for_owner(self, kind, owner, *, limit=-1):
         with self.lock:
             rows = self.db.execute(
-                "SELECT data FROM records WHERE kind=? AND owner=? ORDER BY seq DESC",
-                (kind, str(owner)),
+                "SELECT data FROM records WHERE kind=? AND owner=? ORDER BY seq DESC LIMIT ?",
+                (kind, str(owner), limit),
             ).fetchall()
         return [self.adapters[kind].validate_json(row[0]) for row in rows]
 

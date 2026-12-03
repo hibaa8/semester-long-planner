@@ -85,7 +85,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     store = api.state.store = SQLiteStore(db_path)
     calendar = GoogleCalendar(store)
     gmail = GoogleOAuth(store, service="gmail")
-    Student = Annotated[UUID, Depends(identity)]
+    async def traced_identity(user: Annotated[UUID, Depends(identity)]) -> UUID:
+        trace = active_trace.get()
+        if trace is not None:
+            trace.owner = user
+        return user
+
+    Student = Annotated[UUID, Depends(traced_identity)]
     live_planner = LivePlanner(workflow, snapshot.policies) if use_live else None
 
     def plan_for(user, plan_id):
@@ -208,6 +214,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if dates is None:
             raise HTTPException(404, "No verified registration dates for this term.")
         return dates
+
+    @api.get("/v1/traces")
+    async def list_traces(user: Student):
+        return [
+            {key: report[key] for key in ("run_id", "operation", "started_at", "duration_ms", "http_status")}
+            for report in store.for_owner("traces", user, limit=25)
+        ]
+
+    @api.get("/v1/traces/{run_id}")
+    async def get_trace(run_id: UUID, user: Student):
+        report = store.get("traces", user, run_id)
+        if report is None:
+            raise HTTPException(404, "Trace not found.")
+        return report
 
     @api.get("/health")
     async def health():
@@ -360,7 +380,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
         if intent is not None:
             if intent.action == "planning":
-                with span("agent", "Preferences Agent"), span("skill", "Collect planning inputs") as details:
+                with span("agent", "Preferences Agent", context={"draft_fields_present": sorted(conversation.draft)}), span(
+                    "skill", "Collect planning inputs", context={"required_fields": list(intake.required)}
+                ) as details:
                     conversation.draft, outcome = intake.draft(intent, conversation.draft)
                     details["missing_fields"] = getattr(outcome, "fields", [])
                 if isinstance(outcome, PlanInput):
@@ -368,7 +390,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             elif intent.action == "unsupported":
                 outcome = Message(message="I can help with academic planning and semester logistics.")
             else:
-                with span("agent", "Semester Agent"):
+                with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}):
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
                         details.update(has_selected_plan=recent is not None, semester_items=len(events))
@@ -427,14 +449,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         try:
             response = await call_next(request)
             status = response.status_code
-            if status not in {401, 403, 404, 422}:
+            if trace.owner is not None and status not in {401, 403, 404, 422}:
                 response.headers["X-Planner-Run-ID"] = trace.run_id
             return response
         finally:
             active_trace.reset(token)
-            if status not in {401, 403, 404, 422}:
+            if trace.owner is not None and status not in {401, 403, 404, 422}:
                 report = trace.report(status)
-                store.put("traces", "local", trace.run_id, report)
+                store.put("traces", trace.owner, trace.run_id, report)
                 if trace_dir is not None:
                     try:
                         write_trace(trace_dir, report)

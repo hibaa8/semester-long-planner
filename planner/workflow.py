@@ -320,10 +320,17 @@ class PlanningWorkflow:
     def prepare(self, request, snapshot, previous=()):
         if (request.term, request.profile.major) != (snapshot.term, snapshot.major):
             return Blocked(codes=["SNAPSHOT_UNAVAILABLE"], message="This major and term have no available snapshot.")
-        with span("agent", "Preferences Agent"), span("skill", "Prioritize courses and requirements") as details:
+        with span("agent", "Preferences Agent", context={
+            "term": request.term, "major": request.profile.major, "snapshot_id": snapshot.id,
+            "profile_fields_present": sorted(request.profile.model_fields_set),
+            "requirement_ids": [rule.source.id for rule in snapshot.requirements],
+        }), span("skill", "Prioritize courses and requirements") as details:
             groups = self.preferences.order(request, snapshot)
             details["course_groups"] = len(groups)
-        with span("agent", "Scheduling Agent"):
+        with span("agent", "Scheduling Agent", context={
+            "snapshot_id": snapshot.id, "course_groups": len(groups),
+            "availability_block_count": len(request.busy_blocks), "repair": bool(previous),
+        }):
             if not snapshot.demo:
                 with span("tool", "Find open, eligible sections") as details:
                     completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
@@ -339,7 +346,10 @@ class PlanningWorkflow:
             with span("tool", "Generate bounded section combinations") as details:
                 candidates, limited = self.scheduling.generate(groups, request, previous=previous)
                 details.update(candidate_ids=[c.id for c in candidates], search_limited=limited)
-        with span("validator", "Validator"), span("tool", "Check hard schedule constraints") as details:
+        with span("validator", "Validator", context={"candidate_ids": [c.id for c in candidates]}), span(
+            "tool", "Check hard schedule constraints",
+            context={"checks": ["prerequisites", "credits", "section status", "linked sections", "overlaps", "availability"]},
+        ) as details:
             valid, rejected = self.validator.filter(candidates, request, snapshot)
             details.update(accepted_ids=[c.id for c in valid],
                            rejected=[item.model_dump() for item in rejected])
@@ -363,13 +373,13 @@ class PlanningWorkflow:
 
     def finish(self, request, snapshot, prepared, previous=()):
         candidates, valid, limited = prepared
-        with span("agent", "Teacher Agent"), span("tool", "Attach snapshot review evidence") as details:
+        with span("agent", "Teacher Agent", context={"candidate_ids": [c.id for c in valid]}), span("tool", "Attach snapshot review evidence") as details:
             contexts = self.teacher.enrich(valid, snapshot)
             details["coverage"] = {
                 id_: [review.source.id for item in evidence for review in item.reviews]
                 for id_, evidence in contexts.items()
             }
-        with span("agent", "Evaluation Agent"), span("skill", "Select best feasible schedule"):
+        with span("agent", "Evaluation Agent", context={"candidate_ids": [c.id for c in valid]}), span("skill", "Select best feasible schedule"):
             winner = self.evaluation.choose(valid, contexts, request, snapshot, previous)
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
                               demo=snapshot.demo, warnings=snapshot.warnings, generated_count=len(candidates),

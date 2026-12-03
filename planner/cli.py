@@ -101,7 +101,7 @@ def main():
         from .storage import SQLiteStore
         store = SQLiteStore(db_path)
         try:
-            trace = store.get("traces", "local", args.show_run)
+            trace = store.get("traces", LOCAL_USER, args.show_run) or store.get("traces", "local", args.show_run)
         finally:
             store.close()
         if trace is None:
@@ -155,7 +155,7 @@ def main():
                 response = client.post("/v1/chat/messages", json=body)
                 payload = response.json()
                 run_id = response.headers.get("X-Planner-Run-ID")
-                trace = api.state.store.get("traces", "local", run_id) if run_id else None
+                trace = api.state.store.get("traces", LOCAL_USER, run_id) if run_id else None
                 path = trace_file(trace_dir, run_id) if run_id else None
                 show(payload, trace, args.json, path if path and path.is_file() else None)
                 conversation = payload.get("conversation_id", conversation)

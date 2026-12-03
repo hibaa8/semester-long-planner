@@ -125,7 +125,11 @@ class ChatRouter:
     async def classify(self, message: str, snapshot: TermSnapshot, draft: dict, *,
                        has_selected_plan: bool = False) -> ChatIntent:
         with span("agent", "Planner Triage and Preferences", mode="openai" if self.model else "offline",
-                  has_selected_plan=has_selected_plan) as decision:
+                  context={
+                      "has_selected_plan": has_selected_plan,
+                      "draft_fields_present": sorted(draft),
+                      "policy_ids": [record.source.id for record in snapshot.policies],
+                  }) as decision:
             if self.model:
                 intent = await self._classify(message, snapshot, draft, has_selected_plan)
             else:

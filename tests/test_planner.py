@@ -132,7 +132,7 @@ class Api(unittest.TestCase):
                 "message": query, "client_message_id": str(uuid4()),
             })
             self.assertIn("Your saved plan totals", response.json()["result"]["message"])
-            trace = self.app.state.store.get("traces", "local", response.headers["X-Planner-Run-ID"])
+            trace = self.app.state.store.get("traces", self.user, response.headers["X-Planner-Run-ID"])
             stages = [step["name"] for step in trace["steps"] if step["kind"] == "agent"]
             self.assertEqual(stages, ["Planner Triage and Preferences", "Semester Agent"])
         response = self.client.post("/v1/chat/messages", json={
@@ -160,7 +160,7 @@ class Api(unittest.TestCase):
                 "client_message_id": str(uuid4()),
             })
         self.assertIn("no selected schedule", response.json()["result"]["message"])
-        trace = self.app.state.store.get("traces", "local", response.headers["X-Planner-Run-ID"])
+        trace = self.app.state.store.get("traces", self.user, response.headers["X-Planner-Run-ID"])
         triage = next(step for step in trace["steps"] if step["name"] == "Planner Triage and Preferences")
         self.assertEqual(triage["metadata"]["route"], "semester")
 
@@ -197,6 +197,19 @@ class Api(unittest.TestCase):
         self.assertEqual(answer.json()["result"]["citations"], [])
 
 
+    def test_trace_api_returns_recorded_context_to_owner_only(self):
+        self.enable_test_identity()
+        response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
+        run_id = response.headers["X-Planner-Run-ID"]
+        report = self.client.get(f"/v1/traces/{run_id}").json()
+        preferences = next(step for step in report["steps"] if step["name"] == "Preferences Agent")
+        self.assertEqual(preferences["context"]["term"], "2027-spring")
+        self.assertNotIn("completed_courses", preferences["context"])
+        self.assertEqual(self.client.get("/v1/traces").json()[0]["run_id"], run_id)
+        self.user = uuid4()
+        self.assertEqual(self.client.get(f"/v1/traces/{run_id}").status_code, 404)
+        self.assertEqual(self.client.get("/v1/traces").json(), [])
+
     def test_sqlite_reopens_saved_conversation_plan_and_trace(self):
         with TemporaryDirectory() as directory:
             db = Path(directory) / "planner.sqlite3"
@@ -214,7 +227,7 @@ class Api(unittest.TestCase):
             second = create_app(router=ChatRouter(model=""), db_path=db)
             second.dependency_overrides[identity] = lambda: self.user
             try:
-                trace = second.state.store.get("traces", "local", run)
+                trace = second.state.store.get("traces", self.user, run)
                 self.assertEqual(json.loads((trace_dir / f"{run}.json").read_text()), trace)
                 names = {step["name"] for step in trace["steps"]}
                 self.assertTrue({"Scheduling Agent", "Teacher Agent", "Evaluation Agent", "Validator"} <= names)

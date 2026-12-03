@@ -18,6 +18,7 @@ class RunTrace:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.started = perf_counter()
         self.steps = []
+        self.owner: UUID | None = None
 
     def report(self, status: int) -> dict:
         return {
@@ -31,7 +32,7 @@ class RunTrace:
 
 
 @contextmanager
-def span(kind: str, name: str, **metadata):
+def span(kind: str, name: str, *, context: dict | None = None, **metadata):
     trace = active_trace.get()
     if trace is None:
         yield {}
@@ -41,6 +42,8 @@ def span(kind: str, name: str, **metadata):
         "kind": kind, "name": name, "metadata": metadata,
         "offset_ms": round((perf_counter() - trace.started) * 1000, 2),
     }
+    if context is not None:
+        step["context"] = context
     trace.steps.append(step)
     token = active_span.set(step["id"])
     started = perf_counter()
