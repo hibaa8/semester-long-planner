@@ -310,19 +310,6 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         code, reviews, warnings = await reviews_for(course, instructor)
         return {"course_code": code, "reviews": reviews, "warnings": warnings}
 
-    @api.post("/v1/catalog/reviews/refresh")
-    async def refresh_reviews(request: Request, user: Student, course: Annotated[str, Query(max_length=30)],
-                              instructor: Annotated[str, Query(min_length=2, max_length=120)]):
-        require_catalog_writer(request)
-        code, reviews, warnings = await reviews_for(course, instructor)
-        if warnings and not reviews:
-            raise HTTPException(502, "CULPA could not be reached for this course and instructor.")
-        try:
-            saved = await run_in_threadpool(catalog.store_reviews, reviews)
-        except psycopg2.Error as exc:
-            raise HTTPException(503, "Review import could not complete.") from exc
-        return {"course_code": code, "stored": saved, "warnings": warnings}
-
     @api.get("/v1/profile")
     async def read_profile(user: Student) -> ProfileSettings | None:
         return store.get("profiles", user, "planning")

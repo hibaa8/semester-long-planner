@@ -3,12 +3,10 @@
 import argparse
 import asyncio
 from datetime import datetime, timezone
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
-from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 import psycopg2
@@ -105,99 +103,84 @@ class CatalogDatabase:
         return psycopg2.connect(self.dsn, **settings)
 
     def import_term(self, term, rows, source, observed_at):
-        codes = registrar_term(term)
+        code = registrar_term(term)
         payload = sorted((section_payload(row) for row in rows), key=lambda row: row[5])
-        if len({row[5] for row in payload}) != len(payload) or not payload:
-            raise ValueError("A catalog import must contain unique, nonempty call numbers.")
-        if any(str(row.get("Term")) != codes for row in rows):
+        if not payload or len({row[5] for row in payload}) != len(payload):
+            raise ValueError("A catalog refresh must contain unique, nonempty call numbers.")
+        if any(str(row.get("Term")) != code for row in rows):
             raise ValueError("The data contains sections from another term.")
-        digest = sha256(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-        id_ = str(uuid5(NAMESPACE_URL, f"planner-catalog/{codes}/{source}/{digest}"))
+        courses = {row[0]: tuple(row[:5]) for row in reversed(payload)}
+        classes = [(code, row[5], row[0], row[6], row[2], *row[7:19], Json(row[19]), Json(row[20]),
+                    *row[21:], source, observed_at) for row in payload]
         con = self.connect()
         try:
             with con, con.cursor() as cursor:
-                cursor.execute("insert into planner_catalog.terms(code) values (%s) on conflict do nothing", (codes,))
-                cursor.execute(
-                    """insert into planner_catalog.imports
-                       (id,term_code,source,observed_at,expected_rows,content_sha256)
-                       values (%s,%s,%s,%s,%s,%s) on conflict (id) do nothing""",
-                    (id_, codes, source, observed_at, len(payload), digest),
-                )
-                cursor.execute("select completed_at from planner_catalog.imports where id=%s for update", (id_,))
-                if cursor.fetchone()[0] is None:
-                    for index in range(0, len(payload), 500):
-                        cursor.execute("select planner_catalog.ingest_sections(%s,%s)",
-                                       (id_, Json(payload[index:index + 500])))
-                    cursor.execute("select count(*) from planner_catalog.sections where import_id=%s", (id_,))
-                    if cursor.fetchone()[0] != len(payload):
-                        raise RuntimeError("The stored section count did not match the source.")
-                    cursor.execute("update planner_catalog.imports set completed_at=now() where id=%s", (id_,))
+                # Serialize refreshes of the same term without a permanent imports table.
+                cursor.execute("select pg_advisory_xact_lock(522817, %s)", (int(code),))
+                cursor.execute("""select observed_at, source from planner.classes where term_code=%s
+                                  order by observed_at desc, source limit 1""", (code,))
+                previous = cursor.fetchone()
+                if previous and (previous[0] > observed_at or (
+                    previous[0] == observed_at and previous[1] == "live_api" and source == "local_backup"
+                )):
+                    return {"term": term, "source": source, "sections": 0, "skipped": "newer catalog present"}
+                execute_values(cursor, """insert into planner.courses
+                               (course_key,course_code,title,department_code,department_name) values %s
+                               on conflict (course_key) do nothing""",
+                               list(courses.values()), page_size=500)
+                # Retain rows referenced by saved schedules if a section disappears from the feed.
+                cursor.execute("update planner.classes set listed=false where term_code=%s and listed", (code,))
+                execute_values(cursor, """insert into planner.classes
+                    (term_code,call_number,course_key,section_code,title,campus,school,division,subterm,section_type,
+                     approval_code,enrollment_status,enrolled,capacity,credits,min_credits,max_credits,instructors,
+                     meeting_slots,exam_meeting,exam_date,source,observed_at)
+                    values %s on conflict (term_code,call_number) do update set
+                    course_key=excluded.course_key,section_code=excluded.section_code,title=excluded.title,
+                    campus=excluded.campus,school=excluded.school,division=excluded.division,subterm=excluded.subterm,
+                    section_type=excluded.section_type,approval_code=excluded.approval_code,
+                    enrollment_status=excluded.enrollment_status,enrolled=excluded.enrolled,capacity=excluded.capacity,
+                    credits=excluded.credits,min_credits=excluded.min_credits,max_credits=excluded.max_credits,
+                    instructors=excluded.instructors,meeting_slots=excluded.meeting_slots,exam_meeting=excluded.exam_meeting,
+                    exam_date=excluded.exam_date,source=excluded.source,observed_at=excluded.observed_at,listed=true""",
+                               classes, page_size=500)
+                cursor.execute("select count(*) from planner.classes where term_code=%s and listed", (code,))
+                if cursor.fetchone()[0] != len(payload):
+                    raise RuntimeError("The stored class count did not match the source.")
         finally:
             con.close()
-        return {"import_id": id_, "term": term, "source": source, "sections": len(payload)}
+        return {"term": term, "source": source, "sections": len(payload)}
 
     def latest_rows(self, term):
+        code = registrar_term(term)
         con = self.connect()
         try:
             with con, con.cursor() as cursor:
-                cursor.execute(
-                    """select id, observed_at from planner_catalog.imports
-                       where term_code=%s and completed_at is not null
-                       order by observed_at desc, completed_at desc limit 1""",
-                    (registrar_term(term),),
-                )
-                result = cursor.fetchone()
-                if not result:
-                    return [], None
-                import_id, observed = result
                 cursor.execute(
                     """select s.call_number, s.section_code, s.title, c.department_code, c.department_name,
                        s.campus, s.school, s.division, s.subterm, s.section_type, s.approval_code,
                        s.enrollment_status, s.enrolled, s.capacity, s.credits, s.min_credits, s.max_credits,
-                       s.instructors, s.meeting_slots, s.exam_meeting, s.exam_date
-                       from planner_catalog.sections s join planner_catalog.courses c using (course_key)
-                       where s.import_id=%s order by s.call_number""",
-                    (import_id,),
+                       s.instructors, s.meeting_slots, s.exam_meeting, s.exam_date, s.observed_at
+                       from planner.classes s join planner.courses c using (course_key)
+                       where s.term_code=%s and s.listed order by s.call_number""",
+                    (code,),
                 )
                 keys = ("CallNumber", "Course", "CourseTitle", "DepartmentCode", "DepartmentName",
                         "CampusCode", "SchoolCode", "DivisionCode", "SubtermCode", "TypeCode", "Approval",
                         "EnrollmentStatus", "NumEnrolled", "MaxSize", "NumFixedUnits", "MinUnits", "MaxUnits")
-                rows = []
+                rows, observed_at = [], None
                 for values in cursor:
                     row = dict(zip(keys, values))
-                    row["Term"] = registrar_term(term)
+                    row["Term"] = code
                     for key in ("NumFixedUnits", "MinUnits", "MaxUnits"):
                         row[key] = f"{int(row[key] * 10):03d}" if row[key] is not None else ""
                     row.update({f"Instructor{i}Name": value for i, value in enumerate(values[17], 1)})
                     row.update({f"Meets{i}": value for i, value in values[18].items()})
                     row.update(ExamMeet=values[19], ExamDate=values[20])
+                    observed_at = max(observed_at, values[21]) if observed_at else values[21]
                     rows.append(row)
-                return rows, observed
+                return rows, observed_at
         finally:
             con.close()
-
-    def store_reviews(self, reviews):
-        records = {r.source.id: r for r in reviews if r.provider_instructor_id and r.provider_course_id}
-        if not records:
-            return 0
-        instructors = {r.provider_instructor_id: r.provider_instructor_name for r in records.values()}
-        con = self.connect()
-        try:
-            with con, con.cursor() as cursor:
-                execute_values(cursor, """insert into planner_catalog.culpa_instructors(id,display_name) values %s
-                               on conflict(id) do update set display_name=excluded.display_name""",
-                               sorted(instructors.items()))
-                execute_values(cursor, """insert into planner_catalog.culpa_reviews
-                               (id,instructor_id,provider_course_id,course_code,rating,workload_class,published_on,source_url)
-                               values %s on conflict(id) do update set rating=excluded.rating,
-                               workload_class=excluded.workload_class,fetched_at=now()""",
-                               [(int(r.source.id.split(":")[1]), r.provider_instructor_id, r.provider_course_id,
-                                 r.provider_course_code, None if r.fit is None else round(r.fit * 5, 2),
-                                 None if r.heavy is None else "heavy" if r.heavy else "light",
-                                 r.provider_published_on, r.source.url) for r in records.values()])
-        finally:
-            con.close()
-        return len(records)
 
 
 def main():
