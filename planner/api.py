@@ -19,6 +19,7 @@ from .schema import (
     Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot,
 )
+from .registration import POLICY_RECORDS, REGISTRATION
 from .sources import LivePlanner
 from .storage import Conversation, PlanRecord, SQLiteStore
 from .tracing import RunTrace, active_trace, span, write_trace
@@ -77,7 +78,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     snapshot = snapshot or demo_snapshot()
     if use_live:
         snapshot = snapshot.model_copy(update={
-            "policies": [record for record in snapshot.policies if record.source.url],
+            "policies": [record for record in snapshot.policies if record.source.url] + POLICY_RECORDS,
         })
     router = router or ChatRouter()
     workflow, intake, semester = PlanningWorkflow(), PreferencesIntake(), SemesterAgent()
@@ -200,6 +201,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             finally:
                 store.put("email_drafts", user, draft.id, draft)
         return draft
+
+    @api.get("/v1/registration/{term}")
+    async def registration_dates(term: str):
+        dates = REGISTRATION.get(term)
+        if dates is None:
+            raise HTTPException(404, "No verified registration dates for this term.")
+        return dates
 
     @api.get("/health")
     async def health():
