@@ -124,3 +124,19 @@ Triage routes a request for a new schedule to Preferences. A request about manag
 | Semester | Read the selected schedule and saved items, explain course load, list deadlines and office hours, and cite verified policy. Separate structured backend routes save events, request repairs, draft with OpenAI, and send via Gmail after exact approval. | Grounded guidance, a saved item, a proposed repair, or a draft |
 
 The backend orchestrates handoffs through Python calls. Trace middleware starts and finishes each request trace, and spans capture stage and tool timing, rejection codes, evidence IDs, scores, and model token usage when available. These traces are application instrumentation. The roles currently have no SDK lifecycle hooks, registered SDK function tools, or SDK handoffs. The OpenAI intake and draft calls receive instructions and a typed output schema. Database writes, approved plan changes, and email sends stay under server control.
+
+## React test workspace
+
+From the repository root, install and build the frontend, then start the loopback test server.
+
+```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
+.venv/bin/python -m planner.webdev
+```
+
+Open [localhost:8000](http://127.0.0.1:8000). Click **Plan my schedule** to test intake, then **Load example** and **Generate schedule** to exercise the full planner. Select the recommendation to test subsequent Semester Agent questions about the saved plan. Use **View trace** under a response and expand a stage to inspect its recorded context and outputs. Recent runs persist after a refresh, and the JSON remains available under `traces/`.
+
+The local workspace uses demo data and offline chat routing by default. Start with `--live-catalog` for public Columbia and CULPA data, and add `--openai-chat` when you want submitted chat messages routed through OpenAI. The local server binds to loopback and uses a separate SQLite file, `.planner/web-test.sqlite3`. It does not require Supabase or enable Google connections. The main FastAPI server still requires normal authentication.
+
+The frontend reads `X-Planner-Run-ID` from each response and fetches `GET /v1/traces/{run_id}` for that signed-in user. `GET /v1/traces` returns the latest 25 runs for the same user. Trace context includes fields present, term and snapshot IDs, candidate IDs, and recorded checks. Raw prompts, profile values such as completed courses, credentials, and calendar events are not included. Earlier local trace files are still accessible through the terminal.
