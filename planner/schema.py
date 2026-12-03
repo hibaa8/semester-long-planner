@@ -45,7 +45,8 @@ class Profile(StrictModel):
     preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
     preferred_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
     preferred_teaching_styles: list[ShortText] = Field(default_factory=list, max_length=10)
-    preferred_workflow: WorkflowPreference | None = None
+    # Accept older saved profiles while omitting this retired setting from new output.
+    preferred_workflow: WorkflowPreference | None = Field(default=None, exclude=True)
     preferred_workload: WorkloadPreference | None = None
     excluded_courses: list[Code] = Field(default_factory=list, max_length=40)
     excluded_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
@@ -79,7 +80,8 @@ class ProfileSettings(StrictModel):
     year: int = Field(ge=1, le=8)
     max_credits: float = Field(ge=12, le=21)
     interests: list[ShortText] = Field(default_factory=list, max_length=20)
-    preferred_workflow: WorkflowPreference | None = None
+    # Accept older saved profiles while omitting this retired setting from new output.
+    preferred_workflow: WorkflowPreference | None = Field(default=None, exclude=True)
     preferred_workload: WorkloadPreference | None = None
     completed_course_codes: list[Code] = Field(default_factory=list, max_length=200)
 
@@ -98,7 +100,7 @@ class ProfileSettings(StrictModel):
         return PlanInput(term=self.term, profile=Profile(
             major=code, year=self.year, graduation_term=self.graduation_term,
             min_credits=12, max_credits=min(self.max_credits, 18) if college else self.max_credits, interests=self.interests,
-            preferred_workflow=self.preferred_workflow, preferred_workload=self.preferred_workload,
+            preferred_workload=self.preferred_workload,
             completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
         ))
 
@@ -152,7 +154,7 @@ class Review(StrictModel):
     summary: str
     workload: str | None = None
     teaching_styles: list[str] = Field(default_factory=list)
-    coursework: list[WorkflowPreference] = Field(default_factory=list)
+    coursework: list[WorkflowPreference] = Field(default_factory=list, exclude=True)
     provider_instructor_id: int | None = None
     provider_instructor_name: str | None = None
     provider_course_id: int | None = None

@@ -37,7 +37,7 @@ Scroll below chat to see the **One Shot prompt**. Once you have a planner schedu
 
 The localhost runner uses `.planner/web-test.sqlite3` for student data and a local test identity. The signed-in service uses Supabase Auth and the private Postgres `planner` schema. Use the localhost runner for development on your own machine.
 
-In the planning profile, **Preferred workflow** describes the work you want in your courses, such as projects or problem sets. **Preferred workload** sets a target for the mix of demanding courses. The recommendation's rubric shows both scores and explains how much evidence was available.
+In the planning profile, **Preferred workload** sets a target for the mix of demanding courses. The recommendation’s rubric shows the workload score and explains how much evidence was available.
 
 ### Run from Terminal
 

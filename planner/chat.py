@@ -14,7 +14,7 @@ from .course_load import count_courses
 from .programs import COLLEGE_PROGRAMS
 from .tracing import span
 from .schema import (Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
-                     WorkflowPreference, WorkloadPreference)
+                     WorkloadPreference)
 from .sources import COURSE
 
 
@@ -36,7 +36,7 @@ ANOTHER_SCHEDULE = re.compile(r"\b(?:another|different|alternative) (?:schedule|
 REVISION_LIST_FIELDS = ("interests", "preferred_courses", "preferred_instructors", "preferred_teaching_styles",
                         "excluded_courses", "excluded_instructors")
 REVISION_FIELDS = (*REVISION_LIST_FIELDS, "course_count", "min_credits", "max_credits",
-                   "earliest_start", "latest_end", "avoid_weekdays", "preferred_workflow", "preferred_workload")
+                   "earliest_start", "latest_end", "avoid_weekdays", "preferred_workload")
 
 
 def requested_term(message):
@@ -101,15 +101,6 @@ def local_schedule_changes(message, candidate=None):
     workload = re.search(r"\b(light(?:er)?|balanced|challenging)\s+(?:course load|workload)\b", message, re.I)
     if workload and re.search(r"\b(?:want|prefer|like|aim|keep)\b", message, re.I):
         fields["preferred_workload"] = workload[1].lower().replace("lighter", "light")
-    formats = (
-        ("projects", r"projects?|project[- ]based (?:classes|courses)"),
-        ("labs", r"labs?|programming assignments?"), ("problem_sets", r"problem sets?|psets"),
-        ("exams", r"exams?"), ("writing", r"essays?|papers?"), ("discussion", r"discussions?|presentations?"),
-    )
-    for key, pattern in formats:
-        if re.search(rf"\b(?:i prefer|i want|coursework with)\s+(?:(?:more|mostly)\s+)?(?:{pattern})\b", message, re.I):
-            fields["preferred_workflow"] = key
-            break
     courses = [f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(message.upper())]
     listed = {section.course_id for section in candidate.sections} if candidate else set()
     if courses and re.search(r"\b(?:avoid|exclude|drop|remove|not to take)\b", message, re.I):
@@ -128,13 +119,13 @@ def local_schedule_changes(message, candidate=None):
         fields["preferred_instructors"] = [name[1]]
     style = re.search(r"\b(?:discussion[- ]based|hands[- ]on|project[- ]based|lecture[- ]based|clear explanations)\b",
                       message, re.I)
-    if style and "preferred_workflow" not in fields and re.search(r"\b(?:prefer|want|like|with)\b", message, re.I):
+    if style and re.search(r"\b(?:prefer|want|like|with)\b", message, re.I):
         fields["preferred_teaching_styles"] = [style[0]]
     interest = re.search(r"\b(?:interested in|focus(?:ed)? on|courses? (?:in|about)|classes? (?:in|about)|more)\s+"
                          r"([\w -]+?)(?=\s+(?:and|with|please)\b|[.,!?]|$)", message, re.I)
     if not interest and not any(fields.values()):
         interest = re.search(r"\b(?:i(?:'d| would)? prefer)\s+([\w -]+?)(?:\s+(?:classes|courses))?[.!?]?$", message, re.I)
-    if (interest and not name and not style and not courses and "preferred_workflow" not in fields
+    if (interest and not name and not style and not courses
             and re.search(r"\b(?:prefer|want|add|interested|focus|more)\b", message, re.I)
             and not set(interest[1].casefold().split()) <= {"classes", "courses"}):
         fields["interests"] = [interest[1].strip()]
@@ -162,7 +153,6 @@ class ChatIntent(StrictModel):
     earliest_start: time | None = None
     latest_end: time | None = None
     avoid_weekdays: list[int] | None = None
-    preferred_workflow: WorkflowPreference | None = None
     preferred_workload: WorkloadPreference | None = None
 
 
@@ -378,7 +368,6 @@ class ChatRouter:
                 "Use null for unstated facts and [] only for an explicitly empty list. "
                 "For planning, capture explicitly preferred professor names in preferred_instructors and "
                 "teaching approaches in preferred_teaching_styles (e.g. discussion-based, hands-on, clear explanations). "
-                "Use preferred_workflow for coursework formats such as projects, labs, problem_sets, exams, writing, or discussion. "
                 "Use preferred_workload for explicitly light, balanced, or challenging academic workload. "
                 "Use excluded_courses and excluded_instructors for explicit requests to avoid named courses or professors. "
                 "Use SEAS-CS-BS for Columbia Engineering Computer Science BS, CC-PSYC-BA for Columbia College "

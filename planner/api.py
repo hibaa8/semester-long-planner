@@ -764,7 +764,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 courses=tuple(updates.get("preferred_courses", [])), interests=tuple(updates.get("interests", [])),
                 instructors=tuple(updates.get("preferred_instructors", [])),
                 styles=tuple(updates.get("preferred_teaching_styles", [])),
-                workflow=updates.get("preferred_workflow"), workload=updates.get("preferred_workload"),
+                workload=updates.get("preferred_workload"),
                 excluded_candidate=previous.id if another else None,
             )
             with span("agent", "Schedule revision triage") as details:

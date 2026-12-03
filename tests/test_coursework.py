@@ -1,11 +1,12 @@
 import unittest
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
-from planner.coursework import assess_coursework, coursework_formats
+from planner.coursework import assess_workload, community_evidence
 from planner.fixture import demo_snapshot
-from planner.schema import Candidate, Citation, ProfileSettings, Review, ReviewContext
+from planner.schema import Candidate, Citation, PlanInput, ProfileSettings, Review, ReviewContext
 from planner.workflow import PreferencesAgent, score_rubric
 
 
@@ -14,57 +15,55 @@ def profile(**fields):
                            graduation_term="2029-spring", max_credits=18, **fields)
 
 
-class CourseworkPreferences(unittest.TestCase):
-    def test_saved_preferences_reach_shortlist(self):
-        from uuid import uuid4
-
+class WorkloadPreferences(unittest.TestCase):
+    def test_saved_workload_is_used_and_legacy_workflow_is_ignored(self):
         snapshot = demo_snapshot()
-        first, second = snapshot.sections[0], snapshot.sections[-1]
-        snapshot = snapshot.model_copy(update={
-            "requirements": [],
-            "sections": [first, second.model_copy(update={"description": "A final project is required."})],
-        })
         app = create_app(snapshot=snapshot)
         owner = uuid4()
         app.dependency_overrides[identity] = lambda: owner
         with TestClient(app) as client:
-            body = profile(preferred_workflow="projects", preferred_workload="light").model_dump(mode="json")
-            response = client.put("/v1/profile", json=body)
+            body = profile(preferred_workload="light").model_dump(mode="json")
+            response = client.put("/v1/profile", json={**body, "preferred_workflow": "projects"})
             self.assertEqual(response.status_code, 200)
-            saved = ProfileSettings.model_validate(client.get("/v1/profile").json())
-        self.assertEqual(saved.preferred_workload, "light")
-        ordered = PreferencesAgent().order(saved.to_plan_input(), snapshot)
-        self.assertEqual(ordered[0][0].id, second.id)
-        self.assertAlmostEqual(sum(score_rubric(saved.to_plan_input().profile).values()), 1)
+            saved_body = client.get("/v1/profile").json()
+        self.assertNotIn("preferred_workflow", saved_body)
+        saved = ProfileSettings.model_validate(saved_body)
+        inputs = saved.to_plan_input()
+        previous_run = inputs.model_dump(mode="json")
+        previous_run["profile"]["preferred_workflow"] = "projects"
+        legacy_inputs = PlanInput.model_validate(previous_run)
+        self.assertEqual(inputs.profile.preferred_workload, "light")
+        self.assertEqual(
+            PreferencesAgent().order(legacy_inputs, snapshot), PreferencesAgent().order(inputs, snapshot),
+        )
+        rubric = score_rubric(legacy_inputs.profile)
+        self.assertNotIn("coursework_fit", rubric)
+        self.assertEqual(rubric["workload_balance"], .15)
+        self.assertAlmostEqual(sum(rubric.values()), 1)
 
     def test_workload_scores_only_when_the_available_evidence_settles_the_preference(self):
         sections = [s for i, s in enumerate(demo_snapshot().sections) if i in (0, 2, 4, 5)]
-        sections = [s.model_copy(update={"description": "A final project is required."}) for s in sections]
         candidate = Candidate(id="evidence", sections=sections, credits=12)
-        settings = profile(preferred_workflow="projects", preferred_workload="light").to_plan_input().profile
         citation = Citation(id="sample", kind="review", title="Sample matched review")
+
         def contexts(flags):
             return [ReviewContext(section_id=s.id, reviews=[Review(source=citation, section_id=s.id,
                                                                     heavy=flag, summary="")])
                     for s, flag in zip(sections, flags)]
 
-        workflow, workload, notes, _ = assess_coursework(candidate, contexts([False, False, False]), settings)
-        self.assertEqual(workflow, 1.0)
+        workload, notes = assess_workload(candidate, contexts([False, False, False]), "light")
         self.assertEqual(workload, 1.0)
-        self.assertIn("3/4", notes[1])
-        _, workload, _, _ = assess_coursework(candidate, contexts([True]), settings)
+        self.assertIn("3/4", notes[0])
+        workload, _ = assess_workload(candidate, contexts([True]), "light")
         self.assertIsNone(workload)
-        _, workload, _, _ = assess_coursework(candidate, contexts([True, True, False, False]), settings)
+        workload, _ = assess_workload(candidate, contexts([True, True, False, False]), "light")
         self.assertAlmostEqual(workload, 2 / 3)
 
-    def test_forum_is_context_and_optional_work_does_not_count(self):
-        section = demo_snapshot().sections[0].model_copy(
-            update={"course_id": "COMS W3157", "description": "The final project is optional."}
-        )
+    def test_forum_reports_are_available_as_context(self):
+        section = demo_snapshot().sections[0].model_copy(update={"course_id": "COMS W3157"})
+        notes = community_evidence([section])
+        self.assertEqual(notes[0]["kind"], "anecdote")
+        self.assertTrue(notes[0]["url"].startswith("https://www.reddit.com/"))
         candidate = Candidate(id="forum", sections=[section], credits=section.credits)
-        settings = profile(preferred_workflow="labs").to_plan_input().profile
-        workflow, _, notes, sources = assess_coursework(candidate, [], settings)
-        self.assertIsNone(workflow)
-        self.assertIn("anecdotal", notes[-1])
-        self.assertTrue(sources[0].url.startswith("https://www.reddit.com/"))
-        self.assertEqual(coursework_formats(section.description), frozenset())
+        workload, _ = assess_workload(candidate, [], "light")
+        self.assertIsNone(workload)

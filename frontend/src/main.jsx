@@ -228,9 +228,7 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
-  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workflow: '', preferred_workload: '' };
-const workflowOptions = { projects: 'Projects', labs: 'Labs and programming assignments', problem_sets: 'Problem sets',
-  exams: 'Exams', writing: 'Papers and essays', discussion: 'Discussions and presentations' };
+  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workload: '' };
 const workloadOptions = { light: 'Light', balanced: 'Balanced', challenging: 'Challenging' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
@@ -346,7 +344,6 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         year: Number(form.year),
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
-        preferred_workflow: form.preferred_workflow || null,
         preferred_workload: form.preferred_workload || null,
         completed_course_codes: courses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
@@ -370,7 +367,6 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
-      {select('preferred_workflow', 'Preferred workflow', [['', 'Any format'], ...Object.entries(workflowOptions)])}
       {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
       <div className="wide transcript-upload">
         <label>Upload Transcript
@@ -557,7 +553,6 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
         {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
         {!!profile.preferred_instructors?.length && <p>Preferred professors: {profile.preferred_instructors.join(', ')}</p>}
         {!!profile.preferred_teaching_styles?.length && <p>Teaching styles: {profile.preferred_teaching_styles.join(', ')}</p>}
-        {profile.preferred_workflow && <p>Preferred workflow: {workflowOptions[profile.preferred_workflow]}</p>}
         {profile.preferred_workload && <p>Preferred workload: {workloadOptions[profile.preferred_workload]}</p>}
         {!!profile.excluded_courses?.length && <p>Courses to avoid: {profile.excluded_courses.join(', ')}</p>}
         {!!profile.excluded_instructors?.length && <p>Professors to avoid: {profile.excluded_instructors.join(', ')}</p>}

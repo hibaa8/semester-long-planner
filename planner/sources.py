@@ -12,7 +12,6 @@ from bs4 import BeautifulSoup
 import httpx
 
 from .directory import directory_rows, merge_directory
-from .coursework import coursework_formats
 from .guardrails import public_evidence_get
 from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
 from .programs import (COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, CORE, CORE_COURSES,
@@ -435,7 +434,6 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                                          provider_published_on=published,
                                          fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
                                          summary=content[:140],
-                                         coursework=sorted(coursework_formats(content) | coursework_formats(workload)),
                                          teaching_styles=[style[0] for style in TEACHING_STYLES
                                                           if supports_style(content, style[0])],
                                          heavy=reported_load if reported_load is not None else workload_rating(content),
