@@ -1,6 +1,7 @@
 """Read Columbia Directory of Classes data without treating stale seats as live."""
 
 from datetime import datetime, timezone
+from collections import defaultdict
 import json
 import os
 from pathlib import Path
@@ -72,10 +73,14 @@ async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stor
         return (rows, "local_backup", as_of) if rows else ([], "bulletin", None)
 
 
-def merge_directory(sections, rows, term, expand_meetings):
+def merge_directory(sections, rows, term, expand_meetings, *, templates=None):
     """Enrich or add sections using term and call number plus a verified course rule."""
     result = {section.id: section for section in sections}
-    by_course = {section.course_id: section for section in sections}
+    by_course = {**(templates or {}), **{section.course_id: section for section in result.values()}}
+    by_number = defaultdict(list)
+    for code in by_course:
+        subject, number = code.split()
+        by_number[subject, number[-4:]].append(code)
     for row in rows:
         course = re.fullmatch(r"([A-Z]{4})(\d{4})([A-Z])(\d{3})", str(row.get("Course", "")))
         call = str(row.get("CallNumber", ""))
@@ -84,8 +89,17 @@ def merge_directory(sections, rows, term, expand_meetings):
         id_ = f"{term}:{call}"
         previous = result.get(id_)
         code = previous.course_id if previous else f"{course[1]} {course[3]}{course[2]}"
+        if not previous and code not in by_course:
+            options = by_number[course[1], course[2]]
+            division = row.get("DivisionCode")
+            if division in {"CC", "GS", "BC"}:
+                options = [code for code in options if code.split()[1].startswith(division)]
+            else:
+                options = [code for code in options if not code.split()[1].startswith(("CC", "GS", "BC"))]
+            if len(options) == 1:
+                code = options[0]
         template = previous or by_course.get(code)
-        if not template:
+        if not template or (not previous and re.search(r"\b(?:lab|recitation|discussion)\b", template.title, re.I)):
             continue
         status = {"O": "open", "F": "closed", "C": "closed", "B": "closed"}.get(
             row.get("EnrollmentStatus"), "unknown"

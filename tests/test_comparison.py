@@ -58,6 +58,13 @@ class ComparisonTests(TestCase):
         self.assertIn("Revalidated existing alternatives", result["result"]["revision_note"])
         self.assertNotIn("DEMO-CS1-B", [s["id"] for s in result["result"]["recommended"]["candidate"]["sections"]])
         self.assertNotIn("Scheduling Agent", steps)
+        record = app.state.store.get("plans", self.owner, result["result"]["plan_id"])
+        self.assertEqual(record.inputs.profile.preferred_instructors, [])
+        self.assertEqual(record.inputs.profile.excluded_instructors, ["Jessie Example"])
+        result, _ = chat("I prefer Professor Jessie Example.", **context)
+        record = app.state.store.get("plans", self.owner, result["result"]["plan_id"])
+        self.assertEqual(record.inputs.profile.preferred_instructors, ["Jessie Example"])
+        self.assertEqual(record.inputs.profile.excluded_instructors, [])
 
     def test_baseline_is_opt_in_and_judge_receives_blind_schedules(self):
         body = request().model_dump(mode="json")

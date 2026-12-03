@@ -27,6 +27,8 @@ button:disabled { cursor: default; opacity: .5; }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 
 .shell { width: min(100%, 1220px); margin-inline: auto; padding-inline: 28px; padding-bottom: 28px; }
+.sign-in { max-width: 420px; padding-top: 12vh; }
+.sign-in .primary, .sign-in p { margin-top: 14px; }
 .topbar, .topbar-actions, .panel-heading, .result-heading {
   display: flex;
   align-items: center;
@@ -36,6 +38,8 @@ button:disabled { cursor: default; opacity: .5; }
 .topbar { min-height: 58px; border-bottom: 1px solid var(--line); }
 .topbar-actions { gap: 14px; }
 .mode { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.account { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-email { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; align-items: start; padding-top: 16px; }
 .chat-workspace { min-width: 0; }
 .sidebar { min-width: 0; border-left: 1px solid var(--line); padding-left: 20px; }
@@ -211,6 +215,7 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
 }
 @media (max-width: 540px) {
   .schedule-comparison { grid-template-columns: minmax(0, 1fr); }
+  .account-email { display: none; }
 }
 @media (max-width: 420px) {
   .topbar-actions { gap: 8px; }
@@ -222,11 +227,7 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
   .primary, .secondary { transition: none; }
 }
 
-/* ---- Added: sign-in, connections, email ---- */
-.auth-screen { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
-.auth-card { max-width: 380px; text-align: center; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; padding: 32px; }
-.account { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
-
+/* ---- Connected accounts and email panels ---- */
 .panel { margin-top: 12px; }
 .panel > summary { cursor: pointer; font-weight: 600; }
 .connection { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; }

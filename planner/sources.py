@@ -14,14 +14,16 @@ import httpx
 from .directory import directory_rows, merge_directory
 from .guardrails import public_evidence_get
 from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
-from .programs import (COLLEGE, COLLEGE_PROGRAMS, COLLEGE_SUBJECTS, CORE, CORE_COURSES,
-                       PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules, college_rules)
+from .programs import (ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
+                       ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
+                       college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
+                       gs_core_rules)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
 
-BULLETIN = "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs"
-PROGRAM = f"{BULLETIN}/computer-science/undergraduate-programs/computer-science-bs/"
+BULLETIN = ENGINEERING
+PROGRAM = CS_PROGRAM
 CALENDAR = "https://registrar.columbia.edu/content/academic-calendar"
 CULPA = "https://culpa.info"
 SUBJECTS = ("computer-science", "applied-physics-applied-mathematics",
@@ -120,7 +122,7 @@ def meetings_for(texts, term):
     return results or None
 
 
-def bulletin_sections(html: str, url: str, term: str):
+def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
     term_label = " ".join(reversed(term.split("-"))).title()
     for block in BeautifulSoup(html, "html.parser").select(".courseblock"):
         title_tag = block.select_one(".courseblocktitle")
@@ -131,7 +133,8 @@ def bulletin_sections(html: str, url: str, term: str):
         if not code:
             continue
         title = COURSE.sub("", raw_title, count=1).strip()
-        title = re.split(r"\.\s+\d+(?:\.\d+)?\s+(?:points?|credits?)", title, maxsplit=1, flags=re.I)[0]
+        catalog_credit = re.search(r"\.\s+(\d+(?:\.\d+)?)\s+(?:points?|credits?)", title, flags=re.I)
+        title = title[:catalog_credit.start()] if catalog_credit else title
         prereqs = prerequisites(block, code)
         description = block.select_one(".courseblockdesc")
         # Exclude prerequisite mentions from interest matching.
@@ -139,6 +142,15 @@ def bulletin_sections(html: str, url: str, term: str):
             for note in description.select(".prereq, .coreq"):
                 note.decompose()
         description_text = description.get_text(" ", strip=True) if description else ""
+        template = Section(
+            id=code, course_id=code, title=title, credits=float(catalog_credit[1]) if catalog_credit else 0, status="unknown",
+            meetings=None, prerequisites=prereqs,
+            topics=sorted(set(re.findall(r"[a-z]{3,}", title.casefold()))),
+            description=description_text,
+            source=Citation(id=code, kind="section", title=code, url=url),
+        )
+        if course_templates is not None:
+            course_templates.setdefault(code, template)
         for table in block.select("table.scheduletbl"):
             current = False
             for row in table.select("tr"):
@@ -163,13 +175,10 @@ def bulletin_sections(html: str, url: str, term: str):
                     times = meetings_for(cells[2].stripped_strings, term)
                 except ValueError:
                     times = None
-                yield Section(
-                    id=id_, course_id=code, title=title, credits=credits, status=status,
-                    meetings=times, prerequisites=prereqs, instructor=texts[3] or None,
-                    topics=sorted(set(re.findall(r"[a-z]{3,}", title.casefold()))),
-                    description=description_text,
-                    source=Citation(id=id_, kind="section", title=f"{code} section {section[1]}", url=url),
-                )
+                yield template.model_copy(update={
+                    "id": id_, "credits": credits, "status": status, "meetings": times, "instructor": texts[3] or None,
+                    "source": Citation(id=id_, kind="section", title=f"{code} section {section[1]}", url=url),
+                })
 
 
 def program_rule(id_, title, courses, count=1):
@@ -233,8 +242,53 @@ def program_requirements(html: str) -> list[Requirement]:
     return results
 
 
-CS_ELECTIVE_PREFIXES = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
-GTE_PREFIXES = CS_ELECTIVE_PREFIXES | {
+def arts_cs_requirements(html, major):
+    soup = BeautifulSoup(html, "html.parser")
+    header = next((header for header in soup.find_all("h3")
+                   if header.get_text(" ", strip=True) == "Major in Computer Science"), None)
+    if header is None:
+        raise SourceUnavailable("Could not locate the Computer Science BA program.")
+    prefix = f"{major[:2].lower()}-cs"
+
+    def rule(key, title, courses, count=1):
+        return Requirement(source=Citation(id=f"{prefix}-{key}", kind="requirement",
+                                           title=title, url=PROGRAM_URLS[major]), courses=courses, count=count)
+
+    results = []
+    area = ""
+    for element in header.find_next_siblings():
+        if element.name in {"h2", "h3"}:
+            break
+        if element.name == "h4":
+            area = element.get_text(" ", strip=True)
+        if element.name != "table":
+            continue
+        cells = [(cell.get_text(" ", strip=True)) for cell in element.select("td.codecol")]
+        codes = [code for cell in cells if (code := course_code(cell))]
+        if area.startswith("Mathematics Requirement") and codes:
+            name = element.select_one(".areaheader")
+            label = name.get_text(" ", strip=True).split(":")[0] if name else "Mathematics Requirement"
+            results.append(rule(f"math-{len(results) + 1}", label, codes))
+        elif area.startswith("Computer Science Core"):
+            groups = []
+            for cell in cells:
+                if not (code := course_code(cell)):
+                    continue
+                if groups and cell.lower().startswith("or"):
+                    groups[-1].append(code)
+                else:
+                    groups.append([code])
+            results.extend(rule(f"core-{i}", "Computer Science Core", group) for i, group in enumerate(groups, 1))
+        elif area.startswith("Area Foundation Courses") and codes:
+            results.append(rule("foundation-1", "Area Foundation Courses", codes, 3))
+    if sum("-math-" in r.source.id for r in results) != 3 or sum("-core-" in r.source.id for r in results) != 6 or not any(
+        "-foundation-" in r.source.id for r in results
+    ):
+        raise SourceUnavailable("Could not verify the Computer Science BA core and mathematics groups.")
+    return results
+
+
+GTE_PREFIXES = CS_DEPARTMENTS | {
     "APMA", "APPH", "BMEN", "CHEN", "CIEN", "EAEE", "ELEN", "ENGI", "IEOR", "MECE",
     "MSEE", "MSAE", "ASTR", "BINF", "BIOL", "CHEM", "EESC", "EEEB", "MATH", "PHYS",
     "PSYC", "STAT", "ECON",
@@ -242,24 +296,31 @@ GTE_PREFIXES = CS_ELECTIVE_PREFIXES | {
 REVIEW_REQUIRED_ELECTIVES = {"COMS W3902", "COMS W3998", "COMS W3999", "COMS W4901", "COMS E6901"}
 
 
-def elective_rules(sections):
+def elective_rules(sections, major="SEAS-CS-BS"):
     eligible = {}
     for section in sections:
         code = section.course_id
         match = COURSE.fullmatch(code)
         if match and section.credits >= 3 and int(match[3]) >= 3000 and code not in REVIEW_REQUIRED_ELECTIVES:
             eligible[code] = match[1]
+    cs_courses = sorted(code for code, prefix in eligible.items() if computer_science_subject(prefix))
+    if major != "SEAS-CS-BS":
+        return [Requirement(
+            source=Citation(id=f"{major[:2].lower()}-cs-electives", kind="requirement",
+                            title="Computer Science Electives", url=PROGRAM_URLS[major]),
+            courses=cs_courses, count=3,
+        )]
     return [
         program_rule("cs-electives", "Computer Science Electives",
-                     sorted(code for code, prefix in eligible.items() if prefix in CS_ELECTIVE_PREFIXES), 4),
+                     cs_courses, 4),
         program_rule("technical-electives", "General Technical Electives",
                      sorted(code for code, prefix in eligible.items() if prefix in GTE_PREFIXES), 4),
     ]
 
 
 async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
-    if major != "SEAS-CS-BS" and major not in COLLEGE_PROGRAMS:
-        raise SourceUnavailable("Live catalog support covers SEAS Computer Science, Columbia College Psychology and Political Science.")
+    if major not in PROGRAM_URLS:
+        raise SourceUnavailable("No verified degree rules are configured for this school and major.")
     if term not in TERM_DATES:
         if not re.fullmatch(r"20\d{2}-(spring|summer|fall)", term):
             raise SourceUnavailable("Specify a term such as Spring 2027.")
@@ -269,16 +330,31 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             rows = []
         detail = "Section data was found, but verified instructional dates are missing." if rows else "No verified section data and instructional dates were available."
         raise SourceUnavailable(f"Cannot build a verified schedule for {term}. {detail}")
-    urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS),
-            "https://bulletin.columbia.edu/columbia-college/departments-instruction/mathematics/",
-            "https://bulletin.columbia.edu/columbia-college/departments-instruction/statistics/"]
-
-    if major in COLLEGE_PROGRAMS:
-        urls = [COLLEGE_PROGRAMS[major], *(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS
-                                          if f"{COLLEGE}/{subject}/" != COLLEGE_PROGRAMS[major]),
+    program_url = PROGRAM_URLS[major]
+    core_rules = []
+    if major in ARTS_PROGRAMS:
+        urls = [program_url, *(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS),
                 *(f"{CORE}/{page}/" for page in CORE_COURSES)]
-        if major == "CC-PSYC-BA":
+        core_rules = gs_core_rules() if major.startswith("GS-") else college_core_rules()
+        if major.startswith("GS-"):
+            urls.extend(rule.source.url for rule in core_rules)
+            urls.extend((f"{COLLEGE}/english/", f"{COLLEGE}/art-history-archaeology/"))
+        if major.endswith("-PSYC-BA"):
             urls.append(PSYCHOLOGY_SPECIAL_ELECTIVE)
+        if major.endswith("-CS-BA"):
+            urls.extend(f"{BULLETIN}/{subject}/" for subject in SUBJECTS)
+    else:
+        subjects = SUBJECTS if major == "SEAS-CS-BS" else (
+            "earth-environmental-engineering", "applied-physics-applied-mathematics", "chemical-engineering",
+        )
+        related = ("mathematics", "statistics", "economics")
+        if major == "SEAS-EEE-BS":
+            related += ("earth-environmental-sciences", "chemistry", "physics", "biological-sciences")
+        urls = [program_url, *(f"{BULLETIN}/{subject}/" for subject in subjects),
+                *(f"{COLLEGE}/{subject}/" for subject in related),
+                f"{CORE}/university-writing/", f"{CORE}/art-humanities/", f"{CORE}/music-humanities/"]
+        core_rules = engineering_core_rules(program_url)
+    urls = list(dict.fromkeys(urls))
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -293,11 +369,14 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     rows, method, directory_date = directory if isinstance(directory, tuple) else ([], "bulletin", None)
     if isinstance(results[0], BaseException) or isinstance(results[1], BaseException):
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
-    requirements = program_requirements(results[0]) if major == "SEAS-CS-BS" else []
-    sections = {}
+    requirements = []
+    if major == "SEAS-CS-BS":
+        requirements = program_requirements(results[0])
+    elif major.endswith("-CS-BA"):
+        requirements = arts_cs_requirements(results[0], major)
+    templates, sections = {}, {}
     special_electives = set()
-    offset = 1 if major == "SEAS-CS-BS" else 0
-    for url, html in zip(urls[offset:], results[offset:]):
+    for url, html in zip(urls, results):
         if isinstance(html, str):
             if url == PSYCHOLOGY_SPECIAL_ELECTIVE:
                 special_electives = {
@@ -305,15 +384,21 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                     if (code := course_code(cell.get_text(" ", strip=True)))
                 }
                 continue
-            for section in bulletin_sections(html, url, term):
+            for section in bulletin_sections(html, url, term, course_templates=templates):
                 sections.setdefault(section.id, section)
-    if not sections:
+    section_records = merge_directory(sections.values(), rows, term, meetings_for, templates=templates) if rows else list(sections.values())
+    # These section designations belong to different undergraduate schools.
+    other_school = {"CC", "GS"} - ({"GS"} if major.startswith("GS-") else {"CC"})
+    section_records = [section for section in section_records if section.course_id.split()[1][:2] not in other_school]
+    if not section_records:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
-    section_records = merge_directory(sections.values(), rows, term, meetings_for) if rows else list(sections.values())
-    requirements.extend(elective_rules(section_records) if major == "SEAS-CS-BS"
-                        else college_rules(major, section_records, special_electives=special_electives))
-    if major in COLLEGE_PROGRAMS:
-        requirements.extend(college_core_rules())
+    if major.endswith(("-CS-BS", "-CS-BA")):
+        requirements.extend(elective_rules([*templates.values(), *section_records], major))
+    elif major == "SEAS-EEE-BS":
+        requirements.extend(environmental_engineering_rules())
+    else:
+        requirements.extend(college_rules(major, section_records, special_electives=special_electives))
+    requirements.extend(core_rules)
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",
         "postgres_snapshot": f"Using the most recent stored Directory snapshot, dated {directory_date.date() if directory_date else 'unknown'}. Verify current availability in Vergil.",
@@ -331,21 +416,38 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                             directory_warning,
                             "Published enrollment and capacity may change before you register.",
                             "Degree progress estimates use the catalog rules and course credits available in this snapshot. Transfer, grading, exceptions and other school requirements still need confirmation.",
+                            *(
+                                ["General Studies Core coverage currently includes University Writing, Art Humanities and Music Humanities."]
+                                if major.startswith("GS-") else []
+                            ),
+                            *(
+                                ["Earth and Environmental Engineering coverage includes published named courses and selected choices. Check lab sequences and adviser-approved elective requirements separately."]
+                                if major == "SEAS-EEE-BS" else []
+                            ),
                             f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
                             *["An additional Bulletin subject page was unavailable." for item in results[2:]
                               if isinstance(item, BaseException)],
                         ])
 
 
-def workload_rating(text) -> bool | None:
+def workload_rating(text, *, dedicated=False) -> bool | None:
     if not isinstance(text, str):
         return None
-    text = text.casefold()
-    if re.search(r"\b(?:not heavy|light workload|minimal workload|little work)\b", text):
-        return False
-    if re.search(r"\b(?:heavy workload|workload is heavy|very time consuming|extremely time consuming)\b", text):
-        return True
-    return None
+    text = " ".join(text.casefold().replace("-", " ").split())
+    modifier = r"(?:(?:particularly|very|pretty|fairly|quite|generally|relatively|surprisingly) )?"
+    light_pattern = (rf"\b(?:not {modifier}(?:heavy|time consuming)|light workload|minimal workload|"
+                     rf"little work|manageable workload|moderate workload|workload (?:is |was )?{modifier}"
+                     r"(?:light|manageable|moderate))\b")
+    heavy_pattern = (rf"\b(?:heavy workload|workload (?:is |was )?{modifier}heavy|very time consuming|"
+                     r"extremely time consuming|a lot of work|takes? a lot of time)\b")
+    if dedicated:
+        # This field specifically describes workload. The same words in the
+        # general review may describe a professor, exam or unrelated topic.
+        light_pattern += r"|\b(?:manageable|moderate|not (?:too )?bad|very light)\b"
+        heavy_pattern += r"|\b(?:demanding|heavy|intense|time intensive|time consuming|overwhelming)\b"
+    light = bool(re.search(light_pattern, text))
+    heavy = bool(re.search(heavy_pattern, re.sub(light_pattern, "", text)))
+    return heavy if light != heavy else None
 
 
 async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4) -> tuple[list[Review], list[str]]:
@@ -406,6 +508,8 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                 course_id = review["course_header"]["course_id"]
                 rating = review.get("rating")
                 content = " ".join(str(review.get("content") or "").split())
+                workload = " ".join(str(review.get("workload") or "").split())
+                reported_load = workload_rating(workload, dedicated=True)
                 source = Citation(id=f"culpa-review:{review_id}", kind="review",
                                   title=f"CULPA review · {instructor} · {code}",
                                   url=f"{CULPA}/course/{quote(str(course_id))}")
@@ -425,8 +529,8 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                                          summary=content[:140],
                                          teaching_styles=[style[0] for style in TEACHING_STYLES
                                                           if supports_style(content, style[0])],
-                                         heavy=workload_rating(review.get("workload")),
-                                         workload=" ".join(str(review.get("workload") or "").split())[:180] or None))
+                                         heavy=reported_load if reported_load is not None else workload_rating(content),
+                                         workload=workload[:180] or None))
             return result
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             errors += 1

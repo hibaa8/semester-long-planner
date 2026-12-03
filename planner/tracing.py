@@ -18,7 +18,7 @@ class RunTrace:
         self.started_at = datetime.now(timezone.utc).isoformat()
         self.started = perf_counter()
         self.steps = []
-        self.owner: UUID | None = None
+        self.owner: UUID | str | None = None
 
     def report(self, status: int) -> dict:
         return {

@@ -1,17 +1,20 @@
 import asyncio
+import base64
+import json
 import logging
 import os
 import re
 from hashlib import sha256
 from pathlib import Path
-from secrets import compare_digest
+from secrets import compare_digest, token_urlsafe
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
 import psycopg2
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
+from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -20,14 +23,14 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, ChatRouter, PreferencesIntake,
+from .chat import (ANOTHER_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake,
                    SemesterAgent, local_schedule_changes, requested_term)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, PlanInput, PlanView, ProfileSettings, RepairInput,
+    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
@@ -40,12 +43,20 @@ from .workflow import PlanningWorkflow, RevisionFocus
 
 logger = logging.getLogger(__name__)
 bearer = HTTPBearer(auto_error=False)
+GUEST_COOKIE = "__Host-planner-guest"
+GUEST_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 
 
 async def identity(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Security(bearer)],
-) -> UUID:
+) -> UUID | str:
+    if request.app.state.guest_mode:
+        token = request.cookies.get(GUEST_COOKIE, "")
+        if not GUEST_TOKEN.fullmatch(token):
+            raise HTTPException(401, "Open the planner to start a guest session.")
+        # Use a separate namespace and keep the browser credential out of storage and traces.
+        return "guest:" + sha256(token.encode()).hexdigest()
     if credentials is None:
         raise HTTPException(401, "A Supabase access token is required.", {"WWW-Authenticate": "Bearer"})
     project = request.app.state.supabase_url
@@ -75,10 +86,16 @@ async def identity(
 
 
 def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None = None,
-               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False, cloud_students: bool = False) -> FastAPI:
+               db_path: str | Path = ":memory:", trace_dir: str | Path | None = None, live: bool = False,
+               cloud_students: bool = False, guest_mode: bool = False) -> FastAPI:
+    if guest_mode and cloud_students:
+        raise ValueError("Choose either guest sessions or signed-in student accounts.")
     api = FastAPI(title="Semester Planner", version="0.1.0")
+    api.state.guest_mode = guest_mode
     api.state.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     api.state.supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
+    hosted = os.getenv("VERCEL") == "1"
+    transcript_limit = min(MAX_TRANSCRIPT_BYTES, 4_000_000) if hosted else MAX_TRANSCRIPT_BYTES
     origins = [value.strip() for value in os.getenv("PLANNER_CORS_ORIGINS", "").split(",") if value.strip()]
     if origins:
         api.add_middleware(CORSMiddleware, allow_origins=origins,
@@ -94,8 +111,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         snapshot = snapshot.model_copy(update={
             "policies": [record for record in snapshot.policies if record.source.url] + POLICY_RECORDS,
         })
-    router = router or ChatRouter()
-    comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
+    router = ChatRouter(model="") if guest_mode else router or ChatRouter()
+    comparison_model = None
+    if not guest_mode:
+        comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
     workflow, intake, semester = PlanningWorkflow(), PreferencesIntake(), SemesterAgent()
     catalog_dsn = os.getenv("PLANNER_CATALOG_DATABASE_URL")
     catalog = CatalogDatabase(catalog_dsn) if catalog_dsn else None
@@ -103,17 +122,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         # Keep the app importable for local tools, but refuse unauthenticated or
         # unconfigured hosted writes at their normal identity boundary.
         api.state.require_cloud_database = True
-    store = api.state.store = PostgresStore(catalog) if cloud_students and catalog else SQLiteStore(":memory:" if cloud_students else db_path)
+    store = api.state.store = (
+        PostgresStore(catalog) if catalog and (cloud_students or guest_mode)
+        else SQLiteStore(":memory:" if cloud_students or guest_mode else db_path)
+    )
     calendar = GoogleCalendar(store)
     gmail = GoogleOAuth(store, service="gmail")
     calendar_write = GoogleOAuth(store, service="calendar_write")
-    async def traced_identity(user: Annotated[UUID, Depends(identity)]) -> UUID:
+    async def traced_identity(user: Annotated[UUID | str, Depends(identity)]) -> UUID | str:
         trace = active_trace.get()
         if trace is not None:
             trace.owner = user
         return user
 
-    Student = Annotated[UUID, Depends(traced_identity)]
+    Student = Annotated[UUID | str, Depends(traced_identity)]
     async def stored_rows(term):
         if catalog is None:
             return [], None
@@ -131,9 +153,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(404, "Plan not found.")
         return record
 
+    def selected_plan_for(user):
+        plan_id = store.get("active_plan", user, "current")
+        if plan_id is not None:
+            record = store.get("plans", user, plan_id)
+            if record is not None and record.selected is not None:
+                return record
+        # Schedules selected before the active-plan pointer can still be restored.
+        return next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+
     async def inputs_with_availability(user, inputs):
         if not inputs.google_calendar_ids:
             return inputs
+        if guest_mode:
+            raise CalendarUnavailable("Google Calendar connections are unavailable in guest mode.")
         blocks = await calendar.busy(user, inputs.term, list(dict.fromkeys(inputs.google_calendar_ids)))
         return inputs.model_copy(update={"busy_blocks": [*inputs.busy_blocks, *blocks]})
 
@@ -157,7 +190,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     def persist_plan(user, inputs, result, source):
         if isinstance(result, ScheduleResult):
             record = PlanRecord(result=result, inputs=inputs, snapshot=source)
-            if isinstance(store, PostgresStore) and not result.demo:
+            if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 with store.transaction():
                     cloud_operation(catalog.save_schedule, user, inputs, result,
                                     connection=store.connection.get())
@@ -374,7 +407,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         except (psycopg2.Error, ValueError) as exc:
             raise HTTPException(503, "Catalog import could not complete.") from exc
         if live_planner:
-            live_planner.snapshots.pop((term, "SEAS-CS-BS"), None)
+            for key in list(live_planner.snapshots):
+                if key[0] == term:
+                    live_planner.snapshots.pop(key, None)
         return imported
 
     @api.get("/v1/catalog/reviews")
@@ -408,13 +443,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             reviews, warnings = await fetch_reviews(client, [section], per_pair_limit=20)
         return {"course_code": code, "reviews": reviews, "warnings": warnings}
 
-    @api.get("/v1/profile")
+    @api.get("/v1/profile", response_model_exclude_none=True)
     async def read_profile(user: Student) -> ProfileSettings | None:
         if cloud_students and catalog:
             return await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
         return store.get("profiles", user, "planning")
 
-    @api.put("/v1/profile")
+    @api.put("/v1/profile", response_model_exclude_none=True)
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
         if cloud_students and catalog:
             await run_in_threadpool(cloud_operation, catalog.save_preferences, user, body)
@@ -428,15 +463,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         try:
             async with asyncio.timeout(15):
                 async for chunk in request.stream():
-                    if len(document) + len(chunk) > MAX_TRANSCRIPT_BYTES:
-                        raise HTTPException(413, "Upload one transcript up to 12 MB.")
+                    if len(document) + len(chunk) > transcript_limit:
+                        raise HTTPException(413, f"Upload one transcript up to {4 if hosted else 12} MB.")
                     document.extend(chunk)
         except TimeoutError:
             raise HTTPException(408, "The upload took too long. Try a smaller image or PDF.") from None
         if not document:
             raise HTTPException(422, "The transcript file is empty.")
         try:
-            return await run_in_threadpool(import_transcript, bytes(document))
+            return await run_in_threadpool(import_transcript, bytes(document), allow_ocr=not hosted)
         except TranscriptTimeout as exc:
             raise HTTPException(504, str(exc)) from None
         except TranscriptError as exc:
@@ -446,12 +481,48 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def health():
         return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
                 "planning_terms": list(TERM_DATES) if use_live else [snapshot.term],
-                "calendar_write": calendar_write.configured() and identity not in api.dependency_overrides}
+                "calendar_write": not guest_mode and calendar_write.configured() and identity not in api.dependency_overrides}
+
+    @api.get("/v1/session/config")
+    async def session_config(request: Request, response: Response):
+        config = {"sign_in_required": cloud_students, "transcript_limit": transcript_limit, "transcript_ocr": not hosted}
+        if guest_mode:
+            if not GUEST_TOKEN.fullmatch(request.cookies.get(GUEST_COOKIE, "")):
+                response.set_cookie(GUEST_COOKIE, token_urlsafe(32), path="/", secure=True, httponly=True,
+                                    samesite="lax", max_age=30 * 24 * 60 * 60)
+            return {**config, "guest_mode": True}
+        if not cloud_students:
+            return config
+        project, key = api.state.supabase_url, api.state.supabase_key
+        public = bool(key and key.startswith("sb_publishable_"))
+        if key and not public:
+            # Older Supabase projects may still use a JWT-formatted anon key.
+            try:
+                payload = key.split(".")[1]
+                claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+                public = isinstance(claims, dict) and claims.get("role") == "anon"
+            except (IndexError, ValueError):
+                pass
+        if not project.startswith("https://") or not key or not public or not catalog:
+            raise HTTPException(503, "Configure the hosted planner's Supabase connection and public auth settings.")
+        return {**config, "supabase_url": project, "supabase_key": key}
 
     @api.post("/v1/plans")
     async def create_plan(body: PlanInput, user: Student) -> ScheduleResult | Blocked:
         result, source = await build_plan(user, body)
         return persist_plan(user, body, result, source)
+
+    @api.get("/v1/plans/selected")
+    async def selected_plan(response: Response, user: Student) -> PlanView | None:
+        response.headers["Cache-Control"] = "private, no-store"
+        record = await run_in_threadpool(cloud_operation, selected_plan_for, user)
+        if record is not None:
+            return record.view()
+        if cloud_students and catalog:
+            saved = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
+            if saved is not None:
+                return PlanView(plan=saved, revision=0, selected_candidate_id=saved.recommended.candidate.id)
+        return None
 
     @api.get("/v1/plans/{plan_id}")
     async def get_plan(plan_id: UUID, user: Student) -> PlanView:
@@ -602,14 +673,23 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if record.revision != body.expected_revision or record.revision != initial.revision:
                 raise HTTPException(409, "This plan changed. Review the current revision.")
             result, inputs, source = record.pending or (record.result, record.inputs, record.snapshot)
-            if body.candidate_id != result.recommended.candidate.id:
+            choices = [result.recommended, *result.alternatives]
+            selected = next((item for item in choices if item.candidate.id == body.candidate_id), None)
+            if selected is None:
                 raise HTTPException(404, "Candidate not found in this plan revision.")
             with span("validator", "Revalidate schedule before approval") as details:
-                codes = workflow.validator.errors(result.recommended.candidate, review_inputs, source)
+                codes = workflow.validator.errors(selected.candidate, review_inputs, source)
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation.")
-            if isinstance(store, PostgresStore) and not result.demo:
+            if selected is not result.recommended:
+                result = result.model_copy(update={
+                    "recommended": selected.model_copy(update={"ranking_reason": None}),
+                    "alternatives": [item.model_copy(update={"ranking_reason": None})
+                                     for item in choices if item.candidate.id != body.candidate_id],
+                    "revision_note": None,
+                })
+            if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 cloud_operation(catalog.save_schedule, user, inputs, result, selected=True,
                                 connection=store.connection.get())
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
@@ -618,6 +698,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             response = record.view()
             record.approvals[body.idempotency_key] = (body, response)
             store.put("plans", user, plan_id, record)
+            store.put("active_plan", user, "current", plan_id)
             return response
 
     @api.post("/v1/semester/events")
@@ -705,7 +786,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 if conversation.plan_id:
                     recent = store.get("plans", user, conversation.plan_id)
                 if recent is None:
-                    recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+                    recent = selected_plan_for(user)
                 details["has_schedule_context"] = recent is not None
             current = (recent.selected or recent.result) if recent else None
             local_changes = local_schedule_changes(body.message, current.recommended.candidate if current else None)
@@ -729,7 +810,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 intent = intent.model_copy(update={"action": "revise"})
 
         current_recommendation = (recent.selected or recent.result) if recent else None
-        requested = (requested_term(body.message) or intent.term) if intent else None
+        requested = requested_term(body.message) if intent else None
+        if intent:
+            requested = intent.term or (requested if requested != intent.graduation_term else None)
         another = bool(intent and intent.action == "revise" and ANOTHER_SCHEDULE.search(body.message))
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
                         and (updates or another) and requested in (None, recent.inputs.term)
@@ -741,6 +824,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 courses=tuple(updates.get("preferred_courses", [])), interests=tuple(updates.get("interests", [])),
                 instructors=tuple(updates.get("preferred_instructors", [])),
                 styles=tuple(updates.get("preferred_teaching_styles", [])),
+                workload=updates.get("preferred_workload"),
                 excluded_candidate=previous.id if another else None,
             )
             with span("agent", "Schedule revision triage") as details:
@@ -750,6 +834,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     "Kept the existing profile and applied the requested changes."
                 )
             profile_data = recent.inputs.profile.model_dump()
+            for included, excluded, normalize in (
+                ("preferred_courses", "excluded_courses", lambda code: "".join(code.upper().split())),
+                ("preferred_instructors", "excluded_instructors", normalized_name),
+            ):
+                for field, opposite in ((included, excluded), (excluded, included)):
+                    requested_values = {normalize(value) for value in updates.get(opposite, [])}
+                    if requested_values:
+                        profile_data[field] = [value for value in profile_data[field] if normalize(value) not in requested_values]
             for field in (*REVISION_LIST_FIELDS, "avoid_weekdays"):
                 if updates.get(field):
                     updates[field] = list(dict.fromkeys([*profile_data[field], *updates[field]]))
@@ -776,15 +868,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         details["profile_found"] = saved is not None
                         agent["summary"] = (
                             "Read the saved planning profile and applied explicit chat overrides."
-                            if saved is not None else "Collected term, degree program, course history and credit limits from intake."
+                            if saved is not None else "No saved planning profile was found. Used details from this conversation."
                         )
                     explicit = requested
-                    if saved is not None:
+                    if not explicit and UNSPECIFIED_TERM.search(body.message):
+                        conversation.draft = {**conversation.draft, **updates}
+                        conversation.draft.pop("term", None)
+                        conversation.draft.setdefault("min_credits", 12)
+                        outcome = NeedsInput(fields=["term"], message="Which term should I plan for? For example, Spring 2027.")
+                        agent["summary"] = "Asked for a specific target term before generating a schedule."
+                    elif saved is not None:
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
-                                "Your profile is saved. Planning supports SEAS Computer Science and Columbia College "
-                                "Psychology and Political Science."
+                                "Your profile is saved. Verified planning covers Computer Science in Engineering, "
+                                "Columbia College, and General Studies, Earth and Environmental Engineering in Engineering, "
+                                "and Psychology and Political Science in Columbia College and General Studies."
                             ))
                         else:
                             with span("skill", "Use saved profile"):
@@ -799,12 +898,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                     outcome = Blocked(codes=["INVALID_PREFERENCES"], message="Check your academic year and credit range.")
                     else:
                         defaults = {"term": snapshot.term, "min_credits": 12, "max_credits": 18}
-                        defaults.update(updates)
                         if explicit:
                             intent = intent.model_copy(update={"term": explicit})
                         with span("skill", "Collect planning inputs", context={"required_fields": list(intake.required)}) as details:
-                            conversation.draft, outcome = intake.draft(intent, {**defaults, **conversation.draft})
+                            conversation.draft, outcome = intake.draft(intent, {**defaults, **conversation.draft, **updates})
                             details["missing_fields"] = getattr(outcome, "fields", [])
+                            if isinstance(outcome, NeedsInput):
+                                agent["summary"] += " Asked for " + ", ".join(field.replace("_", " ") for field in outcome.fields) + "."
                         if isinstance(outcome, PlanInput):
                             inputs = outcome
             elif intent.action == "unsupported":
@@ -813,8 +913,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 with span("agent", "Semester Agent", context={"has_selected_plan": recent is not None}) as agent:
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
-                        current_plan = (recent.selected or recent.result) if recent else None
-                        current_profile = recent.inputs if recent else conversation.profile
+                        active = selected_plan_for(user) if conversation.plan_id else recent
+                        context_plan = active or recent
+                        current_plan = (context_plan.selected or context_plan.result) if context_plan else None
+                        current_profile = context_plan.inputs if context_plan else conversation.profile
                         if current_plan is None and cloud_students and catalog:
                             current_plan = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
                             if current_plan and current_profile is None:
@@ -912,9 +1014,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     except OSError:
                         logger.warning("Could not save trace file for run %s. The database copy may still be available.", trace.run_id)
 
+    if guest_mode:
+        @api.middleware("http")
+        async def guest_access(request: Request, call_next):
+            path = request.url.path
+            if (path.startswith(("/v1/gmail/", "/v1/calendar/", "/v1/email-drafts"))
+                    or path.endswith("/calendar-export") or path == "/v1/catalog/courses/refresh"):
+                return JSONResponse({"detail": "This action is unavailable in guest mode."}, status_code=403)
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("Sec-Fetch-Site") == "cross-site":
+                return JSONResponse({"detail": "Open the planner to make changes."}, status_code=403)
+            response = await call_next(request)
+            if path.startswith("/v1/"):
+                response.headers["Cache-Control"] = "private, no-store"
+            return response
+
     return api
 
 
 load_settings()
+hosted_guest = os.getenv("VERCEL") == "1" and os.getenv("PLANNER_HOSTED_SIGN_IN") != "1"
 app = create_app(db_path=os.getenv("PLANNER_DB_PATH", DEFAULT_DB),
-                 trace_dir=os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR), live=True, cloud_students=True)
+                 trace_dir=None if os.getenv("VERCEL") == "1" else os.getenv("PLANNER_TRACE_DIR", DEFAULT_TRACE_DIR),
+                 live=True, cloud_students=not hosted_guest, guest_mode=hosted_guest)

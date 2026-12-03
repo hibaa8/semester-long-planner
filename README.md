@@ -31,11 +31,15 @@ Set `OPENAI_API_KEY` in an untracked `.env` at the repository root. If you have 
 .venv/bin/python -m planner.webdev --live-catalog --openai-chat
 ```
 
-Stop the demo server first if it’s using the same port. Live schedule generation currently covers Spring 2027 for SEAS Computer Science and Columbia College Psychology and Political Science. Try **“Plan my schedule. I prefer discussion-based classes.”** to test teaching-style preferences.
+Stop the demo server first if it’s using the same port. Try **“Plan my schedule. I prefer discussion-based classes.”** to test teaching-style preferences.
+
+Verified Spring 2027 planning covers **Computer Science** in Columbia Engineering, Columbia College, and General Studies, **Earth and Environmental Engineering** in Columbia Engineering, and **Psychology** and **Political Science** in Columbia College and General Studies. Choose your school as well as your major in the profile. The planner combines the corresponding Bulletin rules with sections for the requested term. Other programs need a verified ruleset, and other terms need both section data and verified instructional dates. See the [planner guide](docs/planner-system.md) for the sources and coverage limits.
 
 Scroll below chat to see the **One Shot prompt**. Once you have a planner schedule and OpenAI is configured, click **One Shot**, then **Evaluate** to see both schedules, rubric scores, and the winner. The shared benchmark below reads the published synthetic evaluation report when the page loads.
 
 The localhost runner uses `.planner/web-test.sqlite3` for student data and a local test identity. The signed-in service uses Supabase Auth and the private Postgres `planner` schema. Use the localhost runner for development on your own machine.
+
+In the planning profile, **Preferred workload** sets a target for the mix of demanding courses. The recommendation’s rubric shows the workload score and explains how much evidence was available.
 
 ### Run from Terminal
 
@@ -46,10 +50,36 @@ The localhost runner uses `.planner/web-test.sqlite3` for student data and a loc
 
 ## Architecture
 
+```mermaid
+flowchart TD
+    Chat["Student message in React chat"] --> Triage["FastAPI · Triage and preference intake"]
+
+    Triage -->|"New schedule or different term"| Pref["Preferences Agent<br/>Profile, degree progress, interests and availability"]
+    Pref --> Schedule["Scheduling Agent<br/>Generate up to ten candidates"]
+    Schedule --> Validate["Validator<br/>Remove invalid schedules"]
+    Validate --> Teacher["Teacher Agent<br/>Attach instructor and CULPA evidence"]
+    Teacher --> Rank["Evaluation Agent<br/>Rank and explain viable schedules"]
+    Rank --> Proposal["Draft recommendation and alternatives<br/>Student selects a schedule explicitly"]
+
+    Triage -->|"Follow-up to a schedule suggestion"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
+    Recheck --> Match{"Does a valid candidate fit?"}
+    Match -->|"Yes · reuse it"| Teacher
+    Match -->|"No · run the full pipeline"| Pref
+
+    Triage -->|"Manage classes during the semester"| Semester["Semester Assistant<br/>Read schedule, deadlines, policies and saved items"]
+    Semester --> Guidance["Answer the question or prepare a draft action"]
+    Semester -.->|"Section change or conflict via repair"| Pref
+```
+
 - **React frontend** in `frontend/` provides chat, profile and transcript intake, schedule results, trace inspection, and the side-by-side comparison.
 - **FastAPI backend** in `planner/api.py` validates requests, scopes student records to the session, and orchestrates planning and follow-ups.
-- **Triage** sends new planning requests through **Preferences → Scheduling → Validator → Teacher → Evaluation**. The validator removes schedules that fail hard checks such as prerequisites, credits, or time conflicts. The Teacher Agent attaches section-specific instructor evidence to all valid candidates. Evaluation ranks them and explains the recommendation and alternatives.
-- **Semester Assistant** handles questions about a student’s current classes, deadlines, workload, and policies. Schedule revisions can revalidate and re-rank existing candidates before generating new ones.
+- **New schedule requests** use the full planning pipeline. The Validator checks prerequisites, credits, and conflicts. The Teacher Agent attaches evidence to all valid candidates, then Evaluation ranks them.
+- **Follow-ups on a suggestion** such as “I want to add another course” start with saved candidates. If none fit the updated request, Triage sends the updated inputs through the full pipeline. The revised recommendation is a draft.
+- **In-semester requests** go to the Semester Assistant for current classes, deadlines, workload, and policies. A repair of a selected schedule can run the planner again. Applying a repair or exporting calendar events requires student approval.
 - **Data and evidence** come from the Columbia Bulletin, Course Directory, stored catalog snapshots when needed, and CULPA. **One Shot** generates a separate proposal, and the **Blind Judge** compares the two schedules against the same rubric after validation.
 
 See [system architecture, database schema, and guardrails](docs/planner-system.md) and the [20-profile evaluation](docs/columbia-evaluation-degree-fit.md).
+
+## Deploy on Vercel Hobby
+
+Import the repository with its root directory set to the repository root. The FastAPI entry point serves the React build and the API from one origin. Leave Fluid Compute enabled. See the [Vercel setup and verification guide](docs/vercel-deployment.md) for the required environment variables, database migrations and Google sign-in setup.

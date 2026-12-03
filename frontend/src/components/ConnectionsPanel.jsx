@@ -1,6 +1,4 @@
 import React, { useState } from 'react';
-import { api } from './api.js';
-import { authEnabled } from './auth.js';
 
 // Connect Google Calendar (busy times only) and Gmail (send-only, for approved emails).
 const SERVICES = [
@@ -8,7 +6,7 @@ const SERVICES = [
   { id: 'gmail', name: 'Gmail', note: 'Sends only emails you approve.' },
 ];
 
-export default function ConnectionsPanel() {
+export default function ConnectionsPanel({ api, enabled }) {
   const [status, setStatus] = useState('');
   const [working, setWorking] = useState('');
 
@@ -31,12 +29,12 @@ export default function ConnectionsPanel() {
 
   return <details className="panel">
     <summary>Connected accounts</summary>
-    {!authEnabled && <p className="muted">Available in the signed-in app. The local test server turns Google features off.</p>}
+    {!enabled && <p className="muted">Sign in to connect Google accounts. The local test server turns Google features off.</p>}
     {SERVICES.map(s => <div className="connection" key={s.id}>
       <div><strong>{s.name}</strong><p className="muted">{s.note}</p></div>
       <div className="connection-actions">
-        <button className="secondary" type="button" disabled={!authEnabled || !!working} onClick={() => connect(s.id)}>Connect</button>
-        <button className="text-button" type="button" disabled={!authEnabled || !!working} onClick={() => disconnect(s.id)}>Disconnect</button>
+        <button className="secondary" type="button" disabled={!enabled || !!working} onClick={() => connect(s.id)}>Connect</button>
+        <button className="text-button" type="button" disabled={!enabled || !!working} onClick={() => disconnect(s.id)}>Disconnect</button>
       </div>
     </div>)}
     {status && <p role="status">{status}</p>}

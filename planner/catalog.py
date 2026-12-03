@@ -101,7 +101,12 @@ class CatalogDatabase:
         settings = {"sslmode": self.sslmode, "connect_timeout": 5}
         if self.sslmode == "verify-full":
             import certifi
-            settings["sslrootcert"] = os.getenv("PLANNER_CATALOG_SSLROOTCERT") or certifi.where()
+            configured = os.getenv("PLANNER_CATALOG_SSLROOTCERT")
+            hostname = psycopg2.extensions.parse_dsn(self.dsn).get("host", "")
+            supabase_host = hostname.endswith((".supabase.co", ".pooler.supabase.com"))
+            if supabase_host and (not configured or (os.getenv("VERCEL") == "1" and not Path(configured).is_file())):
+                configured = str(Path(__file__).with_name("resources") / "supabase-root-2021.pem")
+            settings["sslrootcert"] = configured or certifi.where()
         return psycopg2.connect(self.dsn, **settings)
 
     def save_preferences(self, owner, profile):
@@ -110,17 +115,18 @@ class CatalogDatabase:
             cur.execute("""
                 INSERT INTO planner.preferences
                     (user_id, school, major, class_year, target_term_code, graduation_term_code,
-                     max_credits, interests, completed_course_codes)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     max_credits, interests, completed_course_codes, preferred_workflow, preferred_workload)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (user_id) DO UPDATE SET
                     school = EXCLUDED.school, major = EXCLUDED.major, class_year = EXCLUDED.class_year,
                     target_term_code = EXCLUDED.target_term_code,
                     graduation_term_code = EXCLUDED.graduation_term_code, max_credits = EXCLUDED.max_credits,
                     interests = EXCLUDED.interests, completed_course_codes = EXCLUDED.completed_course_codes,
+                    preferred_workflow = EXCLUDED.preferred_workflow, preferred_workload = EXCLUDED.preferred_workload,
                     updated_at = now()
                 """, (str(owner), profile.school, profile.major, profile.year, registrar_term(profile.term),
                       registrar_term(profile.graduation_term), profile.max_credits, profile.interests,
-                      profile.completed_course_codes))
+                      profile.completed_course_codes, profile.preferred_workflow, profile.preferred_workload))
 
     @contextmanager
     def _write_cursor(self, connection=None):
@@ -172,17 +178,18 @@ class CatalogDatabase:
         with closing(self.connect()) as conn, conn.cursor() as cur:
             cur.execute("""
                 SELECT school, major, class_year, target_term_code, graduation_term_code,
-                       max_credits, interests, completed_course_codes
+                       max_credits, interests, completed_course_codes, preferred_workflow, preferred_workload
                 FROM planner.preferences WHERE user_id = %s
                 """, (str(owner),))
             row = cur.fetchone()
         if row is None:
             return None
-        school, major, year, target, graduation, credits, interests, completed = row
+        school, major, year, target, graduation, credits, interests, completed, workflow, workload = row
         return ProfileSettings(school=school, major=major, year=year,
                                term=f"{target[:4]}-{SEASONS[target[-1]]}",
                                graduation_term=f"{graduation[:4]}-{SEASONS[graduation[-1]]}",
-                               max_credits=credits, interests=interests, completed_course_codes=completed)
+                               max_credits=credits, interests=interests, completed_course_codes=completed,
+                               preferred_workflow=workflow, preferred_workload=workload)
 
     def latest_selected_schedule(self, owner):
         with closing(self.connect()) as conn, conn.cursor() as cur:

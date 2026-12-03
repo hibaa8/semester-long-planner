@@ -133,7 +133,7 @@ def ocr(data: bytes, suffix: str) -> str:
     raise TranscriptError("Could not read this scan. Try a clear PNG or JPEG, or a PDF with selectable text.")
 
 
-def import_transcript(data: bytes) -> TranscriptImport:
+def import_transcript(data: bytes, *, allow_ocr: bool = True) -> TranscriptImport:
     if data.startswith(b"%PDF-"):
         try:
             document = PdfReader(BytesIO(data))
@@ -155,6 +155,11 @@ def import_transcript(data: bytes) -> TranscriptImport:
         text = "\n".join(pages)
         courses = parse_course_rows(text)
         if any(not page.strip() for page in pages) or not courses:
+            if not allow_ocr:
+                if not courses:
+                    raise TranscriptError("Upload a PDF with selectable text. Scan recognition is available in the local planner.")
+                return TranscriptImport(method="pdf_text", courses=courses,
+                                        warning="Only pages with selectable text were read. Review the detected courses.")
             try:
                 scanned = ocr(data, "pdf")
             except TranscriptError:
@@ -164,6 +169,8 @@ def import_transcript(data: bytes) -> TranscriptImport:
                                         warning="Some pages could not be read. Review the detected courses.")
             return TranscriptImport(method="pdf_ocr", courses=parse_course_rows(text + "\n" + scanned))
         return TranscriptImport(method="pdf_text", courses=courses)
+    if not allow_ocr:
+        raise TranscriptError("Upload a PDF with selectable text. Image recognition is available in the local planner.")
     formats = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"II*\x00", "tif"),
                (b"MM\x00*", "tif"), (b"BM", "bmp"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
     suffix = next((kind for magic, kind in formats if data.startswith(magic)), None)

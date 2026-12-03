@@ -29,6 +29,10 @@ Code = Annotated[str, Field(min_length=1, max_length=50)]
 ShortText = Annotated[str, Field(min_length=1, max_length=160)]
 
 
+WorkflowPreference = Literal["projects", "labs", "problem_sets", "exams", "writing", "discussion"]
+WorkloadPreference = Literal["light", "balanced", "challenging"]
+
+
 class Profile(StrictModel):
     major: Code
     year: int = Field(ge=1, le=8)
@@ -41,6 +45,9 @@ class Profile(StrictModel):
     preferred_courses: list[Code] = Field(default_factory=list, max_length=40)
     preferred_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
     preferred_teaching_styles: list[ShortText] = Field(default_factory=list, max_length=10)
+    # Accept older saved profiles while omitting this retired setting from new output.
+    preferred_workflow: WorkflowPreference | None = Field(default=None, exclude=True)
+    preferred_workload: WorkloadPreference | None = None
     excluded_courses: list[Code] = Field(default_factory=list, max_length=40)
     excluded_instructors: list[ShortText] = Field(default_factory=list, max_length=10)
     earliest_start: time | None = None
@@ -73,6 +80,9 @@ class ProfileSettings(StrictModel):
     year: int = Field(ge=1, le=8)
     max_credits: float = Field(ge=12, le=21)
     interests: list[ShortText] = Field(default_factory=list, max_length=20)
+    # Accept older saved profiles while omitting this retired setting from new output.
+    preferred_workflow: WorkflowPreference | None = Field(default=None, exclude=True)
+    preferred_workload: WorkloadPreference | None = None
     completed_course_codes: list[Code] = Field(default_factory=list, max_length=200)
 
     def to_plan_input(self) -> PlanInput | None:
@@ -81,15 +91,24 @@ class ProfileSettings(StrictModel):
         seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
                           "fufoundationschoolofengineeringandappliedscience"}
         cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
+        eee = major in {"earthandenvironmentalengineering", "earthenvironmentalengineering", "eee", "seas-eee-bs"}
         college = school in {"cc", "columbiacollege"}
+        gs = school in {"gs", "generalstudies", "schoolofgeneralstudies", "columbiageneralstudies"}
+        arts_school = "GS" if gs else "CC"
         code = ("SEAS-CS-BS" if seas and cs else
-                "CC-PSYC-BA" if college and major in {"psychology", "psyc", "cc-psyc-ba"} else
-                "CC-POLS-BA" if college and major in {"politicalscience", "polisci", "pols", "cc-pols-ba"} else None)
+                "SEAS-EEE-BS" if seas and eee else
+                f"{arts_school}-CS-BA" if (college or gs) and (cs or major == f"{arts_school.lower()}-cs-ba") else
+                f"{arts_school}-PSYC-BA" if (college or gs) and major in {
+                    "psychology", "psyc", f"{arts_school.lower()}-psyc-ba"} else
+                f"{arts_school}-POLS-BA" if (college or gs) and major in {
+                    "politicalscience", "polisci", "pols", f"{arts_school.lower()}-pols-ba"} else None)
         if code is None:
             return None
         return PlanInput(term=self.term, profile=Profile(
             major=code, year=self.year, graduation_term=self.graduation_term,
-            min_credits=12, max_credits=min(self.max_credits, 18) if college else self.max_credits, interests=self.interests,
+            min_credits=12, max_credits=min(self.max_credits, 18) if (college or gs) else self.max_credits,
+            interests=self.interests,
+            preferred_workload=self.preferred_workload,
             completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
         ))
 
@@ -143,6 +162,7 @@ class Review(StrictModel):
     summary: str
     workload: str | None = None
     teaching_styles: list[str] = Field(default_factory=list)
+    coursework: list[WorkflowPreference] = Field(default_factory=list, exclude=True)
     provider_instructor_id: int | None = None
     provider_instructor_name: str | None = None
     provider_course_id: int | None = None

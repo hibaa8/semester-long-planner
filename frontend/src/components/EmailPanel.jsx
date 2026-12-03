@@ -1,9 +1,7 @@
 import React, { useState } from 'react';
-import { api } from './api.js';
-import { authEnabled } from './auth.js';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel() {
+export default function EmailPanel({ api, enabled }) {
   const [to, setTo] = useState('');
   const [purpose, setPurpose] = useState('');
   const [draft, setDraft] = useState(null);
@@ -36,16 +34,16 @@ export default function EmailPanel() {
 
   return <details className="panel">
     <summary>Email a professor or TA</summary>
-    {!authEnabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
+    {!enabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
     {!draft && <form className="email-form" onSubmit={createDraft}>
       <label>To (comma-separated)
-        <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" required disabled={!authEnabled} />
+        <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" required disabled={!enabled} />
       </label>
       <label>What should it say?
         <textarea value={purpose} onChange={e => setPurpose(e.target.value)} maxLength={1200} rows={4} required
-          placeholder="Ask if I can attend Thursday office hours instead of Tuesday." disabled={!authEnabled} />
+          placeholder="Ask if I can attend Thursday office hours instead of Tuesday." disabled={!enabled} />
       </label>
-      <button className="primary" disabled={!authEnabled || working || !to.trim() || !purpose.trim()}>
+      <button className="primary" disabled={!enabled || working || !to.trim() || !purpose.trim()}>
         {working ? 'Drafting…' : 'Draft email'}</button>
     </form>}
     {draft && <div className="email-draft">

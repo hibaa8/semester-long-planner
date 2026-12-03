@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "fastapi",
+  "functions": {
+    "app.py": {
+      "maxDuration": 120,
+      "includeFiles": "{docs/columbia-evaluation-degree-fit.md,planner/resources/supabase-root-2021.pem}"
+    }
+  }
+}

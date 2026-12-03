@@ -1,11 +1,36 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import Login from './components/Login.jsx';
+import { createAuthClient } from './supabaseClient.js';
+import ConnectionsPanel from './components/ConnectionsPanel.jsx';
+import EmailPanel from './components/EmailPanel.jsx';
 import './styles.css';
-import { api } from './api.js';
-import { AuthGate, SignOutButton } from './AuthGate.jsx';
-import ConnectionsPanel from './ConnectionsPanel.jsx';
-import EmailPanel from './EmailPanel.jsx';
 
+let accessToken = null;
+
+async function api(path, body, { method = "POST", raw = false, signal } = {}) {
+  const headers = {};
+  if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+  if (body !== undefined) headers['Content-Type'] = raw ? 'application/octet-stream' : 'application/json';
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : method,
+    signal,
+    headers,
+    body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
+  });
+  const content = await response.text();
+  let data;
+  try { data = JSON.parse(content); }
+  catch { data = { detail: content || 'The server returned an empty response.' }; }
+  const runId = response.headers.get('X-Planner-Run-ID');
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map(item => `${item.loc?.slice(1).join('.')}: ${item.msg}`).join('; ')
+      : data.detail;
+    throw Object.assign(new Error(detail || 'The request failed.'), { runId, status: response.status });
+  }
+  return { data, runId };
+}
 
 function Metrics({ entries }) {
   return <dl className="metrics">{entries.map(([label, value]) =>
@@ -43,6 +68,14 @@ function Trace({ runId, label = 'View trace' }) {
     catch (err) { setError(err.message); }
     finally { setLoading(false); }
   }
+  function download() {
+    const file = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = file;
+    link.download = `${runId}.json`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(file), 1000);
+  }
   return <details className="trace" onToggle={load}>
     <summary>{label}<span className="trace-id">{runId.slice(0, 8)}</span></summary>
     {loading && <p role="status">Loading trace…</p>}
@@ -55,7 +88,7 @@ function Trace({ runId, label = 'View trace' }) {
       <details className="notes"><summary>Recorded steps and context</summary>
         {report.steps.length ? <TraceSteps steps={report.steps} /> : <p className="muted">No agent steps recorded.</p>}
       </details>
-      <a className="download" href={`/v1/traces/${runId}`} download={`${runId}.json`}>Download JSON</a>
+      <button type="button" className="text-button download" onClick={download}>Download JSON</button>
     </>}
   </details>;
 }
@@ -65,7 +98,8 @@ const plannerCriteria = {
   course_load: ['Course load', 'How closely this schedule reaches the school’s credit and course-count targets.'],
   preference_match: ['Student preferences', 'Match to requested courses and interests.'],
   instructor_fit: ['Professor fit', 'Match to requested professors and teaching styles, with exact course and instructor reviews when available.'],
-  workload_balance: ['Workload balance', 'Fit to the requested workload when reviews cover the schedule.'],
+  workload_balance: ['Workload fit', 'Estimated fit to your workload preference, with coverage from matched reviews.'],
+  coursework_fit: ['Coursework format', 'Share of courses with catalog or matched review evidence for your preferred work.'],
 };
 const rejectionText = {
   COURSE_COUNT_MISMATCH: 'Different course count than requested',
@@ -78,16 +112,17 @@ const rejectionText = {
   EXCLUDED_COURSE_OR_INSTRUCTOR: 'Includes a course or professor you asked to avoid',
 };
 
-function PlannerRubric({ result }) {
+function PlannerRubric({ result, selected, onChoose, saving }) {
   const [alternative, setAlternative] = useState(0);
   const valid = result.alternatives || [];
   const rejected = result.rejected || [];
   const other = valid[alternative];
   const marks = [result.recommended, ...(other ? [other] : [])];
-  if (!Object.keys(result.rubric || {}).length && !rejected.length) return null;
+  const mainLabel = selected ? 'Selected' : 'Recommended';
+  if (!other && !Object.keys(result.rubric || {}).length && !rejected.length) return null;
   return <details className="notes rubric-details">
-    <summary>Score and alternatives</summary>
-    <p className="muted">The planner averages the weighted scores from available evidence. During a revision it first favors keeping your current courses and sections.</p>
+    <summary>{selected && onChoose ? 'Change schedule or compare alternatives' : 'Score and alternatives'}</summary>
+    <p className="muted">The planner averages the weighted scores from available evidence.</p>
     {other && <label className="alternative-picker">Compare with
       <select value={alternative} onChange={event => setAlternative(Number(event.target.value))}>
         {valid.map((item, index) => <option key={item.candidate.id} value={index}>
@@ -96,12 +131,14 @@ function PlannerRubric({ result }) {
       </select>
     </label>}
     {other && <div className="comparison-grid">
-      <CandidateColumn title="Recommended" candidate={marks[0].candidate} />
+      <CandidateColumn title={mainLabel} candidate={marks[0].candidate} />
       <CandidateColumn title={`Alternative ${alternative + 1}`} candidate={other.candidate} />
     </div>}
-    {other && <p><strong>Why this alternative ranked lower</strong> {other.ranking_reason}</p>}
+    {other?.ranking_reason && <p><strong>Why this alternative ranked lower</strong> {other.ranking_reason}</p>}
+    {other && onChoose && <button className="secondary select" type="button" disabled={saving}
+      onClick={() => onChoose(other.candidate.id)}>Use this alternative</button>}
     <table className="rubric-table">
-      <thead><tr><th scope="col">Rubric criterion</th><th scope="col">Recommended</th>{other && <th scope="col">Alternative</th>}</tr></thead>
+      <thead><tr><th scope="col">Rubric criterion</th><th scope="col">{mainLabel}</th>{other && <th scope="col">Alternative</th>}</tr></thead>
       <tbody>{Object.entries(result.rubric).map(([key, weight]) => <tr key={key}>
         <th scope="row"><strong>{plannerCriteria[key]?.[0] || key} · {Math.round(weight * 100)}%</strong><small>{plannerCriteria[key]?.[1]}</small></th>
         {marks.map(item => <td key={item.candidate.id}>{item.components[key] == null ? 'Unavailable' : `${(item.components[key] * 10).toFixed(2)} / 10`}</td>)}
@@ -154,29 +191,31 @@ function CalendarExport({ planId, enabled }) {
   </details>;
 }
 
-function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
+function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable, selected = false, revision = 0,
+  allowReplacement = false, repair = false, onRefresh }) {
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const { candidate, citations, rationale, score } = result.recommended;
   const courseCount = new Set(candidate.sections.filter(s => s.credits > 0).map(s => s.course_id)).size;
-  async function select() {
+  async function select(candidateId) {
     setSaving(true);
     try {
-      const { data: current } = await api(`/v1/plans/${result.plan_id}`);
       const response = await api(`/v1/plans/${result.plan_id}/selection`, {
-        candidate_id: candidate.id, expected_revision: current.revision, idempotency_key: crypto.randomUUID(),
+        candidate_id: candidateId, expected_revision: revision, idempotency_key: crypto.randomUUID(),
       });
       setNotice('Schedule selected. You can now ask about your saved courses.');
-      setSaved(true);
-      onSelect(response.data.plan);
+      onSelect(response.data);
       if (response.runId) onTrace(response.runId);
-    } catch (err) { setNotice(err.message); }
+    } catch (err) {
+      setNotice(err.message);
+      if (err.status === 409) onRefresh?.();
+    }
     finally { setSaving(false); }
   }
   const displayTime = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
   return <>
-    <div className="result-heading"><h3>Recommended schedule</h3>{result.demo && <span className="mode">Demo data</span>}</div>
+    <div className="result-heading"><h3>{repair ? 'Proposed schedule change' : selected ? 'Saved schedule' : 'Recommended schedule'}</h3>
+      {result.demo && <span className="mode">Demo data</span>}</div>
     {result.revision_note && <p>{result.revision_note}</p>}
     <Metrics entries={[[ 'Courses', courseCount ], [ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', `${(score * 10).toFixed(2)} / 10` ]]} />
     <ul className="courses">{candidate.sections.map(section => {
@@ -185,21 +224,24 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable }) {
         <p>{section.instructor || 'Instructor pending'}</p><p>{meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span>{section.credits} cr</span></li>;
     })}</ul>
     {result.load_guidance && <p className="muted">{result.load_guidance}</p>}
-    <PlannerRubric result={result} />
+    <PlannerRubric key={candidate.id} result={result} selected={selected} saving={saving}
+      onChoose={(!selected || allowReplacement) ? select : null} />
     {rationale?.length > 0 && <details className="notes"><summary>Course and professor evidence</summary><ul>{rationale.map((line, i) => <li key={i}>{line}</li>)}</ul></details>}
     {citations?.length > 0 && <details className="notes"><summary>Sources ({citations.length})</summary>
       <ul>{citations.map(s => <li key={s.id}>{s.url && /^https?:\/\//i.test(s.url)
         ? <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : s.title}</li>)}</ul></details>}
     {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
-    <button className="secondary select" type="button" disabled={saving || saved} onClick={select}>{saving ? 'Selecting…' : saved ? 'Schedule selected' : 'Select schedule'}</button>
+    {!selected && <button className="secondary select" type="button" disabled={saving}
+      onClick={() => select(candidate.id)}>{saving ? 'Selecting…' : 'Select schedule'}</button>}
     {comparable && <a className="comparison-link" href="#one-shot">Compare with One Shot</a>}
-    {saved && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
+    {selected && !result.demo && calendarEnabled && <CalendarExport planId={result.plan_id} enabled />}
     {notice && <p role="status">{notice}</p>}
   </>;
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
-  graduation_term: '2029-spring', max_credits: '18', interests: '' };
+  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workload: '' };
+const workloadOptions = { light: 'Light', balanced: 'Balanced', challenging: 'Challenging' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
 function termLabel(value) {
@@ -207,7 +249,7 @@ function termLabel(value) {
   return `${seasonNames[season] || season} ${year}`;
 }
 
-function Profile({ pending, mode, planningTerms }) {
+function Profile({ pending, mode, planningTerms, uploadConfig }) {
   const [form, setForm] = useState(defaults);
   const [courses, setCourses] = useState([]);
   const [notice, setNotice] = useState('');
@@ -229,7 +271,7 @@ function Profile({ pending, mode, planningTerms }) {
   function applySaved(profile) {
     if (!profile) return;
     const { completed_course_codes, interests, ...fields } = profile;
-    setForm({ ...fields, interests: interests.join(', ') });
+    setForm({ ...defaults, ...fields, interests: interests.join(', ') });
     setCourses(completed_course_codes.map(code => ({ code, selected: true })));
   }
 
@@ -248,7 +290,7 @@ function Profile({ pending, mode, planningTerms }) {
     onChange={event => update(name, event.target.value)} {...attrs} /></label>;
   const select = (name, label, options) => <label>{label}<select name={name} value={form[name]}
     onChange={event => update(name, event.target.value)}>
-      {options.map(value => <option key={value} value={value}>{termLabel(value)}</option>)}
+      {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
     </select></label>;
 
   function example() {
@@ -266,8 +308,8 @@ function Profile({ pending, mode, planningTerms }) {
     if (!file) return;
     setError('');
     setNotice('');
-    if (file.size > 12 * 1024 * 1024) {
-      setError('Upload one transcript up to 12 MB.');
+    if (file.size > uploadConfig.transcript_limit) {
+      setError(`Upload one transcript up to ${uploadConfig.transcript_ocr ? 12 : 4} MB.`);
       return;
     }
     const controller = new AbortController();
@@ -314,6 +356,7 @@ function Profile({ pending, mode, planningTerms }) {
         year: Number(form.year),
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
+        preferred_workload: form.preferred_workload || null,
         completed_course_codes: courses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
       setLoadError('');
@@ -329,19 +372,21 @@ function Profile({ pending, mode, planningTerms }) {
     <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2>
       <button type="button" className="text-button" onClick={example} disabled={!loaded || !!busy}>Load example</button></div>
     <form className="profile-fields" onSubmit={submit}>
-      {select('term', 'Target term', targetTerms)}
-      {select('graduation_term', 'Graduation term', graduationTerms)}
-      {field('school', 'School', { placeholder: 'SEAS', required: true, maxLength: 160 })}
-      {field('major', 'Major', { placeholder: 'Computer Science, Psychology, or Political Science', required: true, maxLength: 160 })}
+      {select('term', 'Target term', targetTerms.map(term => [term, termLabel(term)]))}
+      {select('graduation_term', 'Graduation term', graduationTerms.map(term => [term, termLabel(term)]))}
+      {field('school', 'School', { placeholder: 'SEAS, Columbia College, or General Studies', required: true, maxLength: 160 })}
+      {field('major', 'Major', { placeholder: 'e.g. Computer Science', required: true, maxLength: 160 })}
       {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
+      {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
       <div className="wide transcript-upload">
         <label>Upload Transcript
-          <input type="file" accept="application/pdf,image/*,.heic,.tif,.tiff" onChange={upload}
+          <input type="file" accept={uploadConfig.transcript_ocr ? 'application/pdf,image/*,.heic,.tif,.tiff' : 'application/pdf'} onChange={upload}
             disabled={!loaded || !!busy} aria-describedby="transcript-help" />
         </label>
-        <p className="muted" id="transcript-help">One PDF or image, up to 12 MB.</p>
+        <p className="muted" id="transcript-help">{uploadConfig.transcript_ocr
+          ? 'One PDF or image, up to 12 MB.' : 'One PDF with selectable text, up to 4 MB.'}</p>
         {busy === 'uploading' && <div className="transcript-progress">
           <p role="status" className="muted">Reading {readingFile} locally. Images and scanned PDFs take longer.</p>
           <button className="text-button" type="button" onClick={() => activeUpload.current?.abort()}>Cancel upload</button>
@@ -467,7 +512,7 @@ function Benchmark({ report }) {
   </section>;
 }
 
-function Comparison({ plan, selected, onTrace, reference, referenceError }) {
+function Comparison({ plan, selected, onTrace, reference, referenceError, guestMode }) {
   const [baseline, setBaseline] = useState(null);
   const [judgment, setJudgment] = useState(null);
   const [error, setError] = useState('');
@@ -498,10 +543,11 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
     {reference ? <blockquote className="comparison-prompt">{reference.prompt}</blockquote>
       : <p className="muted">{referenceError || 'Loading the One Shot prompt…'}</p>}
     <div className="comparison-actions">
-      <button type="button" className="secondary" disabled={!plan || !!pending || !!baseline} onClick={() => run('one-shot')}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
-      <button type="button" className="primary" disabled={!baseline || !!pending} onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
+      <button type="button" className="secondary" disabled={guestMode || !plan || !!pending || !!baseline} onClick={() => run('one-shot')}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
+      <button type="button" className="primary" disabled={guestMode || !baseline || !!pending} onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
       {!!pending && <span className="muted" role="status">{pending === 'one-shot' ? 'Generating a schedule…' : 'Comparing both schedules…'}</span>}
     </div>
+    {guestMode && <p className="muted">One Shot and Evaluate are unavailable in guest mode.</p>}
     {error && <p role="alert" className="error">{error}</p>}
     {plan ? <div className="comparison-grid schedule-comparison">
       <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
@@ -520,6 +566,7 @@ function Comparison({ plan, selected, onTrace, reference, referenceError }) {
         {profile.preferred_courses.length > 0 && <p>Preferred courses: {profile.preferred_courses.join(', ')}</p>}
         {!!profile.preferred_instructors?.length && <p>Preferred professors: {profile.preferred_instructors.join(', ')}</p>}
         {!!profile.preferred_teaching_styles?.length && <p>Teaching styles: {profile.preferred_teaching_styles.join(', ')}</p>}
+        {profile.preferred_workload && <p>Preferred workload: {workloadOptions[profile.preferred_workload]}</p>}
         {!!profile.excluded_courses?.length && <p>Courses to avoid: {profile.excluded_courses.join(', ')}</p>}
         {!!profile.excluded_instructors?.length && <p>Professors to avoid: {profile.excluded_instructors.join(', ')}</p>}
         {profile.earliest_start && <p>Earliest start: {profile.earliest_start}</p>}
@@ -559,7 +606,7 @@ function runLabel(operation) {
   return runLabels[operation] || 'Planner run';
 }
 
-function App() {
+function App({ uploadConfig, onSignOut, accountEmail }) {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
   const [turns, setTurns] = useState([]);
@@ -569,6 +616,7 @@ function App() {
   const [planningTerms, setPlanningTerms] = useState([defaults.term]);
   const [backendError, setBackendError] = useState('');
   const [selectedPlan, setSelectedPlan] = useState(null);
+  const [savedPlanError, setSavedPlanError] = useState('');
   const [comparisonReference, setComparisonReference] = useState(null);
   const [referenceError, setReferenceError] = useState('');
   const [calendarEnabled, setCalendarEnabled] = useState(false);
@@ -577,7 +625,19 @@ function App() {
     try { setRuns((await api('/v1/traces')).data); }
     catch { /* The active message still has its own trace link. */ }
   }
+  async function refreshSavedPlan(signal) {
+    try {
+      const { data } = await api('/v1/plans/selected', undefined, { signal });
+      if (!signal?.aborted) {
+        setSelectedPlan(data);
+        setSavedPlanError('');
+      }
+    } catch (err) {
+      if (!signal?.aborted) setSavedPlanError('Could not load your saved schedule.');
+    }
+  }
   useEffect(() => {
+    const controller = new AbortController();
     api('/health').then(({ data }) => {
       setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot');
       setCalendarEnabled(data.calendar_write);
@@ -588,6 +648,8 @@ function App() {
       .then(({ data }) => setComparisonReference(data))
       .catch(() => setReferenceError('The One Shot prompt and benchmark could not be loaded.'));
     refreshRuns();
+    refreshSavedPlan(controller.signal);
+    return () => controller.abort();
   }, []);
 
   async function send(message) {
@@ -612,7 +674,7 @@ function App() {
   }
 
   const latestPlan = turns.findLast(turn => turn.result?.type === 'schedule_result')?.result;
-  const comparisonPlan = selectedPlan || latestPlan;
+  const comparisonPlan = selectedPlan?.plan || latestPlan;
 
   return <div className="shell">
     <header className="topbar">
@@ -620,8 +682,11 @@ function App() {
       <div className="topbar-actions">
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
-          onClick={() => { setConversation(null); setTurns([]); setSelectedPlan(null); }}>New chat</button>
-        <SignOutButton />
+          onClick={() => { setConversation(null); setTurns([]); }}>New chat</button>
+        {onSignOut && <div className="account">
+          {accountEmail && <span className="mode account-email" title={accountEmail}>{accountEmail}</span>}
+          <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>
+        </div>}
       </div>
     </header>
     {backendError && <p role="alert" className="error">{backendError}</p>}
@@ -632,6 +697,7 @@ function App() {
             {!turns.length && <div className="empty">
               <h2>Plan your semester</h2>
               <p>Save your profile to build a schedule, or ask a question about the semester.</p>
+              {selectedPlan && <p><a href="#saved-schedule">View or change your saved schedule</a></p>}
               <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
                 <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
             {turns.map(turn => <article className="turn" key={turn.id}>
@@ -639,10 +705,19 @@ function App() {
               <div className="answer">
                 {turn.error && <p role="alert" className="error">{turn.error}</p>}
                 {turn.result?.type === 'schedule_result'
-                  ? <Schedule result={turn.result} onTrace={refreshRuns} calendarEnabled={calendarEnabled}
-                      onSelect={setSelectedPlan} comparable={comparisonPlan?.plan_id === turn.result.plan_id} />
+                  ? (selectedPlan?.plan.plan_id === turn.result.plan_id
+                    ? <a href="#saved-schedule">View saved schedule</a>
+                    : <Schedule result={turn.result} onTrace={refreshRuns} onSelect={setSelectedPlan}
+                        onRefresh={refreshSavedPlan}
+                        comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
                     <p>{turn.result.message}</p>
+                    {turn.result.type === 'needs_input' && <>
+                      <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
+                      {turn.result.fields?.includes('completed_courses') && <p className="muted">
+                        For example, “I completed COMS W1004 and COMS W3134,” or “I haven’t completed any courses.”
+                      </p>}
+                    </>}
                     {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
                     {turn.result.citations?.map(s => s.url && /^https?:\/\//i.test(s.url)
                       ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
@@ -657,15 +732,26 @@ function App() {
             <button className="primary" disabled={pending || !input.trim()}>Send</button>
           </form>
         </section>
+        {savedPlanError && <p role="alert" className="error">{savedPlanError}{' '}
+          <button type="button" className="text-button" onClick={() => refreshSavedPlan()}>Retry</button>
+        </p>}
+        {selectedPlan && <section id="saved-schedule" className="comparison-results" aria-label="Saved schedule">
+          <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
+            selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
+            calendarEnabled={calendarEnabled} onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />
+          {selectedPlan.pending_repair && <Schedule key={selectedPlan.pending_repair.recommended.candidate.id}
+            result={selectedPlan.pending_repair} revision={selectedPlan.revision}
+            repair onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />}
+        </section>}
         <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
           plan={comparisonPlan} selected={!!selectedPlan} onTrace={refreshRuns}
-          reference={comparisonReference} referenceError={referenceError} />
+          reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} />
         <Benchmark report={comparisonReference?.benchmark} />
       </div>
       <aside className="sidebar" aria-label="Planning controls">
-        <Profile pending={pending} mode={mode} planningTerms={planningTerms} />
-        <ConnectionsPanel />
-        <EmailPanel />
+        <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
+        <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} />
+        <EmailPanel api={api} enabled={Boolean(onSignOut)} />
         <details className="history">
           <summary>Recent runs</summary>
           <button type="button" className="text-button" onClick={refreshRuns}>Refresh runs</button>
@@ -680,4 +766,43 @@ function App() {
   </div>;
 }
 
-createRoot(document.getElementById('root')).render(<AuthGate><App /></AuthGate>);
+function SessionGate() {
+  const [config, setConfig] = useState(null);
+  const [client, setClient] = useState(null);
+  const [session, setSession] = useState(undefined);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let subscription;
+    let active = true;
+    api('/v1/session/config').then(async ({ data }) => {
+      if (!active) return;
+      setConfig(data);
+      if (data.sign_in_required) {
+        const authClient = await createAuthClient(data);
+        if (!active) return;
+        setClient(authClient);
+        const result = authClient.auth.onAuthStateChange((_, nextSession) => {
+          accessToken = nextSession?.access_token || null;
+          setSession(nextSession);
+        });
+        subscription = result.data.subscription;
+      }
+    }).catch(err => { if (active) setError(err.message); });
+    return () => { active = false; subscription?.unsubscribe(); accessToken = null; };
+  }, []);
+
+  async function signOut() {
+    setError('');
+    const { error: issue } = await client.auth.signOut({ scope: 'local' });
+    if (issue) setError(issue.message);
+  }
+
+  if (config && !config.sign_in_required) return <App uploadConfig={config} />;
+  if (session) return <>
+    {error && <p className="shell error" role="alert">{error}</p>}
+    <App key={session.user.id} uploadConfig={config} onSignOut={signOut} accountEmail={session.user.email} />
+  </>;
+  return <Login client={client} ready={Boolean(client) && session === null} startupError={error} />;
+}
+
+createRoot(document.getElementById('root')).render(<SessionGate />);
