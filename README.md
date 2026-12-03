@@ -37,6 +37,8 @@ Verified Spring 2027 planning covers **Computer Science** in Columbia Engineerin
 
 Scroll below chat to see the **One Shot prompt**. Once you have a planner schedule and OpenAI is configured, click **One Shot**, then **Evaluate** to see both schedules, rubric scores, and the winner. The shared benchmark below reads the published synthetic evaluation report when the page loads.
 
+The [ten-student workload evaluation](docs/workload-evaluation.md) reports hard validation, workload evidence coverage, both A/B judge orders, and guest-state stress testing.
+
 The localhost runner uses `.planner/web-test.sqlite3` for student data and a local test identity. The signed-in service uses Supabase Auth and the private Postgres `planner` schema. Use the localhost runner for development on your own machine.
 
 In the planning profile, **Preferred workload** sets a target for the mix of demanding courses. The recommendation’s rubric shows the workload score and explains how much evidence was available.
