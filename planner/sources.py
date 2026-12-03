@@ -1,0 +1,353 @@
+"""Public course catalog and instructor review adapters."""
+
+import asyncio
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import re
+from urllib.parse import quote
+from zoneinfo import ZoneInfo
+
+from bs4 import BeautifulSoup
+import httpx
+
+from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
+from .tracing import span
+
+
+BULLETIN = "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs"
+PROGRAM = f"{BULLETIN}/computer-science/undergraduate-programs/computer-science-bs/"
+CALENDAR = "https://registrar.columbia.edu/content/academic-calendar"
+CULPA = "https://culpa.info"
+SUBJECTS = ("computer-science", "applied-physics-applied-mathematics",
+            "industrial-engineering-operations-research")
+TERM_DATES = {
+    "2027-spring": (date(2027, 1, 19), date(2027, 5, 3), date(2027, 3, 15), date(2027, 3, 19)),
+}
+DAYS = {"M": 0, "T": 1, "W": 2, "Th": 3, "R": 3, "F": 4, "Sa": 5, "Su": 6}
+COURSE = re.compile(r"\b([A-Z]{4})\s*([A-Z]{1,2})\s*(\d{4})\b")
+TIME = re.compile(r"^([A-Za-z\s]+?)\s+(\d{1,2}:\d{2}\s*[ap]m)\s*[-–]\s*(\d{1,2}:\d{2}\s*[ap]m)$", re.I)
+
+
+class SourceUnavailable(Exception):
+    pass
+
+
+def course_code(text: str) -> str | None:
+    found = COURSE.search(text.upper())
+    return f"{found[1]} {found[2]}{found[3]}" if found else None
+
+
+def prerequisites(block, code):
+    if block.select_one(".coreq"):
+        return None
+    prerequisite = block.select_one(".prereq")
+    if not prerequisite:
+        return []
+    sentence = prerequisite.get_text(" ", strip=True)
+    values = list(dict.fromkeys(course_code(link.get_text(" ", strip=True))
+                                for link in prerequisite.select("a.bubblelink")))
+    values = [value for value in values if value]
+    if code in {"COMS W3203", "CSEE W3827"} and "introductory" in sentence.lower() and "programming" in sentence.lower():
+        # Sufficient known courses, rather than a claim that other introductions do not qualify.
+        return [["COMS W1004"], ["COMS W1007"], ["ENGI E1006"]]
+    if code == "COMS W3134" and values == ["COMS W1004"] and "Knowledge of Java" in sentence:
+        return [values]
+    if code == "COMS W3157" and set(values) == {"COMS W3134", "COMS W3137"}:
+        return [[value] for value in values]
+    if code in {"COMS W4170", "COMS W4705"} and set(values) == {
+        "COMS W3134", "COMS W3136", "COMS W3137"
+    }:
+        return [[value] for value in values]
+    residual = COURSE.sub(" COURSE ", sentence.upper())
+    residual = re.sub(r"^PREREQUISITES?:", "", residual)
+    residual = re.sub(r"[\s().]+", " ", residual).strip()
+    if values and re.fullmatch(r"COURSE(?: (?:AND|OR) COURSE)*", residual):
+        if " AND " in residual and " OR " in residual:
+            return None
+        return [[value] for value in values] if " OR " in residual else [values]
+    return None
+
+
+def meetings_for(cell, term):
+    start, end, recess_start, recess_end = TERM_DATES[term]
+    zone = ZoneInfo("America/New_York")
+    results = []
+    for text in cell.stripped_strings:
+        match = TIME.fullmatch(" ".join(text.split()))
+        if not match:
+            if ":" in text and re.search(r"\d{1,2}:\d{2}", text):
+                return None
+            continue
+        day_tokens = re.findall(r"Th|Sa|Su|[MTWRF]", match[1])
+        if "".join(day_tokens) != "".join(match[1].split()):
+            return None
+        local_start, local_end = (datetime.strptime(t.replace(" ", "").upper(), "%I:%M%p").time()
+                                  for t in match.groups()[1:])
+        if local_start >= local_end:
+            return None
+        for day in day_tokens:
+            current = start + timedelta(days=(DAYS[day] - start.weekday()) % 7)
+            while current <= end:
+                if not recess_start <= current <= recess_end:
+                    results.append(Interval(start=datetime.combine(current, local_start, zone),
+                                            end=datetime.combine(current, local_end, zone)))
+                current += timedelta(days=7)
+    return results or None
+
+
+def bulletin_sections(html: str, url: str, term: str):
+    term_label = " ".join(reversed(term.split("-"))).title()
+    for block in BeautifulSoup(html, "html.parser").select(".courseblock"):
+        title_tag = block.select_one(".courseblocktitle")
+        if not title_tag:
+            continue
+        raw_title = title_tag.get_text(" ", strip=True)
+        code = course_code(raw_title)
+        if not code:
+            continue
+        title = COURSE.sub("", raw_title, count=1).strip()
+        title = re.split(r"\.\s+\d+(?:\.\d+)?\s+(?:points?|credits?)", title, maxsplit=1, flags=re.I)[0]
+        prereqs = prerequisites(block, code)
+        for table in block.select("table.scheduletbl"):
+            current = False
+            for row in table.select("tr"):
+                heading = row.select_one(".desc_sched_header")
+                if heading:
+                    current = " ".join(heading.get_text(" ", strip=True).split()).startswith(f"{term_label}:")
+                cells = row.find_all("td", recursive=False)
+                if not current or len(cells) != 6:
+                    continue
+                texts = [cell.get_text(" ", strip=True) for cell in cells]
+                section = re.fullmatch(r"(\d{3})/(\d{5})", texts[1])
+                if not section or not re.fullmatch(r"\d+(?:\.\d+)?", texts[4]):
+                    continue
+                capacity = re.fullmatch(r"(\d+)\s*/\s*(\d+)", texts[5])
+                status = ("open" if int(capacity[1]) < int(capacity[2]) else "closed") if capacity else "unknown"
+                credits = float(texts[4])
+                if credits == 0 or re.search(r"\b(?:lab|recitation|discussion)\b", title, re.I):
+                    # Optional or linked zero-credit components need explicit section-link metadata.
+                    continue
+                id_ = f"{term}:{section[2]}"
+                try:
+                    times = meetings_for(cells[2], term)
+                except ValueError:
+                    times = None
+                yield Section(
+                    id=id_, course_id=code, title=title, credits=credits, status=status,
+                    meetings=times, prerequisites=prereqs, instructor=texts[3] or None,
+                    topics=sorted(set(re.findall(r"[a-z]{3,}", title.casefold()))),
+                    source=Citation(id=id_, kind="section", title=f"{code} section {section[1]}", url=url),
+                )
+
+
+def program_requirements(html: str) -> list[Requirement]:
+    soup = BeautifulSoup(html, "html.parser")
+    headings = {"Computer Science Core": "core", "Area Foundation Courses": "foundation"}
+    results = []
+    for header in soup.find_all("h3"):
+        title = header.get_text(" ", strip=True)
+        if title not in headings:
+            continue
+        table = header.find_next_sibling("table")
+        if table is None:
+            continue
+        groups = []
+        for cell in table.select("td.codecol"):
+            text = cell.get_text(" ", strip=True)
+            code = course_code(text)
+            if not code:
+                continue
+            if text.lower().startswith("or") and groups:
+                groups[-1].append(code)
+            else:
+                groups.append([code])
+        if title == "Area Foundation Courses":
+            groups = [[code for group in groups for code in group]] if groups else []
+        for i, group in enumerate(groups):
+            results.append(Requirement(
+                source=Citation(id=f"seas-cs-{headings[title]}-{i + 1}", kind="requirement", title=title, url=PROGRAM),
+                courses=group, count=4 if title == "Area Foundation Courses" else 1,
+            ))
+    if not any(item.source.id.startswith("seas-cs-core") for item in results):
+        raise SourceUnavailable("Could not extract the Computer Science Core requirements.")
+    return results
+
+
+async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies) -> TermSnapshot:
+    if term not in TERM_DATES or major != "SEAS-CS-BS":
+        raise SourceUnavailable("Live catalog support currently covers Spring 2027 Columbia Engineering Computer Science BS.")
+    urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS)]
+
+    async def fetch(url):
+        with span("tool", "Fetch Columbia Bulletin", source=url) as details:
+            response = await client.get(url)
+            details["http_status"] = response.status_code
+            response.raise_for_status()
+            return response.text
+
+    results = await asyncio.gather(*(fetch(url) for url in urls), return_exceptions=True)
+    if isinstance(results[0], BaseException) or isinstance(results[1], BaseException):
+        raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
+    requirements = program_requirements(results[0])
+    sections = {}
+    for url, html in zip(urls[1:], results[1:]):
+        if isinstance(html, str):
+            for section in bulletin_sections(html, url, term):
+                sections.setdefault(section.id, section)
+    if not sections:
+        raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
+    # The Bulletin's enrollment counts are observations and can change before registration.
+    as_of = datetime.now(timezone.utc)
+    digest = sha256("".join(value for value in results if isinstance(value, str)).encode()).hexdigest()[:14]
+    return TermSnapshot(id=f"columbia-{term}-{digest}", term=term, major=major, as_of=as_of,
+                        demo=False, sections=list(sections.values()), requirements=requirements,
+                        policies=[policy for policy in policies if policy.source.url],
+                        warnings=[
+                            "Enrollment is observed in the Columbia Bulletin and may not reflect registration restrictions or later changes.",
+                            "Academic progress covers the published CS core and area foundations in this snapshot. Confirm other degree requirements with an advisor.",
+                            f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
+                            *["An additional Bulletin subject page was unavailable." for item in results[2:]
+                              if isinstance(item, BaseException)],
+                        ])
+
+
+def normalized_name(text):
+    parts = text.split(",", 1)
+    if len(parts) == 2:
+        text = f"{parts[1]} {parts[0]}"
+    return " ".join(re.findall(r"[\w]+", text.casefold()))
+
+
+def workload_rating(text) -> bool | None:
+    if not isinstance(text, str):
+        return None
+    text = text.casefold()
+    if re.search(r"\b(?:not heavy|light workload|minimal workload|little work)\b", text):
+        return False
+    if re.search(r"\b(?:heavy workload|workload is heavy|very time consuming|extremely time consuming)\b", text):
+        return True
+    return None
+
+
+async def fetch_reviews(client: httpx.AsyncClient, sections) -> tuple[list[Review], list[str]]:
+    unique = defaultdict(list)
+    for section in sections:
+        if section.instructor:
+            unique[(section.course_id, section.instructor)].append(section.id)
+    selected = list(unique.items())[:12]
+    errors = 0
+    limiter = asyncio.Semaphore(5)
+    searches = {}
+
+    async def get(path, params=None):
+        async with limiter:
+            with span("tool", "Fetch CULPA evidence", endpoint=path.partition("?")[0]) as details:
+                response = await client.get(f"{CULPA}/api/{path}", params=params)
+                details["http_status"] = response.status_code
+                response.raise_for_status()
+                return response.json()
+
+    async def search(kind, query):
+        key = (kind, query)
+        if key not in searches:
+            searches[key] = asyncio.create_task(get(f"{kind}/search", {"queryString": query, "maxResults": 10}))
+        return await searches[key]
+
+    async def match(pair, section_ids):
+        nonlocal errors
+        code, instructor = pair
+        try:
+            courses, people = await asyncio.gather(search("course", code), search("professor", instructor))
+            names = [person["professor_header"] for person in people if "professor_header" in person]
+            people_ids = {p["professor_id"] for p in names
+                          if normalized_name(f"{p['first_name']} {p['last_name']}") == normalized_name(instructor)}
+            course_ids = list(dict.fromkeys(row["course_header"]["course_id"] for row in courses
+                                           if "course_header" in row and
+                                           course_code(row["course_header"]["course_code"]) == code))[:3]
+            if len(people_ids) != 1:
+                return []
+            instructor_id = next(iter(people_ids))
+            pages = await asyncio.gather(*(get(f"review/course/{id_}", {"page": 1, "professor_filter": instructor_id})
+                                           for id_ in course_ids))
+            reviews = {}
+            for page in pages:
+                for row in page["reviews"]:
+                    if row["professor_header"]["professor_id"] == instructor_id and course_code(
+                        row["course_header"]["course_code"]
+                    ) == code:
+                        reviews[row["review_id"]] = row
+            result = []
+            for review in list(reviews.values())[:4]:
+                review_id = review["review_id"]
+                course_id = review["course_header"]["course_id"]
+                rating = review.get("rating")
+                source = Citation(id=f"culpa-review:{review_id}", kind="review",
+                                  title=f"CULPA review · {instructor} · {code}",
+                                  url=f"{CULPA}/course/{quote(str(course_id))}")
+                for sid in section_ids:
+                    result.append(Review(source=source, section_id=sid,
+                                         fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
+                                         summary=" ".join(str(review.get("content") or "").split())[:140],
+                                         heavy=workload_rating(review.get("workload")),
+                                         workload=" ".join(str(review.get("workload") or "").split())[:180] or None))
+            return result
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            errors += 1
+            return []
+
+    layers = await asyncio.gather(*(match(pair, ids) for pair, ids in selected))
+    warnings = []
+    if errors:
+        warnings.append("CULPA could not supply evidence for some instructors. Missing scores are shown as unavailable.")
+    if len(selected) < len(unique):
+        warnings.append("Instructor evidence lookup was capped at 12 course and instructor pairs.")
+    return [review for layer in layers for review in layer], warnings
+
+
+class LivePlanner:
+    def __init__(self, workflow, policies, transport=None):
+        self.workflow = workflow
+        self.policies = policies
+        self.transport = transport
+        self.snapshots = {}
+
+    async def plan(self, request, snapshot=None, previous=()):
+        from time import monotonic
+        from .schema import Blocked
+
+        async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=True,
+                                     transport=self.transport) as client:
+            if snapshot is None:
+                term, major = request.term, request.profile.major
+                key = term, major
+                cached = self.snapshots.get(key)
+                try:
+                    with span("skill", "Load term sections and program rules", term=term) as details:
+                        if cached and monotonic() < cached[0]:
+                            snapshot = cached[1]
+                            details["cache_hit"] = True
+                        else:
+                            snapshot = await fetch_snapshot(client, term, major, self.policies)
+                            self.snapshots[key] = (monotonic() + 300, snapshot)
+                            details["cache_hit"] = False
+                        details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)
+                except SourceUnavailable as exc:
+                    return Blocked(codes=["LIVE_CATALOG_UNAVAILABLE"], message=str(exc)), None
+            prepared = self.workflow.prepare(request, snapshot, previous)
+            if isinstance(prepared, Blocked):
+                return prepared, snapshot
+            with span("agent", "Teacher Agent · live lookup"):
+                sections = {s.id: s for candidate in prepared[1] for s in candidate.sections}
+                try:
+                    async with asyncio.timeout(12):
+                        reviews, warnings = await fetch_reviews(client, sections.values())
+                except TimeoutError:
+                    reviews, warnings = [], ["CULPA lookup timed out. Missing instructor scores are shown as unavailable."]
+                with span("skill", "Normalize matched reviews") as details:
+                    details["attached_review_count"] = len(reviews)
+                snapshot = snapshot.model_copy(update={
+                    "reviews": reviews,
+                    "warnings": [*snapshot.warnings, *warnings],
+                })
+            return self.workflow.finish(request, snapshot, prepared, previous), snapshot
