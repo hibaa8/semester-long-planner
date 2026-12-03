@@ -346,9 +346,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         conversation = conversation or Conversation()
         inputs = body.plan_input
         intent = None
+        recent = None
         if inputs is None:
+            with span("tool", "Find selected plan") as details:
+                recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
+                details["has_selected_plan"] = recent is not None
             try:
-                intent = await router.classify(body.message, snapshot, conversation.draft)
+                intent = await router.classify(body.message, snapshot, conversation.draft,
+                                               has_selected_plan=recent is not None)
             except Exception as exc:
                 logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
                 raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
@@ -365,7 +370,6 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             else:
                 with span("agent", "Semester Agent"):
                     with span("tool", "Read student semester context") as details:
-                        recent = next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
                         events = store.for_owner("events", user)
                         details.update(has_selected_plan=recent is not None, semester_items=len(events))
                     with span("skill", "Give grounded semester guidance") as details:
@@ -390,6 +394,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 persist_plan(user, inputs, outcome, plan_source)
                 if isinstance(outcome, ScheduleResult):
                     conversation.profile = inputs
+                    conversation.draft = {}
             conversation.revision += 1
             store.put("conversations", user, conversation_id, conversation)
             response = ChatResult(conversation_id=conversation_id, message_id=body.client_message_id, result=outcome)

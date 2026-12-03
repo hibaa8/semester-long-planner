@@ -119,6 +119,51 @@ class Api(unittest.TestCase):
         self.assertEqual(applied["selected_candidate_id"], repaired["id"])
         self.assertIsNone(applied["pending_repair"])
 
+    def test_selected_plan_routes_to_semester_unless_student_requests_new_plan(self):
+        self.enable_test_identity()
+        created = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+        chosen = created["recommended"]["candidate"]["id"]
+        response = self.client.post(f"/v1/plans/{created['plan_id']}/selection", json={
+            "candidate_id": chosen, "expected_revision": 0, "idempotency_key": str(uuid4()),
+        })
+        self.assertEqual(response.status_code, 200)
+        for query in ("I want to manage my courses", "Show my schedule", "Help me swap a class"):
+            response = self.client.post("/v1/chat/messages", json={
+                "message": query, "client_message_id": str(uuid4()),
+            })
+            self.assertIn("Your saved plan totals", response.json()["result"]["message"])
+            trace = self.app.state.store.get("traces", "local", response.headers["X-Planner-Run-ID"])
+            stages = [step["name"] for step in trace["steps"] if step["kind"] == "agent"]
+            self.assertEqual(stages, ["Planner Triage and Preferences", "Semester Agent"])
+        response = self.client.post("/v1/chat/messages", json={
+            "message": "Build a new schedule for next semester", "client_message_id": str(uuid4()),
+        })
+        self.assertEqual(response.json()["result"]["type"], "needs_input")
+
+    def test_explicit_management_stays_in_semester_even_when_model_suggests_planning(self):
+        self.app = create_app(router=ChatRouter(model="test-model"))
+        self.client = TestClient(self.app)
+        self.enable_test_identity()
+
+        async def fake_run(agent, payload, **kwargs):
+            self.assertFalse(json.loads(payload)["has_selected_plan"])
+            output = agent.output_type.model_validate({
+                **dict.fromkeys(agent.output_type.model_fields),
+                "action": "planning", "policy_ids": [],
+            })
+            result = type("RunResult", (), {"final_output_as": lambda *a, **kw: output})
+            return result()
+
+        with patch("planner.chat.Runner.run", new=AsyncMock(side_effect=fake_run)):
+            response = self.client.post("/v1/chat/messages", json={
+                "message": "I already chose my courses. Help me manage them.",
+                "client_message_id": str(uuid4()),
+            })
+        self.assertIn("no selected schedule", response.json()["result"]["message"])
+        trace = self.app.state.store.get("traces", "local", response.headers["X-Planner-Run-ID"])
+        triage = next(step for step in trace["steps"] if step["name"] == "Planner Triage and Preferences")
+        self.assertEqual(triage["metadata"]["route"], "semester")
+
     def test_policy_answers_only_use_snapshot_records(self):
         self.enable_test_identity()
         response = self.client.post("/v1/chat/messages", json={
