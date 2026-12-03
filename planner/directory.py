@@ -29,22 +29,34 @@ def matching_rows(data, term):
     return [row for row in data if isinstance(row, dict) and str(row.get("Term")) == code]
 
 
-async def directory_rows(client: httpx.AsyncClient, term):
-    with span("tool", "Fetch Columbia Course Directory API", term=term) as trace:
-        try:
-            response = await client.get(DIRECTORY_URL, params={"Term": registrar_term(term)}, follow_redirects=False)
-            trace["http_status"] = response.status_code
-            if response.is_success and "json" in response.headers.get("content-type", "").lower():
-                rows = matching_rows(response.json(), term)
-                trace["matching_rows"] = len(rows)
-                if rows:
-                    return rows, "live_api", datetime.now(timezone.utc)
-            elif response.is_redirect:
-                trace["outcome"] = "authentication_or_redirect"
-            else:
-                trace["outcome"] = "non_json_response"
-        except (httpx.HTTPError, ValueError):
-            trace["outcome"] = "unavailable"
+async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stored=None):
+    if source in {"auto", "live"}:
+        with span("tool", "Fetch Columbia Course Directory API", term=term) as trace:
+            try:
+                response = await client.get(DIRECTORY_URL, params={"Term": registrar_term(term)}, follow_redirects=False)
+                trace["http_status"] = response.status_code
+                if response.is_success and "json" in response.headers.get("content-type", "").lower():
+                    rows = matching_rows(response.json(), term)
+                    trace["matching_rows"] = len(rows)
+                    if rows:
+                        return rows, "live_api", datetime.now(timezone.utc)
+                elif response.is_redirect:
+                    trace["outcome"] = "authentication_or_redirect"
+                else:
+                    trace["outcome"] = "non_json_response"
+            except (httpx.HTTPError, ValueError):
+                trace["outcome"] = "unavailable"
+    if source == "live":
+        return [], "unavailable", None
+
+    if source in {"auto", "stored"} and stored is not None:
+        with span("tool", "Read stored Directory snapshot", term=term) as trace:
+            rows, observed_at = await stored(term)
+            trace["matching_rows"] = len(rows)
+            if rows:
+                return rows, "postgres_snapshot", observed_at
+    if source == "stored":
+        return [], "unavailable", None
 
     with span("tool", "Read local Columbia Directory backup", term=term) as trace:
         path = Path(os.getenv("PLANNER_DIRECTORY_BACKUP", DEFAULT_BACKUP)).expanduser()

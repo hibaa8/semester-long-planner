@@ -2,16 +2,21 @@ import logging
 import os
 from hashlib import sha256
 from pathlib import Path
-from typing import Annotated
+from secrets import compare_digest
+from types import SimpleNamespace
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, HTTPException, Request, Security
+import psycopg2
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Security
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .calendar import CalendarUnavailable, GoogleCalendar, GoogleOAuth
+from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows
+from .directory import directory_rows
 from .config import DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .chat import ChatRouter, PreferencesIntake, SemesterAgent
 from .fixture import demo_snapshot
@@ -21,7 +26,7 @@ from .schema import (
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION
-from .sources import LivePlanner, TERM_DATES
+from .sources import LivePlanner, TERM_DATES, course_code, fetch_reviews
 from .storage import Conversation, PlanRecord, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
@@ -70,7 +75,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     origins = [value.strip() for value in os.getenv("PLANNER_CORS_ORIGINS", "").split(",") if value.strip()]
     if origins:
         api.add_middleware(CORSMiddleware, allow_origins=origins,
-                           allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type"],
+                           allow_methods=["GET", "POST", "PUT", "DELETE"], allow_headers=["Authorization", "Content-Type", "X-Catalog-Refresh-Token"],
                            expose_headers=["X-Planner-Run-ID"])
 
     snapshot_path = os.getenv("PLANNER_SNAPSHOT_FILE")
@@ -94,7 +99,19 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return user
 
     Student = Annotated[UUID, Depends(traced_identity)]
-    live_planner = LivePlanner(workflow, snapshot.policies) if use_live else None
+    catalog_dsn = os.getenv("PLANNER_CATALOG_DATABASE_URL")
+    catalog = CatalogDatabase(catalog_dsn) if catalog_dsn else None
+
+    async def stored_rows(term):
+        if catalog is None:
+            return [], None
+        try:
+            return await run_in_threadpool(catalog.latest_rows, term)
+        except psycopg2.Error:
+            logger.warning("Stored catalog is temporarily unavailable.")
+            return [], None
+
+    live_planner = LivePlanner(workflow, snapshot.policies, stored=stored_rows if catalog else None) if use_live else None
 
     def plan_for(user, plan_id):
         record = store.get("plans", user, plan_id)
@@ -230,6 +247,81 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if report is None:
             raise HTTPException(404, "Trace not found.")
         return report
+
+    CatalogTerm = Annotated[str, Query(pattern=TERM_PATTERN)]
+
+    @api.get("/v1/catalog/courses")
+    async def catalog_courses(
+        user: Student, term: CatalogTerm,
+        source: Literal["auto", "live", "backup", "stored"] = "auto",
+        q: Annotated[str, Query(max_length=80)] = "",
+        limit: Annotated[int, Query(ge=1, le=100)] = 25,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        async with httpx.AsyncClient(timeout=8) as client:
+            rows, used, observed = await directory_rows(client, term, source=source, stored=stored_rows)
+        if not rows:
+            detail = ("Columbia did not return live Course Directory JSON. Try source=backup or source=auto."
+                      if source == "live" else "No Directory snapshot is available for this term and source.")
+            raise HTTPException(502 if source == "live" else 404, detail)
+        try:
+            total, sections = await run_in_threadpool(filter_rows, rows, q, limit, offset)
+        except ValueError as exc:
+            raise HTTPException(502, "The Directory returned malformed section data.") from exc
+        return {"term": term, "source": used, "observed_at": observed, "total": total,
+                "limit": limit, "offset": offset, "sections": sections}
+
+    def require_catalog_writer(request):
+        token = os.getenv("PLANNER_CATALOG_REFRESH_TOKEN")
+        supplied = request.headers.get("X-Catalog-Refresh-Token", "")
+        if not token or not compare_digest(token.encode(), supplied.encode()):
+            raise HTTPException(403, "Catalog refresh is limited to the catalog operator.")
+        if catalog is None:
+            raise HTTPException(503, "Configure the server-side catalog database first.")
+
+    @api.post("/v1/catalog/courses/refresh")
+    async def refresh_courses(request: Request, user: Student, term: CatalogTerm,
+                              source: Literal["auto", "live", "backup"] = "auto"):
+        require_catalog_writer(request)
+        async with httpx.AsyncClient(timeout=12) as client:
+            rows, used, observed = await directory_rows(client, term, source=source)
+        if not rows or observed is None:
+            raise HTTPException(502, "No Directory data is available to refresh.")
+        try:
+            imported = await run_in_threadpool(catalog.import_term, term, rows, used, observed)
+        except (psycopg2.Error, ValueError) as exc:
+            raise HTTPException(503, "Catalog import could not complete.") from exc
+        if live_planner:
+            live_planner.snapshots.pop((term, "SEAS-CS-BS"), None)
+        return imported
+
+    async def reviews_for(code, instructor):
+        canonical = course_code(code)
+        if not canonical or canonical.replace(" ", "") != code.upper().replace(" ", ""):
+            raise HTTPException(422, "Supply an exact course code such as COMS W1004.")
+        section = SimpleNamespace(id=canonical, course_id=canonical, instructor=instructor)
+        async with httpx.AsyncClient(timeout=8) as client:
+            reviews, warnings = await fetch_reviews(client, [section], per_pair_limit=20)
+        return canonical, reviews, warnings
+
+    @api.get("/v1/catalog/reviews")
+    async def catalog_reviews(user: Student, course: Annotated[str, Query(max_length=30)],
+                              instructor: Annotated[str, Query(min_length=2, max_length=120)]):
+        code, reviews, warnings = await reviews_for(course, instructor)
+        return {"course_code": code, "reviews": reviews, "warnings": warnings}
+
+    @api.post("/v1/catalog/reviews/refresh")
+    async def refresh_reviews(request: Request, user: Student, course: Annotated[str, Query(max_length=30)],
+                              instructor: Annotated[str, Query(min_length=2, max_length=120)]):
+        require_catalog_writer(request)
+        code, reviews, warnings = await reviews_for(course, instructor)
+        if warnings and not reviews:
+            raise HTTPException(502, "CULPA could not be reached for this course and instructor.")
+        try:
+            saved = await run_in_threadpool(catalog.store_reviews, reviews)
+        except psycopg2.Error as exc:
+            raise HTTPException(503, "Review import could not complete.") from exc
+        return {"course_code": code, "stored": saved, "warnings": warnings}
 
     @api.get("/v1/profile")
     async def read_profile(user: Student) -> ProfileSettings | None:

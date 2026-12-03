@@ -241,7 +241,7 @@ def elective_rules(sections):
     ]
 
 
-async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies) -> TermSnapshot:
+async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
     if term not in TERM_DATES or major != "SEAS-CS-BS":
         raise SourceUnavailable("Live catalog support currently covers Spring 2027 Columbia Engineering Computer Science BS.")
     urls = [PROGRAM, *(f"{BULLETIN}/{subject}/" for subject in SUBJECTS),
@@ -255,7 +255,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             response.raise_for_status()
             return response.text
 
-    results = await asyncio.gather(*(fetch(url) for url in urls), directory_rows(client, term),
+    results = await asyncio.gather(*(fetch(url) for url in urls), directory_rows(client, term, stored=stored),
                                    return_exceptions=True)
     directory = results.pop()
     rows, method, directory_date = directory if isinstance(directory, tuple) else ([], "bulletin", None)
@@ -273,6 +273,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     requirements.extend(elective_rules(section_records))
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",
+        "postgres_snapshot": f"Using the most recent stored Directory snapshot, dated {directory_date.date() if directory_date else 'unknown'}. Verify current availability in Vergil.",
         "local_backup": "The live Course Directory API was unavailable. Using your local export dated "
                         f"{directory_date.astimezone(ZoneInfo('America/New_York')).date() if directory_date else 'unknown'}. "
                         "Verify current section availability in Vergil.",
@@ -311,7 +312,7 @@ def workload_rating(text) -> bool | None:
     return None
 
 
-async def fetch_reviews(client: httpx.AsyncClient, sections) -> tuple[list[Review], list[str]]:
+async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4) -> tuple[list[Review], list[str]]:
     unique = defaultdict(list)
     for section in sections:
         if section.instructor:
@@ -359,15 +360,25 @@ async def fetch_reviews(client: httpx.AsyncClient, sections) -> tuple[list[Revie
                     ) == code:
                         reviews[row["review_id"]] = row
             result = []
-            for review in list(reviews.values())[:4]:
+            for review in list(reviews.values())[:per_pair_limit]:
                 review_id = review["review_id"]
                 course_id = review["course_header"]["course_id"]
                 rating = review.get("rating")
                 source = Citation(id=f"culpa-review:{review_id}", kind="review",
                                   title=f"CULPA review · {instructor} · {code}",
                                   url=f"{CULPA}/course/{quote(str(course_id))}")
+                person = review["professor_header"]
+                submitted = str(review.get("submission_date") or "")
+                try:
+                    published = date.fromisoformat(submitted[:10])
+                except ValueError:
+                    published = None
                 for sid in section_ids:
                     result.append(Review(source=source, section_id=sid,
+                                         provider_instructor_id=instructor_id,
+                                         provider_instructor_name=f"{person['first_name']} {person['last_name']}",
+                                         provider_course_id=course_id, provider_course_code=code,
+                                         provider_published_on=published,
                                          fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
                                          summary=" ".join(str(review.get("content") or "").split())[:140],
                                          heavy=workload_rating(review.get("workload")),
@@ -387,10 +398,11 @@ async def fetch_reviews(client: httpx.AsyncClient, sections) -> tuple[list[Revie
 
 
 class LivePlanner:
-    def __init__(self, workflow, policies, transport=None):
+    def __init__(self, workflow, policies, transport=None, *, stored=None):
         self.workflow = workflow
         self.policies = policies
         self.transport = transport
+        self.stored = stored
         self.snapshots = {}
 
     async def plan(self, request, snapshot=None, previous=()):
@@ -409,7 +421,7 @@ class LivePlanner:
                             snapshot = cached[1]
                             details["cache_hit"] = True
                         else:
-                            snapshot = await fetch_snapshot(client, term, major, self.policies)
+                            snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored)
                             self.snapshots[key] = (monotonic() + 300, snapshot)
                             details["cache_hit"] = False
                         details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)

@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import date, datetime, time
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -127,6 +127,11 @@ class Review(StrictModel):
     heavy: bool | None = None
     summary: str
     workload: str | None = None
+    provider_instructor_id: int | None = None
+    provider_instructor_name: str | None = None
+    provider_course_id: int | None = None
+    provider_course_code: str | None = None
+    provider_published_on: date | None = None
 
 
 class PolicyRecord(StrictModel):
