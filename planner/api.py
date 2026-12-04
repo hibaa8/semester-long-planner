@@ -199,14 +199,35 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 "busy_blocks": [*inputs.busy_blocks, *blocks],
             })
 
-    async def build_plan(user, inputs):
+    calendar_availability_note = "Google Calendar availability was unavailable. This schedule only accounts for availability you provided in the planner."
+
+    async def optional_calendar_availability(user, inputs):
         try:
-            effective = await inputs_with_availability(user, inputs)
-        except CalendarUnavailable as exc:
-            return Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
+            return await inputs_with_availability(user, inputs), False
+        except CalendarUnavailable:
+            with span("skill", "Continue without Google Calendar availability"):
+                return inputs, True
+
+    def update_calendar_note(result, unavailable):
+        if isinstance(result, ScheduleResult):
+            warnings = [warning for warning in result.warnings if warning != calendar_availability_note]
+            if unavailable:
+                warnings.append(calendar_availability_note)
+            return result.model_copy(update={"warnings": warnings})
+        return result
+
+    async def build_plan(user, inputs):
+        if any(calendar_id != "primary" for calendar_id in inputs.google_calendar_ids):
+            return Blocked(
+                codes=["CALENDAR_UNAVAILABLE"],
+                message="Only the connected account’s primary calendar can be used for availability.",
+            ), None
+        effective, unavailable = await optional_calendar_availability(user, inputs)
         if live_planner:
-            return await live_planner.plan(effective)
-        return workflow.run(effective, snapshot), snapshot
+            result, source = await live_planner.plan(effective)
+        else:
+            result, source = workflow.run(effective, snapshot), snapshot
+        return update_calendar_note(result, unavailable), source
 
     def cloud_operation(operation, *args, **kwargs):
         try:
@@ -822,12 +843,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return saved[1]
         original_conditions = initial.pending[1] if initial.pending else initial.inputs
         pure_drop = bool(initial.drop_courses and initial.selected is None)
-        try:
-            # A pure drop keeps exactly the confirmed sections. FreeBusy includes class
-            # meetings exported by the planner and would flag those unchanged slots.
-            review_inputs = original_conditions if pure_drop else await inputs_with_availability(user, original_conditions)
-        except CalendarUnavailable as exc:
-            raise HTTPException(409, str(exc)) from exc
+        # FreeBusy includes exported meetings and would flag unchanged slots during a pure drop.
+        review_inputs, unavailable = ((original_conditions, False) if pure_drop else
+                                      await optional_calendar_availability(user, original_conditions))
         current_catalog = None
         if live_planner and not pure_drop:
             try:
@@ -874,6 +892,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                      for item in choices if item.candidate.id != body.candidate_id],
                     "revision_note": None,
                 })
+            if not pure_drop:
+                result = update_calendar_note(result, unavailable)
             if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 cloud_operation(catalog.save_schedule, user, inputs, result, selected=True,
                                 connection=store.connection.get())
@@ -911,10 +931,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return response
 
     async def revise_plan(user, inputs, recent, current, prior_ids, focus, *, pure_drop=False):
-        try:
-            effective = inputs if pure_drop else await inputs_with_availability(user, inputs)
-        except CalendarUnavailable as exc:
-            return Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
+        effective, unavailable = ((inputs, False) if pure_drop else
+                                  await optional_calendar_availability(user, inputs))
         source = recent.snapshot
         if live_planner and not source.demo and not pure_drop:
             try:
@@ -932,7 +950,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         source = source.model_copy(update={"reviews": list(reviews.values())})
         result = workflow.revisit(effective, source, current, focus=focus, earlier=earlier)
         if result is not None:
-            return result, source
+            return update_calendar_note(result, unavailable), source
         with span("skill", "Regenerate after existing candidates miss the preference"):
             previous = current.recommended.candidate.sections
             if live_planner and not pure_drop:
@@ -961,7 +979,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 f"No verified schedule met the updated constraints within the "
                 f"{inputs.profile.max_credits:g}-credit cap. Review the search trace for the limiting checks."
             )
-        return result, source
+        return update_calendar_note(result, unavailable), source
 
     async def suggest_courses(user, query):
         record = selected_plan_for(user)

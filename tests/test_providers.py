@@ -298,7 +298,7 @@ class Google(unittest.TestCase):
             self.assertFalse({event["id"] for event in write.await_args_list[0].args[2]} &
                              {event["id"] for event in write.await_args_list[1].args[2]})
 
-    def test_chat_automatically_checks_connected_calendar_before_proposing_schedules(self):
+    def test_chat_planning_uses_calendar_when_available_and_continues_without_it(self):
         snapshot = demo_snapshot()
         section = snapshot.sections[5]
         section.meetings = meetings_for(["TTh 11:40am - 12:55pm"], snapshot.term)
@@ -331,7 +331,7 @@ class Google(unittest.TestCase):
 
             app.state.store.put("calendar_connections", owner, "calendar_write", {"refresh_token": "export-only"})
             self.assertFalse(client.get("/v1/calendar/connection").json()["connected"])
-            unchecked = ask("Propose a new schedule for me")
+            unchecked = ask("Plan my schedule")
             self.assertIn(section.id, section_ids(unchecked["result"]))
             busy.assert_not_awaited()
 
@@ -344,10 +344,20 @@ class Google(unittest.TestCase):
             self.assertNotIn(section.id, section_ids(revised["result"]))
 
             busy.side_effect = CalendarUnavailable("Google Calendar availability could not be checked.")
-            for reply in (ask("Propose a new schedule for me"),
-                          ask("Try another schedule", conversation_id=response["conversation_id"])):
-                self.assertEqual(reply["result"]["codes"], ["CALENDAR_UNAVAILABLE"])
-            self.assertEqual(busy.await_count, 4)
+            fallback = ask("Plan my schedule")["result"]
+            for result in (fallback,
+                           ask("Try another schedule", conversation_id=response["conversation_id"])["result"]):
+                self.assertTrue(section_ids(result))
+                self.assertTrue(any("Google Calendar availability was unavailable" in warning
+                                    for warning in result["warnings"]))
+            self.assertIn(section.id, section_ids(fallback))
+            selected = client.post(f"/v1/plans/{fallback['plan_id']}/selection", json={
+                "candidate_id": fallback["recommended"]["candidate"]["id"],
+                "expected_revision": 0,
+                "idempotency_key": str(uuid4()),
+            })
+            self.assertEqual(selected.status_code, 200, selected.text)
+            self.assertEqual(busy.await_count, 5)
 
     def test_chat_calendar_shortcut_checks_the_current_week(self):
         app = create_app(router=ChatRouter(model=""))
