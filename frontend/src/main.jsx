@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import Login from './components/Login.jsx';
 import { createAuthClient } from './supabaseClient.js';
+import ConnectionsPanel from './components/ConnectionsPanel.jsx';
+import EmailPanel from './components/EmailPanel.jsx';
 import './styles.css';
 
 let accessToken = null;
@@ -772,6 +774,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       </div>
       <aside className="sidebar" aria-label="Planning controls">
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
+        <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} />
+        <EmailPanel api={api} enabled={Boolean(onSignOut)} />
         <details className="history">
           <summary>Recent runs</summary>
           <button type="button" className="text-button" onClick={refreshRuns}>Refresh runs</button>
