@@ -67,6 +67,39 @@ class ComparisonTests(TestCase):
         self.assertEqual(result.validation_errors, [])
         self.assertIn("DEMO-CS1-B", {section.id for section in result.candidate.sections})
 
+    def test_one_shot_offers_verified_courses_and_keeps_required_linked_sections(self):
+        snapshot = demo_snapshot().model_copy(update={"demo": False})
+        lecture = snapshot.sections[0]
+        lab = snapshot.sections[6].model_copy(update={
+            "id": "DEMO-CS1-LAB", "course_id": lecture.course_id, "credits": 0,
+            "meetings": [meeting.model_copy(update={
+                "start": meeting.start - timedelta(hours=1), "end": meeting.end - timedelta(hours=1),
+            }) for meeting in lecture.meetings],
+        })
+        lecture.linked_section_ids = [lab.id]
+        snapshot.sections = [section for section in snapshot.sections if section.id != "DEMO-CS1-B"] + [lab]
+        snapshot.sections[-2].status = "closed"
+        expected = {lecture.course_id, "DEMO-CS2", "DEMO-CS4", "DEMO-CS5"}
+        choice = OneShotChoice(course_codes=sorted(expected), rationale="Choose from term offerings.")
+        with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice) as run:
+            result = asyncio.run(generate_one_shot("test-model", request(), snapshot, PlanningWorkflow()))
+        run.assert_awaited_once()
+        payload = run.await_args.args[-1]
+        available = {row["code"]: row for row in payload["available_courses"]}
+        self.assertTrue(expected <= available.keys())
+        self.assertNotIn("DEMO-MATH", available)
+        self.assertEqual(available[lecture.course_id]["credits"], lecture.credits)
+        self.assertIn(lab.id, {section.id for section in result.candidate.sections})
+        self.assertEqual(result.validation_errors, [])
+
+    def test_one_shot_leaves_unmatched_courses_invalid_instead_of_filling_them_in(self):
+        choice = OneShotChoice(course_codes=["COMS W9999"], rationale="Synthetic unoffered course")
+        with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice) as run:
+            result = asyncio.run(generate_one_shot("test-model", request(), demo_snapshot(), PlanningWorkflow()))
+        run.assert_awaited_once()
+        self.assertEqual(result.candidate.sections, [])
+        self.assertEqual(result.validation_errors, ["COURSE_NOT_OFFERED", "NO_SECTIONS_PROPOSED"])
+
     def test_invalid_one_shot_can_be_regenerated_and_valid_result_is_cached(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
         route = f"/v1/plans/{plan['plan_id']}/one-shot"
