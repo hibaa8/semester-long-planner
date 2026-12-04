@@ -22,6 +22,7 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
 
   async function createDraft(event) {
     event.preventDefault();
+    if (!enabled) return;
     setWorking(true); setStatus('');
     try {
       const recipients = to.split(',').map(a => a.trim()).filter(Boolean);
@@ -46,24 +47,24 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
   function startOver() { setDraft(null); setStatus(''); }
 
   return <section className="inline-email" aria-label="Email a professor or TA">
-    {!enabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
+    {!enabled && !example && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
     {!draft && !draftId && <form className="email-form" onSubmit={createDraft}>
       {context && <p className="muted">{context.course_id} · {context.title} · {context.instructor || 'Instructor pending'}{context.action === 'drop' ? ' · Planned drop' : ''}</p>}
-      <label>To (comma-separated)
+      {(enabled || !example) && <><label>To (comma-separated)
         <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" autoComplete="off" required disabled={!enabled} />
       </label>
       <button className="text-button" type="button" disabled={!enabled || working} onClick={() => { setManual(!manual); setStatus(''); }}>
-        {manual ? 'Use AI draft' : 'Write manually'}</button>
+        {manual ? 'Use AI draft' : 'Write manually'}</button></>}
       {manual ? <><label>Subject
-        <input value={subject} onChange={e => setSubject(e.target.value)} maxLength={180} required disabled={!enabled} />
+        <input value={subject} onChange={e => setSubject(e.target.value)} maxLength={180} required />
       </label><label>Message
-        <textarea value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={5} required disabled={!enabled} />
+        <textarea value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={5} required />
       </label></> : <label>What should it say?
         <textarea value={purpose} onChange={e => setPurpose(e.target.value)} maxLength={1200} rows={4} required
           placeholder="Tell the professor what you want to say before drafting." disabled={!enabled} />
       </label>}
-      <button className="primary" disabled={!enabled || working || !to.trim() || (manual ? !subject.trim() || !body.trim() : !purpose.trim())}>
-        {manual ? 'Review draft' : working ? 'Drafting…' : 'Draft email'}</button>
+      {(enabled || !example) && <button className="primary" disabled={!enabled || working || !to.trim() || (manual ? !subject.trim() || !body.trim() : !purpose.trim())}>
+        {manual ? 'Review draft' : working ? 'Drafting…' : 'Draft email'}</button>}
     </form>}
     {draft && <div className="email-draft">
       <p><strong>To:</strong> {draft.to.join(', ')}</p>

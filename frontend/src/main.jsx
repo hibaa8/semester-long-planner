@@ -972,7 +972,9 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         onViewCurrent={() => setPage('schedule')}
                         onReview={turn.skipped ? () => skipSchedule(turn.id, false) : null} />
                     : <Schedule result={turn.result} onSelect={turn.followUp?.email_context?.action === 'drop' ? applySelection : showSelection}
-                        selectionLabel={turn.followUp?.email_context?.action === 'drop' ? 'Confirm drop and update Calendar' : undefined}
+                        selectionLabel={turn.followUp?.email_context?.action === 'drop'
+                          ? (uploadConfig.guest_mode || turn.result.demo ? 'Confirm drop' : 'Confirm drop and update Calendar')
+                          : undefined}
                         onRefresh={refreshSavedPlan} onSkip={() => skipSchedule(turn.id, true)}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
@@ -982,7 +984,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       enabled={calendarEnabled} removeCourse={turn.result.calendar_remove_course} />}
                     {(turn.result.email_draft_id || turn.result.show_email_composer) && <EmailPanel api={api}
                       enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id}
-                      context={turn.result.email_context} initialPurpose={turn.result.email_purpose || ''} />}
+                      context={turn.result.email_context} example={turn.result.email_example}
+                      initialPurpose={turn.result.email_purpose || ''} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
                       {turn.result.fields?.includes('completed_courses') && <p className="muted">
@@ -1000,7 +1003,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                   <p>{turn.followUp.message}</p>
                   {(turn.followUp.email_draft_id || turn.followUp.show_email_composer) && <EmailPanel api={api}
                     enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id}
-                    context={turn.followUp.email_context} initialPurpose={turn.followUp.email_purpose || ''} />}
+                    context={turn.followUp.email_context} example={turn.followUp.email_example}
+                    initialPurpose={turn.followUp.email_purpose || ''} />}
                   <SourceLinks sources={turn.followUp.citations} />
                 </section>}
                 {turn.runId && <Trace runId={turn.runId} />}
