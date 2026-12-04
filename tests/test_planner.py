@@ -228,6 +228,7 @@ class Api(unittest.TestCase):
         self.assertEqual(result["follow_up"]["email_context"]["instructor"], "CHILTON, LYDIA")
         self.assertEqual(result["follow_up"]["email_context"]["action"], "drop")
         self.assertIn("plan to drop COMS W4170", result["follow_up"]["email_purpose"])
+        self.assertIn("Dear Professor Chilton", result["follow_up"]["email_example"]["body"])
         next_message = TestClient(app).post("/v1/chat/messages", json={
             "message": "Can you draft an email to the professor?",
             "conversation_id": result["conversation_id"], "client_message_id": str(uuid4()),
@@ -605,6 +606,29 @@ class Api(unittest.TestCase):
             "message": "Build a new schedule for next semester", "client_message_id": str(uuid4()),
         })
         self.assertEqual(response.json()["result"]["type"], "needs_input")
+
+    def test_guest_compound_drop_without_a_saved_schedule_still_writes_an_email(self):
+        app = create_app(snapshot=demo_snapshot(), guest_mode=True)
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        queries = (
+            "I want to drop discrete math. Write me an  email to professor and remove it from my Google Calendar.",
+            "Please drop discrete math, then draft an email to my professor and update my Google Calendar.",
+        )
+        with patch("planner.api.remove_schedule_events", new_callable=AsyncMock) as remove:
+            for message in queries:
+                response = TestClient(app).post("/v1/chat/messages", json={
+                    "message": message, "client_message_id": str(uuid4()),
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertIn("Select your current schedule", result["result"]["message"])
+                self.assertIn("signed-in account", result["follow_up"]["message"])
+                example = result["follow_up"]["email_example"]
+                self.assertEqual(example["subject"], "Dropping Discrete math")
+                self.assertIn("I plan to drop Discrete math", example["body"])
+                self.assertNotIn("Google Calendar", example["body"])
+            remove.assert_not_awaited()
 
     def test_explicit_follow_up_about_a_proposal_uses_it_instead_of_the_saved_plan(self):
         from planner.storage import Conversation, PlanRecord

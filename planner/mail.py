@@ -25,6 +25,16 @@ def professor_salutation(context):
     return f"Dear Professor {surname.title()}," if surname and " " not in surname else None
 
 
+def drop_email_example(course, context=None, *, already_dropped=False):
+    greeting = professor_salutation(context) or "Dear Professor,"
+    action = "I have dropped" if already_dropped else "I plan to drop"
+    return EmailContent(
+        subject=f"Dropping {context.course_id if context else course}"[:180],
+        body=(f"{greeting}\n\nI’m writing to let you know that {action} {course} this semester. "
+              "Thank you for your time and for teaching the course.\n\nBest,\n[Your name]"),
+    )
+
+
 async def draft_email(model, request):
     salutation = professor_salutation(request.context)
     with span("agent", "Semester Agent"), span("skill", "Draft academic email"):

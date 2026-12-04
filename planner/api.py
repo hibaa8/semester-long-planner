@@ -43,7 +43,7 @@ from .preference_evidence import same_instructor
 from .comparison import ComparisonRequest, ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
-from .mail import draft_email, prepare_draft, send_approved
+from .mail import draft_email, drop_email_example, prepare_draft, send_approved
 from .schema import (
     Blocked, ChatInput, ChatResult, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
@@ -1187,10 +1187,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         compound_drop = False
         if inputs is None and EMAIL_DRAFT.search(query) and DROP_WITH_EMAIL.match(query):
             drop_clause = re.split(
-                r"[.!?\n]|\band\s+(?=(?:then|can you|could you|please|remove|delete|update|write|draft|compose)\b)",
+                r"[.!?\n]|(?:[,;]|\band\b)\s+(?=(?:(?:and|then)\s+)?"
+                r"(?:can you|could you|please|remove|delete|update|write|draft|compose)\b)",
                 query, maxsplit=1, flags=re.I,
             )[0]
-            if not re.search(r"\b(?:calendar|e-?mail)\b", drop_clause, re.I):
+            if DROP_WITH_EMAIL.match(drop_clause) and not re.search(r"\b(?:calendar|e-?mail)\b", drop_clause, re.I):
                 query = drop_clause
                 compound_drop = True
         new_schedule = bool(inputs is None and NEW_PLAN.search(query.casefold()))
@@ -1340,10 +1341,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         elif swap and "excluded_courses" not in updates:
             outcome = Message(message="Which class should I replace? Give me its course code, and I’ll keep the other sections fixed.")
         elif already_dropped and intent.action != "unsupported":
-            outcome = Message(
-                message=f"{email_section.course_id} is already out of your saved schedule. Review the Calendar removal for that course below.",
+            message = f"{email_section.course_id} is already out of your saved schedule."
+            outcome = (Message(message=message) if guest_mode else Message(
+                message=f"{message} Review the Calendar removal for that course below.",
                 calendar_plan_id=recent.selected.plan_id, calendar_remove_course=email_section.course_id,
-            )
+            ))
+        elif compound_drop and (not recent or not recent.selected) and intent.action != "unsupported":
+            outcome = Message(message="Select your current schedule so I can verify which class to drop.")
         elif dropping and not (intent and intent.action == "unsupported") and not (
             revision and len(set(updates.get("excluded_courses", [])) &
                              {s.course_id for s in current_recommendation.recommended.candidate.sections if s.credits}) == 1
@@ -1406,9 +1410,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome, plan_source = await revise_plan(user, inputs, recent, current_recommendation,
                                                                  conversation.prior_plan_ids, focus, pure_drop=bool(drop_courses))
                     if drop_courses and isinstance(outcome, ScheduleResult):
+                        calendar_note = (
+                            " Sign in and connect Google Calendar to update its meetings."
+                            if guest_mode else
+                            " The planner will also remove its exported meetings from your connected Google Calendar."
+                            if not outcome.demo else ""
+                        )
                         outcome.revision_note = (
-                            f"Confirm to drop {', '.join(drop_courses)} from your saved plan. "
-                            "The planner will also remove its exported meetings from your connected Google Calendar."
+                            f"Confirm to drop {', '.join(drop_courses)} from your saved plan.{calendar_note}"
                         )
                     if adding_cs and isinstance(outcome, Blocked):
                         outcome.suggested_change = (
@@ -1593,7 +1602,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 purpose = None
                             else:
                                 purpose = query[:1200]
-                            outcome = Message(message="", show_email_composer=True,
+                            example = (drop_email_example(f"{context.course_id} ({context.title})", context)
+                                       if context and context.action == "drop" else None)
+                            outcome = Message(message="", show_email_composer=True, email_example=example,
                                               email_context=context, email_purpose=purpose)
                         elif not professor_only and outcome is None and current_plan and router.model and re.search(
                             r"\b(?:prepare|study|balance|prioriti[sz]e|compare|classes?|courses?|workload|degree)\b",
@@ -1619,19 +1630,23 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 outcome = review_answer
             else:
                 follow_up = review_answer
-        if email_section and not guest_mode and intent.action != "unsupported":
-            context = EmailContext(course_id=email_section.course_id, title=email_section.title,
-                                   instructor=email_section.instructor, action="drop")
+        if compound_drop and intent.action != "unsupported":
+            context = (EmailContext(course_id=email_section.course_id, title=email_section.title,
+                                    instructor=email_section.instructor, action="drop") if email_section else None)
+            course = (f"{context.course_id} ({context.title})" if context else
+                      " ".join(DROP_WITH_EMAIL.match(query)["course"].split()).strip(" ,;")[:120])
+            course = course or "[course name]"
+            if not context:
+                course = course[0].upper() + course[1:]
+            instruction = "Edit the draft, enter the professor’s email address, and review it before sending."
+            if guest_mode:
+                instruction = "You can edit this draft here. Google Calendar updates and Gmail sending require a connected, signed-in account."
             follow_up = Message(
-                message=("Add the professor’s email address, then draft and review the message before sending."
-                         if already_dropped else
-                         "Confirm the revised schedule to drop the class, then draft and review the email before sending."),
+                message=instruction,
                 show_email_composer=True,
                 email_context=context,
-                email_purpose=(f"Tell the listed instructor that I have dropped {email_section.course_id} "
-                               f"({email_section.title})." if already_dropped else
-                               f"Tell the listed instructor that I plan to drop {email_section.course_id} "
-                               f"({email_section.title})."),
+                email_example=drop_email_example(course, context, already_dropped=already_dropped),
+                email_purpose=(f"Tell the listed instructor that I {'have dropped' if already_dropped else 'plan to drop'} {course}."),
             )
 
         with store.transaction():

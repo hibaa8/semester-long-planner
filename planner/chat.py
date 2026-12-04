@@ -31,7 +31,7 @@ CALENDAR_EXPORT = re.compile(
 )
 DROP_ACTION = re.compile(r"\b(?:drop|remove|delete)\b", re.I)
 DROP_WITH_EMAIL = re.compile(
-    r"^\s*(?:(?:i (?:want|need|would like) to|could you|can you|please)\s+)?drop\s+[^.!?]+", re.I,
+    r"^\s*(?:(?:i (?:want|need|would like) to|could you|can you|please)\s+)?drop\s+(?P<course>[^.!?]+)", re.I,
 )
 CALENDAR_THIS_WEEK = re.compile(
     r"^\s*(?:when am i busy|show (?:me )?my busy times) (?:on google calendar this week|this week on google calendar)[?.!\s]*$",
@@ -122,15 +122,20 @@ def course_codes(text):
     return list(dict.fromkeys(f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(text.upper())))
 
 
+def normalized_course_title(text):
+    normalized = re.sub(r"[^\w]+", " ", text.casefold().replace("&", " and ")).strip()
+    normalized = re.sub(r"\bui(?: interface)? design\b", "user interface design", normalized)
+    return re.sub(r"\bdiscrete math\b", "discrete mathematics", normalized)
+
+
 def mentioned_courses(message, sections):
     codes = {re.sub(r"\s+", "", code.upper()) for code in course_codes(message)}
-    query = re.sub(r"\bui(?: interface)? design\b", "user interface design", message.casefold())
-    query = re.sub(r"[^\w]+", " ", query.replace("&", " and ")).strip()
+    query = normalized_course_title(message)
     return set(section.course_id for section in sections if section.credits and (
         section.course_id.upper().replace(" ", "") in codes
         or re.search(rf"(?<!\w){re.escape(section.course_id.casefold())}(?!\w)", query)
         or (len(section.title) > 4
-            and " " + re.sub(r"[^\w]+", " ", section.title.casefold().replace("&", " and ")).strip() + " " in f" {query} ")
+            and f" {normalized_course_title(section.title)} " in f" {query} ")
     ))
 
 
