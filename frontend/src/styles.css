@@ -37,7 +37,7 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .topbar { min-height: 58px; border-bottom: 1px solid var(--line); }
 .topbar-actions { gap: 14px; }
-.workspace-nav { display: flex; gap: 4px; padding-top: 8px; border-bottom: 1px solid var(--line); }
+.workspace-nav { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 8px; border-bottom: 1px solid var(--line); }
 .workspace-nav button { padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); }
 .workspace-nav button[aria-current] { border-color: var(--blue); color: var(--blue); font-weight: 650; }
 .current-schedule > p { margin-top: 16px; }
@@ -186,6 +186,25 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
   font-size: 13px;
 }
 .comparison-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.comparison-actions input { flex: 1 1 235px; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; color: var(--ink); }
+.compare-choice { display: flex; gap: 8px; align-items: center; margin-top: 12px; }
+.comparison-outcomes { min-width: 0; }
+.comparison-outcomes.with-scores { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(235px, 1fr); gap: 15px; }
+.comparison-outcomes .judge-results { margin-top: 8px; }
+.comparison-outcomes .judge-table th:first-child { width: 38%; }
+.comparison-outcomes .judge-table :is(th, td) { padding-inline: 4px; }
+.layout.single-view { grid-template-columns: minmax(0, 1fr); }
+.evaluation-view, .history-page { max-width: 1020px; }
+.evaluation-section, .evaluation-details { margin-block: 12px; }
+.evaluation-details { padding: 12px; background: var(--surface); border-radius: var(--radius); }
+.evaluation-courses { list-style: none; padding-left: 0; margin-top: 6px; }
+.evaluation-courses li + li { margin-top: 5px; }
+.evaluation-table > tbody > tr > th:first-child { min-width: 140px; }
+.evaluation-table td button { text-align: left; }
+.saved-searches { list-style: none; padding: 0; }
+.saved-searches li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding: 8px 0; }
+.saved-searches p { overflow-wrap: anywhere; white-space: pre-wrap; }
+.saved-searches button { flex-shrink: 0; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 8px 0; }
 .comparison-column, .comparison-evidence { overflow-wrap: anywhere; }
 .comparison-column .courses { margin-top: 6px; }
@@ -216,6 +235,9 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
   .comparison-results, .benchmark { margin-top: 0; }
   .chat { min-height: 340px; height: min(560px, 70dvh); }
   .empty { padding-top: 22px; }
+}
+@media (max-width: 1050px) {
+  .comparison-outcomes.with-scores { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 540px) {
   .schedule-comparison { grid-template-columns: minmax(0, 1fr); }
