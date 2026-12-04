@@ -27,7 +27,8 @@ from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import contextual_guidance, public_question, search_public
 from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, EMAIL_DRAFT, FRESH_PLAN,
-                   MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN, PROFESSOR_REVIEWS, REGISTRATION_QUESTION,
+                   INSTRUCTOR_OPINION, INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
+                   PROFESSOR_REVIEWS, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term)
@@ -858,17 +859,27 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             )
         return result, source
 
-    async def professor_reviews(message, plan, conversation):
-        if plan is None:
-            return Message(message="Save a schedule first so I can look up reviews for the listed professors.")
-        recommendation = plan.recommended
-        sections = [section for section in recommendation.candidate.sections if section.credits]
+    async def professor_reviews(message, plan, conversation, *, catalog=None, include_reviews=True):
+        recommendation = plan.recommended if plan else None
+        sections = [section for section in recommendation.candidate.sections if section.credits] if recommendation else []
         named = mentioned_courses(message, sections)
-        if not named and re.search(r"\b(?:this|that) (?:class|course)\b", message, re.I):
+        if not named and (INSTRUCTOR_OPINION.search(message) or re.search(r"\b(?:this|that) (?:class|course)\b", message, re.I)):
             named = {s.course_id for s in sections if s.course_id == conversation.review_course}
+        using_catalog = False
+        if not named and catalog:
+            named = mentioned_courses(message, catalog.sections)
+            if named:
+                listed = {}
+                for section in sorted(catalog.sections, key=lambda s: (s.status != "open", not s.instructor)):
+                    if section.credits and section.course_id in named:
+                        listed.setdefault((section.course_id, section.instructor), section)
+                sections = list(listed.values())[:6]
+                using_catalog = True
         conversation.awaiting_review_course = False
         if named:
             sections = [section for section in sections if section.course_id in named]
+        elif not sections:
+            return Message(message="Which course should I look up? Give me a title or course code, or select your schedule so I can use your section.")
         elif course_codes(message):
             conversation.awaiting_review_course = True
             return Message(message="That course is outside the schedule I’m reviewing. Choose " +
@@ -876,14 +887,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         elif not re.search(r"\b(?:all|each|every|my professors)\b", message, re.I) and len(sections) != 1:
             conversation.awaiting_review_course = True
             return Message(message="Which course should I look up? " + ", ".join(s.course_id for s in sections) + ".")
-        if len(sections) == 1:
+        if len(sections) == 1 and not using_catalog:
             conversation.review_course = sections[0].course_id
-        cached = {context.section_id: context.reviews for context in recommendation.instructor_context}
-        missing = [s for s in sections if s.instructor and not cached.get(s.id)]
-        if missing and not plan.demo:
+        cached = {context.section_id: list(context.reviews) for context in recommendation.instructor_context} if recommendation else {}
+        missing = [s for s in sections if include_reviews and s.instructor and not cached.get(s.id)]
+        demo = catalog.demo if using_catalog else plan.demo
+        if missing and not demo:
             try:
-                with span("skill", "Find CULPA reviews for the scheduled course and instructor"), asyncio.timeout(10):
-                    async with httpx.AsyncClient(timeout=6, follow_redirects=True) as client:
+                with span("skill", "Find CULPA reviews for the scheduled course and instructor"):
+                    async with asyncio.timeout(10), httpx.AsyncClient(timeout=6, follow_redirects=True) as client:
                         reviews, _ = await fetch_reviews(client, missing)
                 for review in reviews:
                     cached.setdefault(review.section_id, []).append(review)
@@ -891,7 +903,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 pass
         lines, citations = [], {}
         for section in sections:
-            lines.append(f"{section.course_id} · {section.instructor or 'Instructor pending'}")
+            name = section.instructor or "Instructor pending"
+            lines.append(f"{section.course_id} · {section.title} · {name}")
+            citations[section.source.id] = section.source
+            if not include_reviews:
+                continue
             reviews = cached.get(section.id) or []
             if not reviews:
                 lines.append("No matched reviews are available for this course and instructor.")
@@ -979,7 +995,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         registration_requested = bool(inputs is None and not (drafting_requested or export_requested)
                                       and not new_schedule and REGISTRATION_QUESTION.search(query))
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
-        reviewing_professor = bool(inputs is None and (PROFESSOR_REVIEWS.search(query) or (
+        teaching_question = bool(inputs is None and INSTRUCTOR_QUESTION.search(query))
+        instructor_opinion = bool(inputs is None and INSTRUCTOR_OPINION.search(query))
+        reviewing_professor = bool(inputs is None and (instructor_opinion or PROFESSOR_REVIEWS.search(query) or (
             conversation.awaiting_review_course and course_codes(query) and
             not re.search(r"\b(?:add|drop|delete|remove|replace|swap|change)\b", query, re.I)
         )))
@@ -990,7 +1008,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             r"^\s*(?:what (?:is|are|does)|who teaches|am i eligible|can i take|how (?:hard|difficult|demanding))\b", query, re.I,
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
-                       or registration_requested or academic_question)
+                       or registration_requested or academic_question or teaching_question)
         swap = None
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
@@ -1216,6 +1234,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 courses = "\n".join(f"• {s.course_id} · {s.title}" for s in schedule.sections if s.credits)
                                 outcome = Message(message=f"Your saved plan totals {schedule.credits:g} credits.\n{courses}",
                                                   show_saved_schedule=True)
+                        elif teaching_question:
+                            target_term = requested_term(query)
+                            if not target_term or course_snapshot.term == target_term:
+                                matching_plan = current_plan if not target_term or context_plan else None
+                                outcome = await professor_reviews(
+                                    query, matching_plan, conversation, catalog=course_snapshot,
+                                    include_reviews=instructor_opinion or reviewing_professor,
+                                )
+                            else:
+                                outcome = Message(message=f"I don’t have verified instructor listings for {target_term} in this schedule context.")
                         elif reviewing_professor:
                             outcome = await professor_reviews(body.message, current_plan, conversation)
                         elif (current_plan and COURSE_WORKLOAD_QUESTION.search(query)

@@ -223,6 +223,59 @@ class Api(unittest.TestCase):
             self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], proposed["id"])
             model.assert_not_awaited()
 
+    def test_who_is_teaching_by_title_uses_the_selected_section_and_culpa(self):
+        from planner.storage import PlanRecord
+
+        snapshot = demo_snapshot()
+        snapshot.demo = False
+        selected_section = snapshot.sections[0].model_copy(update={
+            "course_id": "COMS W3157", "title": "Advanced Programming", "instructor": "Brian Borowski",
+        })
+        other_section = snapshot.sections[1].model_copy(update={
+            "course_id": "COMS W3157", "title": "Advanced Programming", "instructor": "Another Instructor",
+        })
+        snapshot.sections[:2] = [selected_section, other_section]
+        snapshot.reviews = []
+        inputs = request()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        candidate = Candidate(id="saved-section", sections=[selected_section], credits=3)
+        result.recommended = workflow.evaluation.score(
+            candidate, workflow.teacher.enrich([candidate], snapshot)[candidate.id], inputs, snapshot,
+        )
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, result.plan_id,
+                            PlanRecord(result=result, inputs=inputs, snapshot=snapshot, selected=result))
+        client = TestClient(app)
+        review = Review(
+            section_id=selected_section.id, summary="Synthetic review for the selected instructor.",
+            source=Citation(id="culpa-fixture", title="CULPA review", kind="review", url="https://culpa.info/course/4758"),
+        )
+
+        def ask(message, conversation_id=None):
+            response = client.post("/v1/chat/messages", json={"message": message, "conversation_id": conversation_id,
+                                                              "client_message_id": str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        with patch("planner.api.fetch_reviews", new_callable=AsyncMock, return_value=([review], [])) as fetch, \
+             patch("planner.chat.Runner.run", new_callable=AsyncMock) as triage, \
+             patch("planner.api.search_public", new_callable=AsyncMock) as web:
+            first = ask("Who's teaching advanced programming, and how is that professor?")
+            self.assertIn("COMS W3157 · Advanced Programming · Brian Borowski", first["result"]["message"])
+            self.assertIn("Synthetic review", first["result"]["message"])
+            self.assertNotIn("Another Instructor", first["result"]["message"])
+            self.assertEqual(fetch.await_args.args[1], [selected_section])
+            self.assertIn("https://culpa.info/course/4758", [s["url"] for s in first["result"]["citations"]])
+            fetch.return_value = ([], ["Provider unavailable"])
+            follow_up = ask("How is that professor?", first["conversation_id"])["result"]
+            self.assertIn("Brian Borowski", follow_up["message"])
+            self.assertIn("No matched reviews", follow_up["message"])
+            triage.assert_not_awaited()
+            web.assert_not_awaited()
+
     def test_planning_still_works_when_model_classification_is_invalid(self):
         router = ChatRouter(model="test-model")
         app = create_app(router=router)

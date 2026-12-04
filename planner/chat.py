@@ -36,6 +36,14 @@ SAVED_SCHEDULE = re.compile(
     r"|what (?:classes|courses) am i taking)\b", re.I,
 )
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
+INSTRUCTOR_QUESTION = re.compile(
+    r"\bwho(?:\s+(?:teaches|(?:is\s+)?teaching|is\s+the\s+(?:professor|instructor))|['’]s\s+teaching)\b",
+    re.I,
+)
+INSTRUCTOR_OPINION = re.compile(
+    r"\b(?:how (?:is|was) (?:this|that|the|my) (?:professor|instructor|teacher)"
+    r"|what (?:is|are) (?:they|this professor|that professor|the professor) like)\b", re.I,
+)
 COURSE_WORKLOAD_QUESTION = re.compile(r"\b(?:how (?:hard|easy|difficult|demanding)|workload|course difficulty)\b", re.I)
 NAMED_PROFESSOR_QUESTION = re.compile(
     r"\b(?:(?:how (?:is|was))\s+(?P<how>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})\s+as\s+(?:a|an)\s+(?:professor|instructor|teacher)"
