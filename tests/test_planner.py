@@ -324,6 +324,19 @@ class Api(unittest.TestCase):
             self.assertNotIn("Another Instructor", first["result"]["message"])
             self.assertEqual(fetch.await_args.args[1], [selected_section])
             self.assertIn("https://culpa.info/course/4758", [s["url"] for s in first["result"]["citations"]])
+            ratings = [review.model_copy(update={"fit": .8, "heavy": True}),
+                       review.model_copy(update={"fit": 1, "heavy": True, "source": review.source.model_copy(update={"id": "second"})})]
+            fetch.return_value = (ratings, [])
+            screenshot = ask("How is the advanced programming professor? Do you recommend?")["result"]
+            self.assertIn("Advanced Programming · Brian Borowski", screenshot["message"])
+            self.assertIn("4.5/5", screenshot["message"])
+            self.assertIn("demanding", screenshot["message"])
+            self.assertIn("shortlist", screenshot["message"])
+            self.assertNotIn("Another Instructor", screenshot["message"])
+            self.assertEqual(fetch.await_args.args[1], [selected_section])
+            missing_title = ask("How is the Impossible Course professor?", first["conversation_id"])["result"]
+            self.assertIn("Impossible Course", missing_title["message"])
+            self.assertNotIn("Brian Borowski", missing_title["message"])
             fetch.return_value = ([], ["Provider unavailable"])
             follow_up = ask("How is that professor?", first["conversation_id"])["result"]
             self.assertIn("Brian Borowski", follow_up["message"])

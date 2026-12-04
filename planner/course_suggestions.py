@@ -47,7 +47,7 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False):
     return suggestions
 
 
-def suggestion_card(sections, reviews):
+def suggestion_card(sections, reviews, *, recommend_instructor=False):
     lecture = sections[0]
     matched = [review for review in reviews if lecture.instructor and review.section_id == lecture.id
                and (not review.provider_course_code or review.provider_course_code == lecture.course_id)
@@ -57,19 +57,40 @@ def suggestion_card(sections, reviews):
 
     ratings = [review.fit * 5 for review in matched if review.fit is not None]
     styles = Counter(style for review in matched for style in set(review.teaching_styles))
-    loads = {review.heavy for review in matched if review.heavy is not None}
+    loads = [review.heavy for review in matched if review.heavy is not None]
     count = len(matched)
     count_label = f"{count} matched student review" + ("s" if count != 1 else "")
-    lines = [f"{mean(ratings):.1f}/5 from {len(ratings)} rated reviews ({count_label} total)." if ratings
-             else f"{count_label.capitalize()}."]
+    average = mean(ratings) if ratings else None
+    if len(ratings) == count:
+        lines = [f"{average:.1f}/5 from {count_label}."]
+    elif ratings:
+        lines = [f"{average:.1f}/5 from {len(ratings)} rated reviews ({count_label} total)."]
+    else:
+        lines = [f"{count_label.capitalize()}."]
     if styles:
-        lines.append("Students mention " + ", ".join(sorted(styles, key=lambda style: (-styles[style], style))[:3]) + ".")
+        labels = {"structured": "structured instruction"}
+        top = sorted(styles, key=lambda style: (-styles[style], style))[:3]
+        lines.append("Reported teaching style includes " + ", ".join(labels.get(style, style) for style in top) + ".")
     if loads:
         load = {frozenset({True}): "demanding", frozenset({False}): "manageable"}.get(frozenset(loads))
-        lines.append(f"Students describe the workload as {load}." if load else "Students report mixed experiences with workload.")
+        if len(loads) == 1:
+            lines.append(f"One review describes the workload as {load}.")
+        elif load:
+            lines.append(f"{len(loads)} reviews describe the workload as {load}.")
+        else:
+            lines.append("Students report mixed experiences with workload.")
     if quotes := list(dict.fromkeys(review.summary for review in matched if review.summary)):
         # A short attributed excerpt provides context when no rating or teaching style was reported.
         if not styles:
             end = "" if quotes[0].endswith((".", "?", "!")) else "…"
             lines.append(f"One student wrote: “{quotes[0]}{end}”")
+    if recommend_instructor:
+        if len(ratings) >= 2 and average >= 4:
+            lines.append("I’d put this section on your shortlist based on the ratings. Use the workload reports to decide whether it fits your semester.")
+        elif len(ratings) >= 2 and average >= 3.5:
+            lines.append("I’d consider this section and compare it with the other instructors available to you.")
+        elif len(ratings) >= 2:
+            lines.append("I’d compare other sections before choosing this one, given the ratings above.")
+        else:
+            lines.append("I’d treat these reviews as a starting point. There’s too little rating evidence for a firm recommendation.")
     return CourseSuggestion(sections=sections, review_summary=" ".join(lines), review_source=matched[0].source)

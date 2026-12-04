@@ -54,6 +54,13 @@ INSTRUCTOR_QUESTION = re.compile(
     r"\bwho(?:\s+(?:teaches|(?:is\s+)?teaching|is\s+the\s+(?:professor|instructor))|['’]s\s+teaching)\b",
     re.I,
 )
+COURSE_INSTRUCTOR_OPINION = re.compile(
+    r"\b(?:(?:how (?:is|was)|(?:do|would) you recommend) (?:the |my )?"
+    r"|what (?:is|was) (?:the |my )?)"
+    r"(?!this\s|that\s|the\s|my\s|your\s|a\s|an\s)(?P<course>[^.!?\n]{2,100}?)"
+    r"\s+(?:professor|instructor|teacher)\b",
+    re.I,
+)
 INSTRUCTOR_OPINION = re.compile(
     r"\b(?:how (?:is|was) (?:this|that|the|my) (?:professor|instructor|teacher)"
     r"|what (?:is|are) (?:they|this professor|that professor|the professor) like)\b", re.I,

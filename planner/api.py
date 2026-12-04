@@ -27,7 +27,7 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import contextual_guidance, public_question, search_public
-from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, EMAIL_DRAFT, FRESH_PLAN,
+from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, EMAIL_DRAFT, FRESH_PLAN,
                    INSTRUCTOR_OPINION, INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
@@ -986,7 +986,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         recommendation = plan.recommended if plan else None
         sections = [section for section in recommendation.candidate.sections if section.credits] if recommendation else []
         named = mentioned_courses(message, sections)
-        if not named and (INSTRUCTOR_OPINION.search(message) or re.search(r"\b(?:this|that) (?:class|course)\b", message, re.I)):
+        course_opinion = COURSE_INSTRUCTOR_OPINION.search(message)
+        if not named and not course_opinion and (INSTRUCTOR_OPINION.search(message)
+                                                or re.search(r"\b(?:this|that) (?:class|course)\b", message, re.I)):
             named = {s.course_id for s in sections if s.course_id == conversation.review_course}
         using_catalog = False
         if not named and catalog:
@@ -1001,6 +1003,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         conversation.awaiting_review_course = False
         if named:
             sections = [section for section in sections if section.course_id in named]
+        elif course_opinion:
+            return Message(message=f"I couldn’t match “{course_opinion['course']}” to a published section. What’s the course code and term?")
         elif not sections:
             return Message(message="Which course should I look up? Give me a title or course code, or select your schedule so I can use your section.")
         elif course_codes(message):
@@ -1012,7 +1016,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return Message(message="Which course should I look up? " + ", ".join(s.course_id for s in sections) + ".")
         if len(sections) == 1 and not using_catalog:
             conversation.review_course = sections[0].course_id
-        cached = {context.section_id: list(context.reviews) for context in recommendation.instructor_context} if recommendation else {}
+        cached = {}
+        for review in catalog.reviews if catalog else ():
+            cached.setdefault(review.section_id, {})[review.source.id] = review
+        for context in recommendation.instructor_context if recommendation else ():
+            for review in context.reviews:
+                cached.setdefault(review.section_id, {})[review.source.id] = review
         missing = [s for s in sections if include_reviews and s.instructor and not cached.get(s.id)]
         demo = catalog.demo if using_catalog else plan.demo
         if missing and not demo:
@@ -1021,24 +1030,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     async with asyncio.timeout(10), httpx.AsyncClient(timeout=6, follow_redirects=True) as client:
                         reviews, _ = await fetch_reviews(client, missing)
                 for review in reviews:
-                    cached.setdefault(review.section_id, []).append(review)
+                    cached.setdefault(review.section_id, {})[review.source.id] = review
             except (TimeoutError, httpx.HTTPError):
                 pass
         lines, citations = [], {}
+        requesting_recommendation = bool(re.search(r"\brecommend\w*\b", message, re.I))
         for section in sections:
             name = section.instructor or "Instructor pending"
             lines.append(f"{section.course_id} · {section.title} · {name}")
             citations[section.source.id] = section.source
             if not include_reviews:
                 continue
-            reviews = cached.get(section.id) or []
-            if not reviews:
-                lines.append("No matched reviews are available for this course and instructor.")
-            for review in reviews[:3]:
-                if description := " ".join(filter(None, (review.summary, review.workload))):
-                    lines.append(f"• {description}")
-                citations[review.source.id] = review.source
-        return Message(message="\n".join(lines), citations=list(citations.values()))
+            review = suggestion_card([section], list(cached.get(section.id, {}).values()),
+                                     recommend_instructor=requesting_recommendation)
+            if review.review_summary:
+                lines[-1] += "\n" + review.review_summary
+                citations[review.review_source.id] = review.review_source
+            else:
+                lines[-1] += "\nNo matched reviews are available for this course and instructor."
+        return Message(message="\n\n".join(lines), citations=list(citations.values()))
 
     async def named_professor_reviews(name, source, current):
         with span("agent", "Teacher Agent · named professor") as details:
@@ -1113,7 +1123,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if named_question:
             query = re.sub(r"\b(?:also|and)\s*$", "", query[:named_question.start()].strip(), flags=re.I).strip(" .?!,;")
         new_schedule = bool(inputs is None and NEW_PLAN.search(query.casefold()))
-        suggesting_courses = bool(inputs is None and not FRESH_PLAN.search(query) and COURSE_SUGGESTIONS.search(query))
+        course_instructor_question = COURSE_INSTRUCTOR_OPINION.search(query) if inputs is None else None
+        suggesting_courses = bool(inputs is None and not course_instructor_question
+                                  and not FRESH_PLAN.search(query) and COURSE_SUGGESTIONS.search(query))
         if suggesting_courses:
             new_schedule = False
         professor_only = professor and not query
@@ -1123,7 +1135,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                       and not (new_schedule or suggesting_courses) and REGISTRATION_QUESTION.search(query))
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
         teaching_question = bool(inputs is None and INSTRUCTOR_QUESTION.search(query))
-        instructor_opinion = bool(inputs is None and INSTRUCTOR_OPINION.search(query))
+        instructor_opinion = bool(inputs is None and (INSTRUCTOR_OPINION.search(query) or course_instructor_question))
         reviewing_professor = bool(inputs is None and (instructor_opinion or PROFESSOR_REVIEWS.search(query) or (
             conversation.awaiting_review_course and course_codes(query) and
             not re.search(r"\b(?:add|drop|delete|remove|replace|swap|change)\b", query, re.I)
@@ -1382,10 +1394,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 courses = "\n".join(f"• {s.course_id} · {s.title}" for s in schedule.sections if s.credits)
                                 outcome = Message(message=f"Your saved plan totals {schedule.credits:g} credits.\n{courses}",
                                                   show_saved_schedule=True)
-                        elif teaching_question:
+                        elif teaching_question or instructor_opinion:
                             target_term = requested_term(query)
+                            term_matches = not target_term or course_snapshot.term == target_term
+                            matching_plan = current_plan if term_matches and (not target_term or context_plan) else None
+                            scheduled = matching_plan.recommended.candidate.sections if matching_plan else []
+                            if (live_planner and current_profile and not mentioned_courses(query, scheduled)
+                                and (not term_matches or not mentioned_courses(query, course_snapshot.sections))
+                                and (course_codes(query) or course_instructor_question)):
+                                try:
+                                    async with asyncio.timeout(10):
+                                        course_snapshot = await live_planner.load_snapshot(current_profile.model_copy(
+                                            update={"term": target_term or current_profile.term},
+                                        ))
+                                except (TimeoutError, SourceUnavailable, httpx.HTTPError):
+                                    pass
                             if not target_term or course_snapshot.term == target_term:
-                                matching_plan = current_plan if not target_term or context_plan else None
                                 outcome = await professor_reviews(
                                     query, matching_plan, conversation, catalog=course_snapshot,
                                     include_reviews=instructor_opinion or reviewing_professor,
