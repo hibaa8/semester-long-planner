@@ -211,6 +211,17 @@ class PreferencesAgent:
         return sorted(groups.values(), key=key)
 
 
+def linked_bundle(section, by_id):
+    members = {section.id}
+    pending = [section]
+    while pending:
+        for linked in pending.pop().linked_section_ids:
+            if linked in by_id and linked not in members:
+                members.add(linked)
+                pending.append(by_id[linked])
+    return tuple(by_id[id_] for id_ in sorted(members))
+
+
 class SchedulingAgent:
     def generate(self, groups, request: PlanInput, *, limit=10, previous=(), use_load_target=False,
                  requirements=(), focus=None):
@@ -236,14 +247,7 @@ class SchedulingAgent:
             by_id = {section.id: section for section in group}
             choices = {}
             for section in group:
-                members = {section.id}
-                pending = [section]
-                while pending:
-                    for linked in pending.pop().linked_section_ids:
-                        if linked in by_id and linked not in members:
-                            members.add(linked)
-                            pending.append(by_id[linked])
-                bundle = tuple(by_id[id_] for id_ in sorted(members))
+                bundle = linked_bundle(section, by_id)
                 # A zero-credit component cannot represent a course by itself.
                 if sum(s.credits for s in bundle) > 0:
                     choices[tuple(s.id for s in bundle)] = bundle

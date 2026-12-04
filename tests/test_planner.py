@@ -204,11 +204,9 @@ class Api(unittest.TestCase):
             self.assertEqual(len(added_sections), 6)
             self.assertTrue({s.id for s in selected_sections} < added_sections)
             combined = ask("i want to add another CS class what do you recommend? also how is brian browski as a professor")
-            self.assertEqual(combined["result"]["type"], "schedule_result", combined)
-            changes = combined["result"]["recommended"]["candidate"]["sections"]
-            additions = [s["course_id"] for s in changes if s["id"] not in {x.id for x in selected_sections}]
-            self.assertEqual(len(additions), 1)
-            self.assertTrue(additions[0].startswith("COMS "))
+            self.assertEqual(combined["result"]["type"], "message", combined)
+            additions = [option["sections"][0]["course_id"] for option in combined["result"]["course_suggestions"]]
+            self.assertEqual(set(additions), {"COMS W3157", "COMS W4170"})
             self.assertIn("Brian S Borowski", combined["follow_up"]["message"])
             self.assertIn("Synthetic evidence", combined["follow_up"]["message"])
             self.assertEqual(ask("How is Brian Browski as a professor?")["result"], combined["follow_up"])
@@ -222,6 +220,63 @@ class Api(unittest.TestCase):
             self.assertEqual(selection.status_code, 200, selection.text)
             self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], proposed["id"])
             model.assert_not_awaited()
+
+    def test_suggestions_only_show_open_sections_that_fit_saved_classes_and_availability(self):
+        from planner.storage import PlanRecord
+
+        snapshot = demo_snapshot()
+        inputs = request()
+        inputs.profile.max_credits = 21
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        schedule = result.recommended.candidate
+        base = schedule.sections[0]
+        busy = snapshot.sections[6].meetings
+        inputs.google_calendar_ids = ["primary"]
+        free = [meeting.model_copy(update={"start": meeting.start.replace(hour=19), "end": meeting.end.replace(hour=20)})
+                for meeting in base.meetings]
+        fitting = base.model_copy(update={
+            "id": "fits", "course_id": "COMS W4991", "title": "Applied CS", "meetings": free,
+            "instructor": "Example Teacher", "description": "Build and test a software project.",
+        })
+        sections = [
+            fitting,
+            fitting.model_copy(update={"id": "overlap", "course_id": "COMS W4992", "meetings": base.meetings}),
+            fitting.model_copy(update={"id": "calendar", "course_id": "COMS W4993", "meetings": busy}),
+            fitting.model_copy(update={"id": "closed", "course_id": "COMS W4994", "status": "closed"}),
+            fitting.model_copy(update={"id": "linked", "course_id": "COMS W4995", "linked_section_ids": ["lab"]}),
+            fitting.model_copy(update={"id": "lab", "course_id": "COMS W4995", "credits": 0, "meetings": busy}),
+            fitting.model_copy(update={"id": "prereq", "course_id": "COMS W4996", "prerequisites": [["COMS W9999"]]}),
+            fitting.model_copy(update={"id": "unknown", "course_id": "COMS W4997", "meetings": None}),
+            fitting.model_copy(update={"id": "cap", "course_id": "COMS W4998", "credits": 20}),
+        ]
+        review = Review(section_id=fitting.id, fit=.8, heavy=True, teaching_styles=["clear explanations"],
+                        summary="Synthetic review", provider_instructor_name="Example Teacher",
+                        source=Citation(id="review", kind="review", url="https://culpa.info/course/4758", title="CULPA"))
+        snapshot = snapshot.model_copy(update={"sections": [*schedule.sections, *sections], "reviews": [review]})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, result.plan_id,
+                            PlanRecord(result=result, inputs=inputs, snapshot=snapshot, selected=result))
+        client = TestClient(app)
+        query = "I want to take another course. Do you have any suggestions that align with my calendar and my preferences?"
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model, \
+             patch("planner.api.GoogleCalendar.busy", new_callable=AsyncMock, return_value=busy) as calendar:
+            response = client.post("/v1/chat/messages", json={"message": query, "client_message_id": str(uuid4())})
+            model.assert_not_awaited()
+            calendar.assert_awaited_once_with(self.user, inputs.term, ["primary"])
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()["result"]
+        self.assertIn("connected calendars", result["message"])
+        self.assertEqual([card["sections"][0]["id"] for card in result["course_suggestions"]], ["fits"])
+        card = result["course_suggestions"][0]
+        self.assertEqual(card["sections"][0]["description"], fitting.description)
+        self.assertIn("4.0/5", card["review_summary"])
+        self.assertIn("clear explanations", card["review_summary"])
+        self.assertIn("demanding", card["review_summary"])
+        self.assertIn("culpa.info", card["review_source"]["url"])
+        self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], schedule.id)
 
     def test_who_is_teaching_by_title_uses_the_selected_section_and_culpa(self):
         from planner.storage import PlanRecord

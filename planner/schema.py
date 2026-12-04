@@ -246,10 +246,17 @@ class Blocked(StrictModel):
     suggested_change: str | None = None
 
 
+class CourseSuggestion(StrictModel):
+    sections: list[Section]
+    review_summary: str | None = None
+    review_source: Citation | None = None
+
+
 class Message(StrictModel):
     type: Literal["message"] = "message"
     message: str
     citations: list[Citation] = Field(default_factory=list)
+    course_suggestions: list[CourseSuggestion] = Field(default_factory=list)
     email_draft_id: UUID | None = None
     show_email_composer: bool = False
     calendar_plan_id: UUID | None = None

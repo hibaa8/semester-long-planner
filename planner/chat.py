@@ -36,6 +36,15 @@ SAVED_SCHEDULE = re.compile(
     r"|what (?:classes|courses) am i taking)\b", re.I,
 )
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
+COURSE_SUGGESTIONS = re.compile(
+    r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?)\b"
+    r"|\b(?:courses?|class(?:es)?)\b[^.!?]*\b(?:suggest|recommend|suggestions?|recommendations?"
+    r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
+    r"|\b(?:what|which) (?:other |additional )?(?:(?:cs|computer science) )?(?:courses?|class(?:es)?) "
+    r"(?:can|could|should) i (?:add|take)\b"
+    r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
+    re.I,
+)
 INSTRUCTOR_QUESTION = re.compile(
     r"\bwho(?:\s+(?:teaches|(?:is\s+)?teaching|is\s+the\s+(?:professor|instructor))|['’]s\s+teaching)\b",
     re.I,
