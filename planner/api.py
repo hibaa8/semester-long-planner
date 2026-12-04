@@ -23,13 +23,13 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import (ANOTHER_SCHEDULE, DIVERSIFY_SCHEDULE, FRESH_PLAN, NEW_PLAN, REVISION_FIELDS,
+from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, DIVERSIFY_SCHEDULE, EMAIL_DRAFT, FRESH_PLAN, NEW_PLAN, REVISION_FIELDS,
                    REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake, SemesterAgent,
                    local_schedule_changes, requested_term, stated_course_history)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
-from .mail import draft_email, send_approved
+from .mail import draft_email, prepare_draft, send_approved
 from .schema import (
     Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
@@ -230,11 +230,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.get("/v1/calendar/callback")
     async def calendar_callback(state: str, code: str | None = None):
+        service = next((integration for integration in (calendar, calendar_write, gmail)
+                        if integration.owns_callback_state(state)), None)
+        if service is None:
+            raise HTTPException(400, "Google consent expired or was not granted.")
         try:
-            await calendar.callback(state, code)
+            await service.callback(state, code)
         except CalendarUnavailable as exc:
             raise HTTPException(400, str(exc)) from exc
-        return back_to_app("calendar")
+        return back_to_app(service.service)
 
     @api.delete("/v1/calendar/connection")
     async def disconnect_calendar(user: Student):
@@ -262,10 +266,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return {"connected": False}
 
     def calendar_preview(user, plan_id):
-        record = plan_for(user, plan_id)
-        if record.selected is None or record.selected.demo:
+        record = store.get("plans", user, plan_id)
+        selected = record.selected if record else None
+        if record is None and cloud_students and catalog:
+            saved = cloud_operation(catalog.latest_selected_schedule, user)
+            selected = saved if saved and saved.plan_id == plan_id else None
+        if record is None and selected is None:
+            raise HTTPException(404, "Plan not found.")
+        if selected is None or selected.demo:
             raise HTTPException(409, "Select a verified Columbia schedule before exporting it.")
-        return schedule_event_preview(user, record.selected)
+        return schedule_event_preview(user, selected)
 
     @api.get("/v1/plans/{plan_id}/calendar-export")
     async def preview_calendar(plan_id: UUID, user: Student):
@@ -315,14 +325,19 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.post("/v1/email-drafts")
     async def create_email(body: EmailRequest, user: Student) -> EmailDraft:
-        check_request_scope(body.purpose)
-        if not router.model:
-            raise HTTPException(503, "Configure OpenAI to generate email drafts.")
-        try:
-            draft = await draft_email(router.model, body)
-        except Exception as exc:
-            logger.warning("Email drafting unavailable (%s)", type(exc).__name__)
-            raise HTTPException(503, "Email drafting is temporarily unavailable.") from exc
+        if (body.content is None) == (body.purpose is None):
+            raise HTTPException(422, "Provide either a drafting request or the exact email text.")
+        if body.content:
+            draft = prepare_draft(body.to, body.content)
+        else:
+            check_request_scope(body.purpose)
+            if not router.model:
+                raise HTTPException(503, "AI drafting is unavailable. Use Write manually to prepare your email.")
+            try:
+                draft = await draft_email(router.model, body)
+            except Exception as exc:
+                logger.warning("Email drafting unavailable (%s)", type(exc).__name__)
+                raise HTTPException(503, "AI drafting is temporarily unavailable. Use Write manually to prepare your email.") from exc
         check_request_scope(f"{draft.content.subject}\n{draft.content.body}")
         store.put("email_drafts", user, draft.id, draft)
         return draft
@@ -503,7 +518,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def health():
         return {"status": "ok", "demo_snapshot": snapshot.demo and not use_live, "live_catalog": use_live,
                 "planning_terms": list(TERM_DATES) if use_live else [snapshot.term],
-                "calendar_write": not guest_mode and calendar_write.configured() and identity not in api.dependency_overrides}
+                "calendar_write": not guest_mode and calendar_write.configured() and identity not in api.dependency_overrides,
+                "google_services": {
+                    key: not guest_mode and service.configured()
+                    for key, service in (("calendar", calendar), ("calendar/write", calendar_write), ("gmail", gmail))
+                }}
 
     @api.get("/v1/session/config")
     async def session_config(request: Request, response: Response):
@@ -816,6 +835,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         intent = None
         recent = None
         updates = {}
+        export_requested = bool(inputs is None and CALENDAR_EXPORT.search(body.message))
+        drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(body.message))
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
                 if conversation.plan_id:
@@ -826,8 +847,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             current = (recent.selected or recent.result) if recent else None
             local_changes = local_schedule_changes(body.message, current.recommended.candidate if current else None)
             try:
-                intent = await router.classify(body.message, snapshot, conversation.draft,
-                                               has_selected_plan=recent is not None)
+                classifier = ChatRouter(model="") if export_requested or drafting_requested else router
+                intent = await classifier.classify(body.message, snapshot, conversation.draft,
+                                                   has_selected_plan=recent is not None)
+                if export_requested or drafting_requested:
+                    intent = intent.model_copy(update={"action": "semester", "policy_ids": []})
             except Exception as exc:
                 logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
                 intake_reply = conversation.draft and "completed_courses" not in conversation.draft and (
@@ -845,7 +869,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 for field, value in local_changes.items():
                     if field not in REVISION_LIST_FIELDS or field not in updates:
                         updates[field] = value
-            elif intent.action != "unsupported" and local_changes and current and not FRESH_PLAN.search(body.message):
+            elif (intent.action != "unsupported" and not (export_requested or drafting_requested)
+                  and local_changes and current and not FRESH_PLAN.search(body.message)):
                 # An explicit local constraint can disambiguate a reported semester route.
                 updates = local_changes
                 intent = intent.model_copy(update={"action": "revise"})
@@ -985,13 +1010,27 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             profile=current_profile, policy_ids=intent.policy_ids,
                             plan=current_plan, events=events,
                         )
-                        query = body.message.casefold()
-                        if router.model and "email" in query and re.search(r"\b(draft|write|compose)\b", query):
+                        if export_requested and guest_mode:
+                            outcome = Message(message="Sign in to preview and export your schedule to Google Calendar.")
+                        elif export_requested:
+                            selected = await selected_plan(Response(), user)
+                            if selected is None or selected.plan.demo:
+                                outcome = Message(message="Select a verified schedule first. Then ask me to open its Google Calendar preview.")
+                            else:
+                                outcome = Message(message="Review the class meetings before approving the Google Calendar export.",
+                                                  calendar_plan_id=selected.plan.plan_id)
+                        elif drafting_requested and not guest_mode:
                             addresses = list(dict.fromkeys(re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", body.message)))[:10]
-                            if addresses:
-                                draft = await create_email(EmailRequest(to=addresses, purpose=body.message[:1200]), user)
-                                outcome = Message(message=f"Subject: {draft.content.subject}\n\n{draft.content.body}",
-                                                  email_draft_id=draft.id)
+                            if addresses and router.model:
+                                try:
+                                    draft = await create_email(EmailRequest(to=addresses, purpose=body.message[:1200]), user)
+                                except HTTPException as exc:
+                                    if exc.status_code != 503:
+                                        raise
+                                    outcome.message += "\n\nUse the email panel to prepare a draft for approval."
+                                else:
+                                    outcome = Message(message="Review the draft before approving it for Gmail.",
+                                                      email_draft_id=draft.id)
                         details["citation_ids"] = [source.id for source in outcome.citations]
                         agent["summary"] = (
                             f"Answered with {'a saved or proposed schedule' if current_plan else 'no local schedule'}, "

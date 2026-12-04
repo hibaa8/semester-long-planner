@@ -20,6 +20,13 @@ To enable signed-in accounts later, set `PLANNER_HOSTED_SIGN_IN=1` and enable th
 
 The browser receives only the Supabase URL and publishable key. The backend verifies each bearer token and scopes database access to that student. The database connection uses TLS verification. [Supabase connection pooling](https://supabase.com/docs/guides/database/connecting-to-postgres/pooling-and-limits)
 
+## Connect Google Calendar and Gmail
+
+1. Enable the Calendar and Gmail APIs in the Google Cloud project that owns the OAuth web client. Add the app's exact `https://<host>/v1/calendar/callback` URL to that client's authorized redirect URIs. If Google Auth Platform is in Testing mode, add each person who will connect as a test user. [Calendar API setup](https://developers.google.com/workspace/calendar/api/quickstart/python) · [Gmail API setup](https://developers.google.com/workspace/gmail/api/auth/web-server)
+2. In Vercel Production, set `GOOGLE_CALENDAR_CLIENT_ID`, `GOOGLE_CALENDAR_CLIENT_SECRET`, and `GOOGLE_CALENDAR_REDIRECT_URI` from that web client. The planner requests separate consent for availability, export, and send-only Gmail using the shared client and callback. Existing `GOOGLE_CALENDAR_WRITE_*` and `GOOGLE_GMAIL_*` settings can supply complete separate client configurations.
+3. Set `PLANNER_TOKEN_ENCRYPTION_KEY` to a Fernet key generated with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Keep it stable across redeployments. Changing it means users must reconnect. Redeploy and check `google_services` in `/health`.
+4. In **Connected accounts**, connect the Google permissions you need. For Calendar export, select a verified schedule, preview the class meetings, and approve. For email, review the recipients and draft before approving the send.
+
 ## Check the deployment
 
 After deployment, open `/health` and check that it reports `live_catalog: true`. The app URL should open directly to the planner in guest mode. Save a profile, ask for a plan, and refresh to confirm the saved profile remains available. A separate browser session should start with a blank profile.

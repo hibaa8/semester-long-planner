@@ -24,6 +24,8 @@ NEW_PLAN = re.compile(
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
+CALENDAR_EXPORT = re.compile(r"\b(?:add|export|sync|put)\b[^.!?]*\b(?:calendar|calendaer)\b", re.I)
+EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"

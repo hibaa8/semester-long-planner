@@ -157,6 +157,7 @@ function CalendarExport({ planId, enabled }) {
   const [preview, setPreview] = useState(null);
   const [status, setStatus] = useState('');
   const [working, setWorking] = useState(false);
+  const [authorization, setAuthorization] = useState('');
   const route = `/v1/plans/${planId}/calendar-export`;
   async function request(action) {
     setWorking(true);
@@ -165,8 +166,7 @@ function CalendarExport({ planId, enabled }) {
       if (action === 'preview') setPreview((await api(route)).data);
       else if (action === 'connect') {
         const { data } = await api('/v1/calendar/write/connect');
-        window.open(data.authorization_url, '_blank', 'noopener,noreferrer');
-        setStatus('Complete Google consent, then refresh the preview.');
+        setAuthorization(data.authorization_url);
       } else {
         const { data } = await api(route, { approval_digest: preview.approval_digest });
         setStatus(`Added ${data.added} · already added ${data.already_added} · failed ${data.failed}`);
@@ -186,6 +186,7 @@ function CalendarExport({ planId, enabled }) {
         ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>Approve and add events</button>
         : <button className="secondary" type="button" onClick={() => request('connect')} disabled={working}>Connect Google Calendar</button>)}
       {!enabled && <p className="muted">Calendar writes require Google consent in the signed-in app.</p>}
+      {authorization && !preview.connected && <p><a href={authorization} target="_blank" rel="noreferrer">Continue to Google</a>, then refresh the preview.</p>}
     </>}
     {status && <p role="status">{status}</p>}
   </details>;
@@ -234,7 +235,7 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable, sele
     {!selected && <button className="secondary select" type="button" disabled={saving}
       onClick={() => select(candidate.id)}>{saving ? 'Selecting…' : 'Select schedule'}</button>}
     {comparable && <a className="comparison-link" href="#one-shot">Compare with One Shot</a>}
-    {selected && !result.demo && calendarEnabled && <CalendarExport planId={result.plan_id} enabled />}
+    {selected && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
     {notice && <p role="status">{notice}</p>}
   </>;
 }
@@ -644,6 +645,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const [comparisonReference, setComparisonReference] = useState(null);
   const [referenceError, setReferenceError] = useState('');
   const [calendarEnabled, setCalendarEnabled] = useState(false);
+  const [googleServices, setGoogleServices] = useState({});
 
   async function refreshRuns() {
     try { setRuns((await api('/v1/traces')).data); }
@@ -665,6 +667,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     api('/health').then(({ data }) => {
       setMode(data.live_catalog ? 'live' : data.demo_snapshot ? 'demo' : 'snapshot');
       setCalendarEnabled(data.calendar_write);
+      setGoogleServices(data.google_services || {});
       if (data.planning_terms?.length) setPlanningTerms(data.planning_terms);
     })
       .catch(() => setBackendError('Could not reach the planner backend.'));
@@ -736,6 +739,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
                     <p>{turn.result.message}</p>
+                    {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id} enabled={calendarEnabled} />}
+                    {turn.result.email_draft_id && <EmailPanel api={api} enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
                       {turn.result.fields?.includes('completed_courses') && <p className="muted">
@@ -774,7 +779,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       </div>
       <aside className="sidebar" aria-label="Planning controls">
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
-        <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} />
+        <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} services={googleServices} />
         <EmailPanel api={api} enabled={Boolean(onSignOut)} />
         <details className="history">
           <summary>Recent runs</summary>

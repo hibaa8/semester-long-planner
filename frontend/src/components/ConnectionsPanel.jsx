@@ -1,27 +1,27 @@
 import React, { useState } from 'react';
 
-// Connect Google Calendar (busy times only) and Gmail (send-only, for approved emails).
 const SERVICES = [
-  { id: 'calendar', name: 'Google Calendar', note: 'Reads busy times only, so the planner can avoid them.' },
+  { id: 'calendar', name: 'Calendar availability', note: 'Shares busy times with the planner.' },
+  { id: 'calendar/write', name: 'Calendar export', note: 'Adds class meetings you approve.' },
   { id: 'gmail', name: 'Gmail', note: 'Sends only emails you approve.' },
 ];
 
-export default function ConnectionsPanel({ api, enabled }) {
+export default function ConnectionsPanel({ api, enabled, services }) {
   const [status, setStatus] = useState('');
   const [working, setWorking] = useState('');
+  const [authorization, setAuthorization] = useState(null);
 
   async function connect(service) {
-    setWorking(service); setStatus('');
+    setWorking(service); setStatus(''); setAuthorization(null);
     try {
       const { data } = await api(`/v1/${service}/connect`);
-      window.open(data.authorization_url, '_blank', 'noopener,noreferrer');
-      setStatus('Finish Google consent in the new tab, then come back here.');
+      setAuthorization({ service, url: data.authorization_url });
     } catch (err) { setStatus(err.message); }
     finally { setWorking(''); }
   }
 
   async function disconnect(service) {
-    setWorking(service); setStatus('');
+    setWorking(service); setStatus(''); setAuthorization(null);
     try { await api(`/v1/${service}/connection`, {}, { method: 'DELETE' }); setStatus('Disconnected.'); }
     catch (err) { setStatus(err.message); }
     finally { setWorking(''); }
@@ -33,8 +33,10 @@ export default function ConnectionsPanel({ api, enabled }) {
     {SERVICES.map(s => <div className="connection" key={s.id}>
       <div><strong>{s.name}</strong><p className="muted">{s.note}</p></div>
       <div className="connection-actions">
-        <button className="secondary" type="button" disabled={!enabled || !!working} onClick={() => connect(s.id)}>Connect</button>
+        {enabled && services[s.id] === false && <p className="muted">OAuth setup required on the server.</p>}
+        <button className="secondary" type="button" disabled={!enabled || !services[s.id] || !!working} onClick={() => connect(s.id)}>Connect</button>
         <button className="text-button" type="button" disabled={!enabled || !!working} onClick={() => disconnect(s.id)}>Disconnect</button>
+        {authorization?.service === s.id && <a href={authorization.url} target="_blank" rel="noreferrer">Continue to Google</a>}
       </div>
     </div>)}
     {status && <p role="status">{status}</p>}

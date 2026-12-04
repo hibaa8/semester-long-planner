@@ -35,9 +35,12 @@ async def draft_email(model, request):
             usage = result.context_wrapper.usage
             step.update(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
         content = result.final_output_as(EmailContent, raise_if_incorrect_type=True)
-    digest = sha256(json.dumps({"to": request.to, **content.model_dump()},
-                              sort_keys=True).encode()).hexdigest()
-    return EmailDraft(id=uuid4(), to=request.to, content=content, approval_digest=digest)
+    return prepare_draft(request.to, content)
+
+
+def prepare_draft(to, content):
+    digest = sha256(json.dumps({"to": to, **content.model_dump()}, sort_keys=True).encode()).hexdigest()
+    return EmailDraft(id=uuid4(), to=to, content=content, approval_digest=digest)
 
 
 def encode_message(draft):

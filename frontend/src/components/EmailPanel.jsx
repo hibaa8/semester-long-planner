@@ -1,19 +1,32 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel({ api, enabled }) {
+export default function EmailPanel({ api, enabled, draftId = null }) {
   const [to, setTo] = useState('');
   const [purpose, setPurpose] = useState('');
   const [draft, setDraft] = useState(null);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState('');
+  const [manual, setManual] = useState(false);
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+
+  useEffect(() => {
+    if (!draftId) return;
+    const controller = new AbortController();
+    api(`/v1/email-drafts/${draftId}`, undefined, { signal: controller.signal })
+      .then(({ data }) => setDraft(data))
+      .catch(err => { if (!controller.signal.aborted) setStatus(err.message); });
+    return () => controller.abort();
+  }, [api, draftId]);
 
   async function createDraft(event) {
     event.preventDefault();
     setWorking(true); setStatus('');
     try {
       const recipients = to.split(',').map(a => a.trim()).filter(Boolean);
-      const { data } = await api('/v1/email-drafts', { to: recipients, purpose });
+      const { data } = await api('/v1/email-drafts', manual
+        ? { to: recipients, content: { subject, body } } : { to: recipients, purpose });
       setDraft(data);
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
@@ -32,19 +45,25 @@ export default function EmailPanel({ api, enabled }) {
 
   function startOver() { setDraft(null); setStatus(''); }
 
-  return <details className="panel">
+  return <details className="panel" open={draftId ? true : undefined}>
     <summary>Email a professor or TA</summary>
     {!enabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
-    {!draft && <form className="email-form" onSubmit={createDraft}>
+    {!draft && !draftId && <form className="email-form" onSubmit={createDraft}>
       <label>To (comma-separated)
         <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" required disabled={!enabled} />
       </label>
-      <label>What should it say?
+      <button className="text-button" type="button" disabled={!enabled || working} onClick={() => { setManual(!manual); setStatus(''); }}>
+        {manual ? 'Use AI draft' : 'Write manually'}</button>
+      {manual ? <><label>Subject
+        <input value={subject} onChange={e => setSubject(e.target.value)} maxLength={180} required disabled={!enabled} />
+      </label><label>Message
+        <textarea value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={5} required disabled={!enabled} />
+      </label></> : <label>What should it say?
         <textarea value={purpose} onChange={e => setPurpose(e.target.value)} maxLength={1200} rows={4} required
           placeholder="Ask if I can attend Thursday office hours instead of Tuesday." disabled={!enabled} />
-      </label>
-      <button className="primary" disabled={!enabled || working || !to.trim() || !purpose.trim()}>
-        {working ? 'Drafting…' : 'Draft email'}</button>
+      </label>}
+      <button className="primary" disabled={!enabled || working || !to.trim() || (manual ? !subject.trim() || !body.trim() : !purpose.trim())}>
+        {manual ? 'Review draft' : working ? 'Drafting…' : 'Draft email'}</button>
     </form>}
     {draft && <div className="email-draft">
       <p><strong>To:</strong> {draft.to.join(', ')}</p>
@@ -53,9 +72,9 @@ export default function EmailPanel({ api, enabled }) {
       {draft.status === 'draft'
         ? <div className="connection-actions">
             <button className="primary" type="button" disabled={working} onClick={approve}>{working ? 'Sending…' : 'Approve and send'}</button>
-            <button className="text-button" type="button" disabled={working} onClick={startOver}>Discard</button>
+            {!draftId && <button className="text-button" type="button" disabled={working} onClick={startOver}>Discard</button>}
           </div>
-        : <button className="secondary" type="button" onClick={startOver}>Write another</button>}
+        : !draftId && <button className="secondary" type="button" onClick={startOver}>Write another</button>}
       <p className="muted">Nothing is sent until you click Approve and send.</p>
     </div>}
     {status && <p role="status">{status}</p>}

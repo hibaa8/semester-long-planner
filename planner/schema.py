@@ -251,6 +251,7 @@ class Message(StrictModel):
     message: str
     citations: list[Citation] = Field(default_factory=list)
     email_draft_id: UUID | None = None
+    calendar_plan_id: UUID | None = None
 
 
 class NeedsInput(StrictModel):
@@ -308,16 +309,17 @@ class SemesterUpdate(StrictModel):
     message: str
 
 
+class EmailContent(StrictModel):
+    subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=4000)
+
+
 class EmailRequest(StrictModel):
     to: list[Annotated[str, Field(pattern=r"^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$", max_length=254)]] = Field(
         min_length=1, max_length=10
     )
-    purpose: str = Field(min_length=1, max_length=1200)
-
-
-class EmailContent(StrictModel):
-    subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
-    body: str = Field(min_length=1, max_length=4000)
+    purpose: str | None = Field(default=None, min_length=1, max_length=1200)
+    content: EmailContent | None = None
 
 
 class EmailDraft(StrictModel):

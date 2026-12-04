@@ -1,6 +1,5 @@
 import asyncio
 from base64 import urlsafe_b64decode
-from hashlib import sha256
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from pathlib import Path
@@ -14,14 +13,16 @@ import httpx
 import unittest
 
 from planner.api import create_app, identity
-from planner.calendar import GoogleCalendar, SCOPE, TOKEN_URL, FREEBUSY_URL
+from planner.calendar import FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE, GoogleCalendar
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
+from planner.fixture import demo_snapshot
 from planner.schema import EmailDraft, PlanInput
 from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for, prerequisites
 from bs4 import BeautifulSoup
-from planner.storage import SQLiteStore
+from planner.storage import PlanRecord, SQLiteStore
 from planner.workflow import PlanningWorkflow, matches_interest
+from test_planner import request as plan_request
 
 
 def course(index, day):
@@ -178,6 +179,62 @@ class Sources(unittest.TestCase):
 
 
 class Google(unittest.TestCase):
+    def test_shared_web_client_uses_distinct_scopes_and_one_time_callback_states(self):
+        env = {"GOOGLE_CALENDAR_CLIENT_ID": "test-id", "GOOGLE_CALENDAR_CLIENT_SECRET": "test-secret",
+               "GOOGLE_CALENDAR_REDIRECT_URI": "https://planner.test/v1/calendar/callback",
+               "PLANNER_TOKEN_ENCRYPTION_KEY": Fernet.generate_key().decode()}
+        with patch.dict("os.environ", env, clear=True):
+            app = create_app(router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+
+        async def token(service, client, **data):
+            self.assertEqual(data["redirect_uri"], env["GOOGLE_CALENDAR_REDIRECT_URI"])
+            return {"scope": service.scope, "refresh_token": "synthetic-refresh"}
+
+        with TestClient(app) as client, patch("planner.calendar.GoogleOAuth.token", new=token):
+            for path, service, scope in (("calendar", "calendar", SCOPE), ("calendar/write", "calendar_write", WRITE_SCOPE),
+                                         ("gmail", "gmail", GMAIL_SCOPE)):
+                response = client.get(f"/v1/{path}/connect")
+                self.assertEqual(response.status_code, 200, response.text)
+                params = parse_qs(urlparse(response.json()["authorization_url"]).query)
+                self.assertEqual(params["scope"], [scope])
+                callback = {"state": params["state"][0], "code": "synthetic-code"}
+                result = client.get("/v1/calendar/callback", params=callback, follow_redirects=False)
+                self.assertEqual(result.headers["location"], f"/?connected={service}")
+                saved = app.state.store.get("calendar_connections", owner, service)
+                self.assertNotEqual(saved["refresh_token"], "synthetic-refresh")
+                self.assertEqual(client.get("/v1/calendar/callback", params=callback).status_code, 400)
+
+    def test_chat_calendar_typo_opens_preview_and_write_requires_approval(self):
+        snapshot = demo_snapshot()
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"), cloud_students=True)
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        inputs = plan_request()
+        selected = PlanningWorkflow().run(inputs, snapshot).model_copy(update={"demo": False})
+        app.state.store.put("plans", owner, selected.plan_id,
+                            PlanRecord(result=selected, selected=selected, inputs=inputs, snapshot=snapshot))
+        client = TestClient(app)
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model, patch(
+            "planner.api.add_schedule_events", new_callable=AsyncMock,
+            return_value={"added": 1, "already_added": 0, "failed": 0},
+        ) as write:
+            reply = client.post("/v1/chat/messages", json={"message": "add to google calendaer",
+                                "client_message_id": str(uuid4())})
+            self.assertEqual(reply.status_code, 200, reply.text)
+            self.assertEqual(reply.json()["result"]["calendar_plan_id"], str(selected.plan_id))
+            model.assert_not_awaited()
+            path = f"/v1/plans/{selected.plan_id}/calendar-export"
+            preview = client.get(path).json()
+            self.assertTrue(preview["events"])
+            self.assertEqual(client.post(path, json={"approval_digest": "0" * 64}).status_code, 409)
+            write.assert_not_awaited()
+            self.assertEqual(client.post(path, json={"approval_digest": preview["approval_digest"]}).status_code, 200)
+            write.assert_awaited_once()
+
     def test_calendar_consent_encrypts_refresh_and_only_fetches_busy_intervals(self):
         store = SQLiteStore(":memory:")
         token_calls = []
@@ -218,14 +275,15 @@ class Google(unittest.TestCase):
         api = create_app(router=ChatRouter(model=""))
         owner = uuid4()
         api.dependency_overrides[identity] = lambda: owner
-        digest = sha256(b"preview").hexdigest()
-        draft = EmailDraft(id=uuid4(), to=["ta@example.com"], approval_digest=digest,
-                           content={"subject": "Office hours", "body": "Could we meet later?"})
-        api.state.store.put("email_drafts", owner, draft.id, draft)
-        endpoint = f"/v1/email-drafts/{draft.id}/approve"
         with TestClient(api) as client, patch(
             "planner.api.GoogleOAuth.access_token", new_callable=AsyncMock, return_value="test-access"
         ), patch("planner.api.send_approved", new_callable=AsyncMock, return_value="provider-001") as send:
+            response = client.post("/v1/email-drafts", json={"to": ["ta@example.com"],
+                                   "content": {"subject": "Office hours", "body": "Could we meet later?"}})
+            self.assertEqual(response.status_code, 200, response.text)
+            draft = EmailDraft.model_validate(response.json())
+            digest = draft.approval_digest
+            endpoint = f"/v1/email-drafts/{draft.id}/approve"
             self.assertEqual(client.post(endpoint, json={"approval_digest": "0" * 64}).status_code, 409)
             send.assert_not_awaited()
             approved = client.post(endpoint, json={"approval_digest": digest})

@@ -7,7 +7,7 @@ import json
 import os
 from secrets import token_urlsafe
 from time import time as now
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -37,29 +37,45 @@ class GoogleOAuth:
         self.service = service
         self.scope = {"calendar": SCOPE, "calendar_write": WRITE_SCOPE, "gmail": GMAIL_SCOPE}[service]
         prefix = f"GOOGLE_{service.upper()}"
-        self.client_id = os.getenv(f"{prefix}_CLIENT_ID")
-        self.client_secret = os.getenv(f"{prefix}_CLIENT_SECRET")
-        self.redirect = os.getenv(f"{prefix}_REDIRECT_URI")
+        settings = ("CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URI")
+        options = tuple(os.getenv(f"{prefix}_{setting}") for setting in settings)
+        if not any(options):
+            options = tuple(os.getenv(f"GOOGLE_CALENDAR_{setting}") for setting in settings)
+        self.client_id, self.client_secret, self.redirect = options
         key = os.getenv("PLANNER_TOKEN_ENCRYPTION_KEY")
-        self.cipher = Fernet(key.encode()) if key else None
+        try:
+            self.cipher = Fernet(key.encode()) if key else None
+        except ValueError:
+            self.cipher = None
 
     def configured(self):
-        return all((self.client_id, self.client_secret, self.redirect, self.cipher))
+        if not all((self.client_id, self.client_secret, self.redirect, self.cipher)):
+            return False
+        try:
+            url = urlparse(self.redirect)
+        except ValueError:
+            return False
+        return bool(url.hostname and (url.scheme == "https" or (url.scheme == "http" and url.hostname == "localhost")))
 
     def connect(self, user):
         if not self.configured():
-            raise CalendarUnavailable("Google authorization is unavailable on this server.")
+            raise CalendarUnavailable("Google OAuth credentials or token encryption are missing or invalid on this server.")
         state, verifier = token_urlsafe(32), token_urlsafe(48)
         key = sha256(state.encode()).hexdigest()
         challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")
         self.store.put("calendar_states", self.service, key, {
             "user": str(user), "expires": now() + 600, "verifier": verifier,
         })
+
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
             "client_id": self.client_id, "redirect_uri": self.redirect, "response_type": "code",
             "scope": self.scope, "state": state, "access_type": "offline", "prompt": "consent",
             "code_challenge": challenge, "code_challenge_method": "S256",
         })
+
+    def owns_callback_state(self, state):
+        key = sha256(state.encode()).hexdigest()
+        return bool(self.store.get("calendar_states", self.service, key))
 
     async def callback(self, state, code):
         if not self.configured():
@@ -79,7 +95,7 @@ class GoogleOAuth:
                 encrypted = self.cipher.encrypt(token["refresh_token"].encode()).decode()
                 self.store.put("calendar_connections", saved["user"], self.service, {"refresh_token": encrypted})
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
-            raise CalendarUnavailable("Google Calendar consent could not be completed.") from None
+            raise CalendarUnavailable("Google consent could not be completed. Check the app’s OAuth settings and reconnect.") from None
 
     async def token(self, client, **fields):
         response = await client.post(TOKEN_URL, data={
@@ -92,7 +108,10 @@ class GoogleOAuth:
         connection = self.store.get("calendar_connections", user, self.service)
         if not (self.configured() and connection):
             raise CalendarUnavailable("Connect the Google service first.")
-        refresh = self.cipher.decrypt(connection["refresh_token"].encode()).decode()
+        try:
+            refresh = self.cipher.decrypt(connection["refresh_token"].encode()).decode()
+        except InvalidToken:
+            raise CalendarUnavailable("Reconnect the Google service to refresh its saved authorization.") from None
         token = await self.token(client, grant_type="refresh_token", refresh_token=refresh)
         return token["access_token"]
 
