@@ -2,8 +2,9 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
 from uuid import uuid4
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -374,7 +375,7 @@ class Api(unittest.TestCase):
             self.assertIn("Your saved plan totals", response.json()["result"]["message"])
             trace = self.app.state.store.get("traces", self.user, response.headers["X-Planner-Run-ID"])
             stages = [step["name"] for step in trace["steps"] if step["kind"] == "agent"]
-            self.assertEqual(stages, ["Planner Triage and Preferences", "Semester Agent"])
+            self.assertEqual(stages, ["Planner Triage and Preferences", "Course Assistant"])
         response = self.client.post("/v1/chat/messages", json={
             "message": "Build a new schedule for next semester", "client_message_id": str(uuid4()),
         })
@@ -443,6 +444,52 @@ class Api(unittest.TestCase):
         }).json()["result"]
         self.assertEqual([source["id"] for source in response["citations"]], ["demo-policy-program"])
         self.assertIn("illustrative", response["message"])
+
+    def test_course_assistant_prefers_catalog_and_can_search_without_private_context(self):
+        fixture = demo_snapshot()
+        fixture.sections[0] = fixture.sections[0].model_copy(update={
+            "course_id": "COMS W3134", "title": "Data Structures in Java",
+            "description": "Studies lists, trees, graphs and hashing.",
+        })
+        app = create_app(snapshot=fixture, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        client = TestClient(app)
+
+        def ask(message):
+            response = client.post("/v1/chat/messages", json={"message": message, "client_message_id": str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            trace = client.get(f"/v1/traces/{response.headers['X-Planner-Run-ID']}").json()
+            return response.json()["result"], {step["name"] for step in trace["steps"]}
+
+        official = "https://bulletin.columbia.edu/columbia-college/departments-instruction/computer-science/"
+        answer = SimpleNamespace(output_text="The bulletin describes the published course content.", output=[
+            SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", annotations=[
+                SimpleNamespace(type="url_citation", title="Columbia Bulletin", url=official),
+                SimpleNamespace(type="url_citation", title="Unapproved site", url="https://example.invalid/course"),
+            ])]),
+        ])
+        openai = MagicMock()
+        web = AsyncMock(return_value=answer)
+        openai.return_value.__aenter__.return_value.responses.create = web
+        with patch("planner.assistant_research.AsyncOpenAI", openai), patch("planner.chat.Runner.run", new_callable=AsyncMock) as triage:
+            facts, stages = ask("What is COMS W3134 about?")
+            self.assertIn("trees", facts["message"])
+            self.assertIn("Course Assistant", stages)
+            self.assertNotIn("Scheduling Agent", stages)
+            web.assert_not_awaited()
+            result, stages = ask("Look up the syllabus for COMS W3134. My email is sample@example.com.")
+            self.assertEqual([item["url"] for item in result["citations"]], [official])
+            self.assertIn("Search public Columbia sources", stages)
+            self.assertNotIn("Scheduling Agent", stages)
+            self.assertIn("COMS W3134", web.await_args.kwargs["input"])
+            self.assertNotIn("sample@example.com", web.await_args.kwargs["input"])
+            self.assertEqual(web.await_args.kwargs["tools"][0]["type"], "web_search")
+            notice, stages = ask("How do I drop COMS W3134?")
+            self.assertEqual(notice["type"], "message")
+            self.assertIn("Course Assistant", stages)
+            self.assertNotIn("Scheduling Agent", stages)
+            triage.assert_not_awaited()
 
 
     def test_model_cannot_access_tools_or_create_policy_records(self):

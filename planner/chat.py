@@ -20,7 +20,8 @@ from .sources import COURSE
 
 
 NEW_PLAN = re.compile(
-    r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan|generate) (?:a |my |the )?(?:new )?schedule"
+    r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan|generate|put together) "
+    r"(?:me )?(?:a |my |the )?(?:new )?(?:course )?schedule|(?:need|want) (?:a|my) (?:new |course )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
@@ -35,6 +36,7 @@ SAVED_SCHEDULE = re.compile(
     r"|what (?:classes|courses) am i taking)\b", re.I,
 )
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
+COURSE_WORKLOAD_QUESTION = re.compile(r"\b(?:how (?:hard|easy|difficult|demanding)|workload|course difficulty)\b", re.I)
 NAMED_PROFESSOR_QUESTION = re.compile(
     r"\b(?:(?:how (?:is|was))\s+(?P<how>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})\s+as\s+(?:a|an)\s+(?:professor|instructor|teacher)"
     r"|(?:what (?:are|were) (?:the )?reviews (?:on|for|of)|(?:culpa )?reviews (?:on|for|of))\s+"
@@ -234,7 +236,29 @@ class ChatIntent(StrictModel):
     preferred_workload: WorkloadPreference | None = None
 
 
-class SemesterAgent:
+class CourseAssistant:
+    def catalog_answer(self, message, snapshot):
+        codes = set(course_codes(message))
+        if not codes or not re.search(r"\b(?:what is|what does|describe|learn|covers?|prerequisites?|credits?|am i eligible|can i take)\b", message, re.I):
+            return None
+        prereq = bool(re.search(r"\b(?:prerequisites?|eligible|qualify|can i take)\b", message, re.I))
+        for section in snapshot.sections:
+            if section.course_id not in codes or not section.credits:
+                continue
+            if prereq and section.prerequisites is None:
+                continue
+            if not prereq and not section.description and not re.search(r"\bcredits?\b", message, re.I):
+                continue
+            lines = [f"{section.course_id} · {section.title} ({section.credits:g} credits)"]
+            if prereq:
+                choices = [" and ".join(group) for group in section.prerequisites]
+                lines.append("Published prerequisites: " + " or ".join(choices) + "." if choices else
+                             "The verified catalog record lists no prerequisites.")
+            elif section.description:
+                lines.append(section.description[:700])
+            return Message(message="\n".join(lines), citations=[section.source])
+        return None
+
     def answer(self, *, message: str, snapshot: TermSnapshot, profile: PlanInput | None,
                policy_ids, plan: ScheduleResult | None, events: list[SemesterUpdate]):
         known = {record.source.id: record for record in snapshot.policies}
@@ -322,9 +346,13 @@ class SemesterAgent:
                 ), citations=recommendation.citations)
             if "who teaches" in query:
                 matched = mentioned_courses(message, candidate.sections)
+                if not matched and course_codes(message):
+                    return None
                 return Message(message="\n".join(f"{s.course_id} · {s.instructor or 'Instructor pending'}"
                                                    for s in candidate.sections if not matched or s.course_id in matched),
                                citations=recommendation.citations)
+            if not (MANAGE_PLAN.search(query) or SAVED_SCHEDULE.search(query)):
+                return None
             titles = ", ".join(dict.fromkeys(section.title for section in candidate.sections))
             focus = ""
             if profile and (profile.profile.goals or profile.profile.interests):
@@ -342,6 +370,9 @@ class SemesterAgent:
                 "I can help you manage courses you've already chosen. There is no selected schedule saved "
                 "in this app yet, so tell me which courses or semester items you want help with."
             ))
+        return None
+
+    def default_reply(self):
         return Message(message=(
             "I can help you review your course load, track deadlines and office hours, record course "
             "feedback, and prepare an email draft. If you have a policy question, tell me which "
@@ -485,7 +516,7 @@ class ChatRouter:
                 "try another schedule, or add preferences for subjects, specific course codes, professors, teaching styles, "
                 "credits, or days and times to revise. For an explicit count fill course_count. "
                 "Use 24-hour local times for earliest_start or latest_end, and integers Monday=0 to Sunday=6 for avoid_weekdays. "
-                "Route managing, reviewing or repairing courses already chosen, semester logistics, and academic email to semester. "
+                "Route managing, reviewing or repairing courses already chosen, semester logistics, and academic email to the Course Assistant using the semester route. "
                 "A student can request semester help before saving courses in this app. "
                 "When a selected schedule exists, interpret ambiguous references to their schedule as semester. "
                 "A request for a new schedule still goes to planning. This agent has no authority to write or approve."
