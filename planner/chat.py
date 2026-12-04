@@ -39,6 +39,7 @@ SAVED_SCHEDULE = re.compile(
     r"\b(?:(?:what(?:['’]?s| is)|show me|show|view|open) (?:my |the )?(?:(?:current|saved) )?schedule"
     r"|what (?:classes|courses) am i taking)\b", re.I,
 )
+PROPOSAL_REFERENCE = re.compile(r"\b(?:this|the|that|your) (?:proposal|proposed schedule)\b", re.I)
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
 COURSE_SUGGESTIONS = re.compile(
     r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?)\b"
@@ -327,7 +328,8 @@ class CourseAssistant:
             lines = [f"{item.title} · {item.when.start.isoformat()}" if item.when else item.title
                      for item in items[:12]]
             return Message(message="\n".join(lines) if lines else "There are no saved items of that type for the requested time.")
-        if plan and (MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
+        proposal_reference = PROPOSAL_REFERENCE.search(query)
+        if plan and (proposal_reference or MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
             recommendation = plan.recommended
             candidate = recommendation.candidate
             if re.search(r"\b(?:next class|upcoming classes|tomorrow|today)\b", query):
@@ -373,7 +375,7 @@ class CourseAssistant:
                 return Message(message="\n".join(f"{s.course_id} · {s.instructor or 'Instructor pending'}"
                                                    for s in candidate.sections if not matched or s.course_id in matched),
                                citations=recommendation.citations)
-            if not (MANAGE_PLAN.search(query) or SAVED_SCHEDULE.search(query)):
+            if not (proposal_reference or MANAGE_PLAN.search(query) or SAVED_SCHEDULE.search(query)):
                 return None
             titles = ", ".join(dict.fromkeys(section.title for section in candidate.sections))
             focus = ""
@@ -381,7 +383,7 @@ class CourseAssistant:
                 priorities = profile.profile.goals or profile.profile.interests
                 focus = " Your planning priorities include " + ", ".join(priorities[:3]) + "."
             return Message(
-                message=f"Your saved plan totals {candidate.credits:g} credits across {titles}."
+                message=f"{'The proposal' if proposal_reference else 'Your saved plan'} totals {candidate.credits:g} credits across {titles}."
                         + focus + " If a section is unavailable or you have a new conflict, "
                         "request a repair and review it before applying. Discuss changes to "
                         "degree progress or enrollment status with your Columbia advisor.",

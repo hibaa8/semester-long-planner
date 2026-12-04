@@ -29,7 +29,7 @@ from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import contextual_guidance, public_question, search_public
 from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, EMAIL_DRAFT, FRESH_PLAN,
                    INSTRUCTOR_OPINION, INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
-                   PROFESSOR_REVIEWS, REGISTRATION_QUESTION,
+                   PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term)
@@ -1351,7 +1351,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     with span("tool", "Read student semester context") as details:
                         events = store.for_owner("events", user)
                         active = selected_plan_for(user) if conversation.plan_id else recent
-                        context_plan = active or recent
+                        about_proposal = conversation.plan_id and PROPOSAL_REFERENCE.search(query)
+                        context_plan = (recent if about_proposal else active) or recent
                         current_plan = (context_plan.selected or context_plan.result) if context_plan else None
                         current_profile = context_plan.inputs if context_plan else conversation.profile
                         course_snapshot = context_plan.snapshot if context_plan else snapshot

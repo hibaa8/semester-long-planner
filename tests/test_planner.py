@@ -489,6 +489,34 @@ class Api(unittest.TestCase):
         })
         self.assertEqual(response.json()["result"]["type"], "needs_input")
 
+    def test_explicit_follow_up_about_a_proposal_uses_it_instead_of_the_saved_plan(self):
+        from planner.storage import Conversation, PlanRecord
+
+        self.enable_test_identity()
+        inputs = request()
+        snapshot = demo_snapshot()
+        selected = PlanningWorkflow().run(inputs, snapshot)
+        selected.recommended.rationale = ["Rationale for the saved plan."]
+        proposal = PlanningWorkflow().run(inputs, snapshot)
+        proposal.recommended.rationale = ["Rationale for the proposal."]
+        store = self.app.state.store
+        store.put("plans", self.user, selected.plan_id,
+                  PlanRecord(result=selected, selected=selected, inputs=inputs, snapshot=snapshot))
+        store.put("active_plan", self.user, "current", selected.plan_id)
+        store.put("plans", self.user, proposal.plan_id, PlanRecord(result=proposal, inputs=inputs, snapshot=snapshot))
+        conversation_id = uuid4()
+        store.put("conversations", self.user, conversation_id, Conversation(plan_id=proposal.plan_id))
+
+        for query, expected in [
+            ("Why did you choose these classes in this proposal?", "Rationale for the proposal."),
+            ("Why did you choose these classes in my saved schedule?", "Rationale for the saved plan."),
+        ]:
+            response = self.client.post("/v1/chat/messages", json={
+                "message": query, "conversation_id": str(conversation_id), "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["result"]["message"], expected)
+
     def test_active_selection_restores_and_accepts_a_validated_alternative(self):
         self.enable_test_identity()
         profile = request().model_dump(mode="json")
