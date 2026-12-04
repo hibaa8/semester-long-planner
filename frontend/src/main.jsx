@@ -784,7 +784,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       });
       setConversation(data.conversation_id);
       if (data.result.type === 'schedule_result') setCompareSaved(false);
-      setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, runId } : t));
+      setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, followUp: data.follow_up, runId } : t));
     } catch (err) {
       setTurns(previous => previous.map(t => t.id === id ? { ...t, error: err.message, runId: err.runId } : t));
     } finally {
@@ -863,6 +863,11 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
+                {turn.followUp && <section className="chat-follow-up" aria-label="Professor follow-up">
+                  <p>{turn.followUp.message}</p>
+                  {turn.followUp.citations.map(s => s.url && /^https?:\/\//i.test(s.url)
+                    ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
+                </section>}
                 {turn.runId && <Trace runId={turn.runId} />}
               </div>
             </article>)}

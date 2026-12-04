@@ -75,6 +75,8 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .user-message, .answer > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer > p + p { margin-top: 7px; }
+.chat-follow-up { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 9px; }
+.chat-follow-up p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer {
   display: flex;
   align-items: center;
