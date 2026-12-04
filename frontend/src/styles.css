@@ -141,9 +141,6 @@ input[type="file"]::file-selector-button {
 .transcript-review .course-choice { display: flex; align-items: baseline; gap: 6px; }
 .transcript-review input[type="checkbox"] { width: auto; accent-color: var(--blue); }
 
-.history { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
-.history > summary { font-size: 13px; font-weight: 600; }
-.history-list { max-height: 320px; overflow: auto; }
 .muted { color: var(--muted); font-size: 12px; }
 .error { color: #a12622; overflow-wrap: anywhere; }
 .metrics { display: flex; flex-wrap: wrap; gap: 8px 22px; padding: 8px 0; margin: 4px 0; }
@@ -199,17 +196,13 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
 .comparison-outcomes .judge-table th:first-child { width: 38%; }
 .comparison-outcomes .judge-table :is(th, td) { padding-inline: 4px; }
 .layout.single-view { grid-template-columns: minmax(0, 1fr); }
-.evaluation-view, .history-page { max-width: 1020px; }
+.evaluation-view { max-width: 1020px; }
 .evaluation-section, .evaluation-details { margin-block: 12px; }
 .evaluation-details { padding: 12px; background: var(--surface); border-radius: var(--radius); }
 .evaluation-courses { list-style: none; padding-left: 0; margin-top: 6px; }
 .evaluation-courses li + li { margin-top: 5px; }
 .evaluation-table > tbody > tr > th:first-child { min-width: 140px; }
 .evaluation-table td button { text-align: left; }
-.saved-searches { list-style: none; padding: 0; }
-.saved-searches li { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding: 8px 0; }
-.saved-searches p { overflow-wrap: anywhere; white-space: pre-wrap; }
-.saved-searches button { flex-shrink: 0; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 8px 0; }
 .comparison-column, .comparison-evidence { overflow-wrap: anywhere; }
 .comparison-column .courses { margin-top: 6px; }

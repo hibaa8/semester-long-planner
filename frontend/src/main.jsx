@@ -192,7 +192,7 @@ function CalendarExport({ planId, enabled }) {
   </details>;
 }
 
-function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable, selected = false, revision = 0,
+function Schedule({ result, calendarEnabled, onSelect, comparable, selected = false, revision = 0,
   allowReplacement = false, repair = false, onRefresh }) {
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
@@ -206,7 +206,6 @@ function Schedule({ result, onTrace, calendarEnabled, onSelect, comparable, sele
       });
       setNotice('Schedule selected. You can now ask about your saved courses.');
       onSelect(response.data);
-      if (response.runId) onTrace(response.runId);
     } catch (err) {
       setNotice(err.message);
       if (err.status === 409) onRefresh?.();
@@ -524,12 +523,14 @@ function Benchmark({ report }) {
     <p className="muted">Published results for 20 synthetic student profiles.</p>
     {tables.filter(({ headings }) => headings[0] === 'Outcome').map(({ headings, rows }) => {
       const caption = 'Benchmark summary';
+      const columns = headings.map((heading, index) => ({ index, heading }))
+        .filter(({ heading }) => heading !== 'Original planner');
       return <div key={caption} className="benchmark-scroll" tabIndex={0} role="region" aria-label={caption}>
         <table className="comparison-table benchmark-table">
           <caption>{caption}</caption>
-          <thead><tr>{headings.map(heading => <th key={heading} scope="col">{heading}</th>)}</tr></thead>
-          <tbody>{rows.map(([first, ...values]) => <tr key={first}><th scope="row">{first}</th>
-            {values.map((value, index) => <td key={headings[index + 1]}>{value}</td>)}
+          <thead><tr>{columns.map(({ heading }) => <th key={heading} scope="col">{heading === 'Updated planner' ? 'Planner' : heading}</th>)}</tr></thead>
+          <tbody>{rows.map(row => <tr key={row[0]}><th scope="row">{row[0]}</th>
+            {columns.slice(1).map(({ index, heading }) => <td key={heading}>{row[index]}</td>)}
           </tr>)}</tbody>
         </table>
       </div>;
@@ -555,29 +556,29 @@ function EvaluationDetails({ entry }) {
   </div>;
 }
 
-function EvaluationTable({ title, entries, shared, openId, onOpen }) {
+function EvaluationTable({ entries, openId, onOpen }) {
   return <section className="evaluation-section">
-    <h2>{title}</h2>
+    <h2>Results by student profile</h2>
     {entries.length ? <div className="benchmark-scroll"><table className="comparison-table evaluation-table">
       <thead><tr><th scope="col">Student profile</th><th scope="col">Planner</th><th scope="col">One Shot</th><th scope="col">Result</th></tr></thead>
       <tbody>{entries.map(entry => {
-        const id = shared ? `case-${entry.case}` : entry.id;
-        const profile = entry.judgment.evidence?.profile;
+        const id = entry.case;
         const active = openId === id;
         return <React.Fragment key={id}>
-          <tr><th scope="row">{shared ? entry.program : profile?.major} · Year {shared ? entry.year : profile?.year}
-            <small>{shared ? `Case ${entry.case} · ${entry.interest}` : `${termLabel(entry.term)} · ${new Date(entry.date).toLocaleString()}`}</small>
+          <tr><th scope="row">Case {entry.case}
+            <small>Year {entry.year} · {entry.major} · {entry.school}</small>
+            <small>Preferences: {entry.preferences.join(' · ')}</small>
           </th><td>{entry.judgment.primary.score.toFixed(1)}</td><td>{entry.judgment.one_shot.score.toFixed(1)}</td>
             <td><button type="button" className="text-button" aria-expanded={active} onClick={() => onOpen(active ? null : id)}>
               {winnerLabels[entry.judgment.winner]} · {active ? 'Hide details' : 'View details'}</button></td></tr>
           {active && <tr><td colSpan={4}><EvaluationDetails entry={entry} /></td></tr>}
         </React.Fragment>;
       })}</tbody>
-    </table></div> : <p className="muted">{shared ? 'Published case details are unavailable.' : 'Run One Shot and Evaluate from Chat to save a result here.'}</p>}
+    </table></div> : <p className="muted">Published case details are unavailable.</p>}
   </section>;
 }
 
-function Comparison({ plan, selected, onTrace, onEvaluated, onViewEvaluation, reference, referenceError, guestMode,
+function Comparison({ plan, selected, reference, referenceError, guestMode,
   command, onCommandUsed }) {
   const [baseline, setBaseline] = useState(null);
   const [judgment, setJudgment] = useState(null);
@@ -600,7 +601,6 @@ function Comparison({ plan, selected, onTrace, onEvaluated, onViewEvaluation, re
         setTraces(previous => ({ ...previous, evaluate: null }));
       } else {
         setJudgment(data);
-        onEvaluated();
       }
       setTraces(previous => ({ ...previous, [action]: runId }));
     } catch (err) {
@@ -608,7 +608,6 @@ function Comparison({ plan, selected, onTrace, onEvaluated, onViewEvaluation, re
       if (err.runId) setTraces(previous => ({ ...previous, [action]: err.runId }));
     } finally {
       setPending(null);
-      onTrace();
     }
   }
 
@@ -642,10 +641,10 @@ function Comparison({ plan, selected, onTrace, onEvaluated, onViewEvaluation, re
       <ScheduleTable title="One Shot schedule" candidate={baseline?.candidate}
         errors={judgment?.one_shot.validation_errors || baseline?.validation_errors}
         empty="Run One Shot to generate a schedule." />
-    </div>{judgment && <div><JudgeTable judgment={judgment} compact />
-      <button type="button" className="text-button" onClick={() => onViewEvaluation(traces.evaluate)}>View scoring reasons</button></div>}</div>
+    </div>{judgment && <JudgeTable judgment={judgment} compact />}</div>
       : <p className="muted">{plan ? 'Run One Shot to compare it with this planner schedule.' : 'Generate a planner schedule in chat to enable the comparison.'}</p>}
     {baseline?.rationale && <details className="notes"><summary>One Shot rationale</summary><p>{baseline.rationale}</p></details>}
+    {judgment && <details className="notes"><summary>View scoring reasons</summary><JudgeTable judgment={judgment} /><JudgeEvidence judgment={judgment} /></details>}
     {traces['one-shot'] && <Trace runId={traces['one-shot']} label="View One Shot trace" />}
     {traces.evaluate && <Trace runId={traces.evaluate} label="View judge trace" />}
   </section>;
@@ -678,32 +677,10 @@ function JudgeEvidence({ judgment }) {
       </details>;
 }
 
-const runLabels = {
-  '/v1/chat/messages': 'Chat',
-  '/v1/plans': 'Schedule',
-  '/v1/plans/{plan_id}/selection': 'Schedule selection',
-  '/v1/plans/{plan_id}/repair': 'Schedule repair',
-  '/v1/plans/{plan_id}/one-shot': 'One Shot',
-  '/v1/plans/{plan_id}/evaluate': 'Schedule comparison',
-  '/v1/plans/{plan_id}/calendar-export': 'Calendar export',
-  '/v1/email-drafts': 'Email draft',
-  '/v1/email-drafts/{draft_id}/approve': 'Email approval',
-  '/v1/semester/events': 'Semester item',
-};
-
-function runLabel(operation) {
-  return runLabels[operation] || 'Planner run';
-}
-
 function App({ uploadConfig, onSignOut, accountEmail }) {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
   const [turns, setTurns] = useState([]);
-  const [runs, setRuns] = useState([]);
-  const [searches, setSearches] = useState([]);
-  const [searchError, setSearchError] = useState('');
-  const [evaluations, setEvaluations] = useState([]);
-  const [evaluationError, setEvaluationError] = useState('');
   const [openEvaluation, setOpenEvaluation] = useState(null);
   const [comparisonCommand, setComparisonCommand] = useState(null);
   const [compareSaved, setCompareSaved] = useState(false);
@@ -720,18 +697,6 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const [page, setPage] = useState('chat');
   const composerInput = useRef(null);
 
-  async function refreshRuns() {
-    try { setRuns((await api('/v1/traces')).data); }
-    catch { /* The active message still has its own trace link. */ }
-  }
-  async function refreshSearches() {
-    try { setSearches((await api('/v1/chat/searches')).data); setSearchError(''); }
-    catch { setSearchError('Could not load saved searches.'); }
-  }
-  async function refreshEvaluations() {
-    try { setEvaluations((await api('/v1/comparison/history')).data); setEvaluationError(''); }
-    catch { setEvaluationError('Could not load evaluation history.'); }
-  }
   async function refreshSavedPlan(signal) {
     try {
       const { data } = await api('/v1/plans/selected', undefined, { signal });
@@ -755,15 +720,9 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     api('/v1/comparison/reference')
       .then(({ data }) => setComparisonReference(data))
       .catch(() => setReferenceError('The One Shot prompt and benchmark could not be loaded.'));
-    refreshRuns();
     refreshSavedPlan(controller.signal);
     return () => controller.abort();
   }, []);
-
-  useEffect(() => {
-    if (page === 'searches') refreshSearches();
-    if (page === 'evaluations') refreshEvaluations();
-  }, [page]);
 
   async function send(message, { fresh = false } = {}) {
     if (pending || !message.trim()) return;
@@ -788,7 +747,6 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     } catch (err) {
       setTurns(previous => previous.map(t => t.id === id ? { ...t, error: err.message, runId: err.runId } : t));
     } finally {
-      await refreshRuns();
       setPending(false);
     }
   }
@@ -823,7 +781,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       </div>
     </header>
     <nav className="workspace-nav" aria-label="Planner views">
-      {[['chat', 'Chat'], ['schedule', 'Current Schedule'], ['searches', 'Saved Searches'], ['evaluations', 'Evaluations']].map(([id, label]) =>
+      {[['chat', 'Chat'], ['schedule', 'Current Schedule'], ['evaluations', 'Evaluations']].map(([id, label]) =>
         <button key={id} type="button" aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</button>)}
     </nav>
     {backendError && <p role="alert" className="error">{backendError}</p>}
@@ -848,7 +806,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                 {turn.result?.type === 'schedule_result'
                   ? (selectedPlan?.plan.plan_id === turn.result.plan_id
                     ? <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>
-                    : <Schedule result={turn.result} onTrace={refreshRuns} onSelect={showSelection}
+                    : <Schedule result={turn.result} onSelect={showSelection}
                         onRefresh={refreshSavedPlan}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
@@ -888,9 +846,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
             <option value="latest">Latest proposal</option><option value="saved">Current Schedule</option>
           </select></div>}
         <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
-          plan={comparisonPlan} selected={!!saved && comparisonPlan?.plan_id === saved.plan_id} onTrace={refreshRuns}
+          plan={comparisonPlan} selected={!!saved && comparisonPlan?.plan_id === saved.plan_id}
           command={comparisonCommand} onCommandUsed={() => setComparisonCommand(null)}
-          onEvaluated={refreshEvaluations} onViewEvaluation={id => { setOpenEvaluation(id); setPage('evaluations'); }}
           reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} /></div>
         {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-labelledby="current-schedule-heading">
           <h2 id="current-schedule-heading">Current Schedule</h2>
@@ -906,31 +863,15 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         {selectedPlan && <div className="comparison-results">
           <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
             selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
-            calendarEnabled={calendarEnabled} onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />
+            calendarEnabled={calendarEnabled} onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} />
           {selectedPlan.pending_repair && <Schedule key={selectedPlan.pending_repair.recommended.candidate.id}
             result={selectedPlan.pending_repair} revision={selectedPlan.revision}
-            repair onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />}
+            repair onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} />}
         </div>}
         </section>}
-        {page === 'searches' && <section aria-labelledby="searches-heading" className="history-page">
-          <h2 id="searches-heading">Saved Searches</h2>
-          {searchError && <p role="alert" className="error">{searchError}</p>}
-          {!searches.length && !searchError && <p className="muted">Your recent chat queries will appear here.</p>}
-          <ul className="saved-searches">{searches.map(entry => <li key={entry.id}>
-            <p>{entry.query}</p><button type="button" className="secondary" onClick={() => openChat(entry.query)}>Use in chat</button>
-          </li>)}</ul>
-          <details className="notes"><summary>Recent run traces</summary>
-            {!runs.length && <p className="muted">No completed runs yet.</p>}
-            {runs.map(run => <Trace key={run.run_id} runId={run.run_id}
-              label={runLabel(run.operation) + ' · ' + new Date(run.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })} />)}
-          </details>
-        </section>}
         {page === 'evaluations' && <div className="evaluation-view">
-          {evaluationError && <p role="alert" className="error">{evaluationError}</p>}
-          <EvaluationTable title="Your evaluations" entries={evaluations} openId={openEvaluation} onOpen={setOpenEvaluation} />
           <Benchmark report={comparisonReference?.benchmark} />
-          <EvaluationTable title="Results by student profile" entries={comparisonReference?.cases || []} shared
-            openId={openEvaluation} onOpen={setOpenEvaluation} />
+          <EvaluationTable entries={comparisonReference?.cases || []} openId={openEvaluation} onOpen={setOpenEvaluation} />
         </div>}
       </div>
       <aside className="sidebar" aria-label="Planning controls" hidden={page !== 'chat'}>
