@@ -1,15 +1,15 @@
 import React, { useEffect, useState } from 'react';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '' }) {
+export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null }) {
   const [to, setTo] = useState('');
   const [purpose, setPurpose] = useState(initialPurpose);
   const [draft, setDraft] = useState(null);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState('');
-  const [manual, setManual] = useState(false);
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
+  const [manual, setManual] = useState(Boolean(example));
+  const [subject, setSubject] = useState(example?.subject || '');
+  const [body, setBody] = useState(example?.body || '');
 
   useEffect(() => {
     if (!draftId) return;
