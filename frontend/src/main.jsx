@@ -169,27 +169,62 @@ function CalendarExport({ planId, enabled }) {
         setAuthorization(data.authorization_url);
       } else {
         const { data } = await api(route, { approval_digest: preview.approval_digest });
-        setStatus(`Added ${data.added} · already added ${data.already_added} · failed ${data.failed}`);
+        const cleanup = data.removed == null ? '' :
+          ` · removed ${data.removed} · kept edited meetings ${data.removal_skipped} · removal pending ${data.removal_pending}`;
+        setStatus(`Added ${data.added} · already added ${data.already_added} · failed ${data.failed}${cleanup}`);
       }
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
   }
   return <details className="notes">
-    <summary>Add classes to Google Calendar</summary>
+    <summary>Update Google Calendar</summary>
     <button className="secondary" type="button" disabled={working} onClick={() => request('preview')}>{preview ? 'Refresh preview' : 'Preview class meetings'}</button>
     {preview && <>
-      <p>{preview.events.length} events for your primary calendar.</p>
-      <details className="notes"><summary>View meetings</summary>
+      <p>{preview.events.length} meetings to add or keep in your primary calendar.</p>
+      <details className="notes"><summary>View meetings to add or keep</summary>
         <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
       </details>
+      {!!preview.removals?.length && <details className="notes"><summary>Meetings from dropped courses ({preview.removals.length})</summary>
+        <ul className="calendar-list">{preview.removals.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
+      </details>}
       {enabled && (preview.connected
-        ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>Approve and add events</button>
+        ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>
+          {preview.removals?.length ? 'Approve calendar update' : 'Approve and add events'}
+        </button>
         : <button className="secondary" type="button" onClick={() => request('connect')} disabled={working}>Connect Google Calendar</button>)}
       {!enabled && <p className="muted">Calendar writes require Google consent in the signed-in app.</p>}
       {authorization && !preview.connected && <p><a href={authorization} target="_blank" rel="noreferrer">Continue to Google</a>, then refresh the preview.</p>}
     </>}
     {status && <p role="status">{status}</p>}
   </details>;
+}
+
+function CalendarCleanup({ plan, onUpdate }) {
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState('');
+  const { removed = 0, skipped = 0, pending = 0 } = plan.calendar_cleanup;
+
+  async function retry() {
+    setWorking(true);
+    setError('');
+    try {
+      const { data } = await api(`/v1/plans/${plan.plan.plan_id}/calendar-cleanup`, {});
+      onUpdate(data);
+    } catch (err) { setError(err.message); }
+    finally { setWorking(false); }
+  }
+
+  return <div role="status" className="notes">
+    <p>{removed > 0 ? `Removed ${removed} dropped-class meetings from Google Calendar.` :
+      !pending && !skipped ? 'No exported meetings needed removal.' : ''}
+      {skipped > 0 && ` Kept ${skipped} meetings that were edited in Google Calendar.`}
+      {pending > 0 && ` Calendar cleanup is pending for ${pending} meetings. Check your Google Calendar connection and retry.`}
+    </p>
+    {pending > 0 && <button type="button" className="secondary" disabled={working} onClick={retry}>
+      {working ? 'Updating calendar…' : 'Retry calendar cleanup'}
+    </button>}
+    {error && <p className="error">{error}</p>}
+  </div>;
 }
 
 function Schedule({ result, calendarEnabled, onSelect, comparable, selected = false, revision = 0,
@@ -920,6 +955,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
           <button type="button" className="text-button" onClick={() => refreshSavedPlan()}>Retry</button>
         </p>}
         {!selectedPlan && !savedPlanError && <p className="muted">Select a generated schedule to save it here.</p>}
+        {selectedPlan?.calendar_cleanup && <CalendarCleanup key={selectedPlan.plan.plan_id} plan={selectedPlan} onUpdate={setSelectedPlan} />}
         {selectedPlan && <div className="comparison-results">
           <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
             selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
