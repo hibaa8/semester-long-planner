@@ -670,7 +670,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             check_request_scope(preference)
         key = baseline_key(record, preference)
         existing = store.get("one_shots", user, key)
-        if existing is not None:
+        if existing is not None and not existing.validation_errors:
             with span("tool", "Read saved One Shot proposal"):
                 return existing
         if not comparison_model:
@@ -693,9 +693,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(503, detail) from exc
         with store.transaction():
             existing = store.get("one_shots", user, key)
-            if existing is None:
+            if existing is None or existing.validation_errors:
                 store.put("one_shots", user, key, proposal)
-        return existing or proposal
+                existing = proposal
+        return existing
 
     @api.post("/v1/plans/{plan_id}/evaluate")
     async def evaluate(plan_id: UUID, user: Student, body: ComparisonRequest | None = None):

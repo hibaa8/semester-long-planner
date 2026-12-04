@@ -47,6 +47,27 @@ class ComparisonTests(TestCase):
         self.assertIn("timed out after a retry", response.json()["detail"])
         self.assertEqual(run.await_count, 2)
 
+    def test_invalid_one_shot_can_be_regenerated_and_valid_result_is_cached(self):
+        plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+        route = f"/v1/plans/{plan['plan_id']}/one-shot"
+        choices = [
+            OneShotChoice(section_ids=["DEMO-CS1-A", "DEMO-CS2-A"], rationale="Too few credits"),
+            OneShotChoice(section_ids=["DEMO-CS1-A", "DEMO-CS2-A", "DEMO-CS4-A", "DEMO-MATH-A"],
+                          rationale="Within the credit range"),
+        ]
+        with patch("planner.comparison._run", new_callable=AsyncMock, side_effect=choices) as run:
+            first = self.client.post(route)
+            second = self.client.post(route)
+            third = self.client.post(route)
+        self.assertEqual(first.status_code, 200)
+        self.assertIn("CREDITS_OUT_OF_RANGE", first.json()["validation_errors"])
+        self.assertEqual(second.status_code, 200)
+        self.assertEqual(second.json()["validation_errors"], [])
+        self.assertEqual(third.json(), second.json())
+        self.assertEqual(run.await_count, 2)
+        self.assertEqual(run.await_args_list[0].args[-1]["hard_constraints"],
+                         {"min_credits": 12.0, "max_credits": 12.0, "course_count": None})
+
     def test_reversing_the_labels_exposes_positional_judge_bias(self):
         snapshot = demo_snapshot()
         workflow = PlanningWorkflow()
@@ -148,7 +169,6 @@ class ComparisonTests(TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(run.await_args.args[2], reference["prompt"])
             self.assertIn("UNKNOWN_OR_DUPLICATE_SECTION", response.json()["validation_errors"])
-            self.assertEqual(self.client.post(route + "/one-shot").json(), response.json())
             with patch("planner.comparison.randbelow", return_value=1):
                 evaluation = self.client.post(route + "/evaluate")
             self.assertEqual(evaluation.status_code, 200)

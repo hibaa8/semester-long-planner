@@ -776,13 +776,14 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
     <form className="comparison-actions" onSubmit={event => { event.preventDefault(); run('one-shot'); }}>
       <input aria-label="Optional One Shot preference" placeholder="Optional preference, e.g. fewer early classes" maxLength={300}
         value={preference} onChange={event => setPreference(event.target.value)} disabled={guestMode || !plan || !!pending} />
-      <button type="submit" className="secondary" disabled={guestMode || !plan || !!pending}>{pending === 'one-shot' ? 'Running One Shot…' : 'One Shot'}</button>
+      <button type="submit" className="secondary" disabled={guestMode || !plan || !!pending}>{pending === 'one-shot' ? 'Running One Shot…' : baseline?.validation_errors?.length ? 'Retry One Shot' : 'One Shot'}</button>
       <button type="button" className="primary" disabled={guestMode || !baseline || !!pending || preference.trim() !== submittedPreference}
         onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
       {!!pending && <span className="muted" role="status">{pending === 'one-shot' ? 'Generating a schedule…' : 'Comparing both schedules…'}</span>}
     </form>
     {guestMode && <p className="muted">One Shot and Evaluate are unavailable in guest mode.</p>}
     {error && <p role="alert" className="error">{error}</p>}
+    {!!baseline?.validation_errors?.length && !pending && <p className="muted">This single-response proposal did not meet the schedule rules. Retry for a new proposal, or evaluate it as a comparison baseline.</p>}
     {baseline && plan ? <>
       <div className="comparison-grid schedule-comparison">
         <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
