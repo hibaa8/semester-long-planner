@@ -1,5 +1,6 @@
-"""Google consent, Calendar availability, and approved schedule export."""
+"""Google consent, Calendar availability, and approved schedule changes."""
 
+import asyncio
 from base64 import urlsafe_b64encode
 from datetime import datetime, time, timedelta
 from hashlib import sha256
@@ -152,8 +153,14 @@ class GoogleCalendar(GoogleOAuth):
 
 
 def schedule_event_preview(user, plan):
+    events = section_events(user, plan.recommended.candidate.sections)
+    digest = sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
+    return events, digest
+
+
+def section_events(user, sections):
     events = []
-    for section in plan.recommended.candidate.sections:
+    for section in sections:
         for meeting in section.meetings or []:
             key = f"{user}:{section.id}:{meeting.start.isoformat()}"
             events.append({
@@ -162,13 +169,10 @@ def schedule_event_preview(user, plan):
                 "start": {"dateTime": meeting.start.isoformat()},
                 "end": {"dateTime": meeting.end.isoformat()},
             })
-    digest = sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
-    return events, digest
+    return events
 
 
 async def add_schedule_events(service, user, events):
-    import asyncio
-
     async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(60):
         token = await service.access_token(client, user)
         slots = asyncio.Semaphore(4)
@@ -187,3 +191,55 @@ async def add_schedule_events(service, user, events):
             report = {status: statuses.count(status) for status in ("added", "already_added", "failed")}
             details.update(report)
             return report
+
+
+async def remove_schedule_events(service, user, events):
+    """Use the same IDs as export, and preserve meetings edited in Google Calendar."""
+    results = {}
+    with span("tool", "Remove dropped class meetings from Google Calendar", event_count=len(events)) as details:
+        try:
+            async with httpx.AsyncClient(timeout=6, transport=service.transport) as client, asyncio.timeout(25):
+                token = await service.access_token(client, user)
+                headers = {"Authorization": f"Bearer {token}"}
+                slots = asyncio.Semaphore(6)
+
+                async def remove(event):
+                    event_id = event["id"]
+                    url = f"{EVENTS_URL}/{event_id}"
+                    async with slots:
+                        try:
+                            lookup = await client.get(url, headers=headers)
+                            if lookup.status_code in (404, 410):
+                                results[event_id] = "absent"
+                                return
+                            lookup.raise_for_status()
+                            saved = lookup.json()
+                            if saved.get("status") == "cancelled":
+                                results[event_id] = "absent"
+                                return
+                            if (saved.get("id") != event_id or saved.get("summary") != event["summary"]
+                                or saved.get("attendees") or saved.get("recurringEventId") or saved.get("recurrence")
+                                or any(datetime.fromisoformat(saved[key]["dateTime"]) !=
+                                       datetime.fromisoformat(event[key]["dateTime"]) for key in ("start", "end"))):
+                                results[event_id] = "skipped"
+                                return
+                            etag = saved.get("etag")
+                            if not etag:
+                                return
+                            reply = await client.delete(url, headers={**headers, "If-Match": etag},
+                                                        params={"sendUpdates": "none"})
+                            if reply.status_code in (404, 410):
+                                results[event_id] = "absent"
+                            elif reply.status_code == 412:
+                                results[event_id] = "skipped"
+                            elif reply.is_success:
+                                results[event_id] = "removed"
+                        except (httpx.HTTPError, KeyError, ValueError, TypeError):
+                            return
+
+                await asyncio.gather(*(remove(event) for event in events))
+        except (CalendarUnavailable, httpx.HTTPError, TimeoutError, ValueError, KeyError):
+            pass
+        counts = {status: sum(value == status for value in results.values()) for status in ("removed", "absent", "skipped")}
+        details.update(**counts, pending=len(events) - len(results))
+    return results

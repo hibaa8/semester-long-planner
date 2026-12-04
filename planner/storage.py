@@ -23,12 +23,17 @@ class PlanRecord(StrictModel):
     selected: ScheduleResult | None = None
     pending: tuple[ScheduleResult, PlanInput, TermSnapshot] | None = None
     approvals: dict[UUID, tuple[Selection, PlanView]] = Field(default_factory=dict)
+    drop_courses: list[str] = Field(default_factory=list)
+    drop_from: tuple[UUID, int] | None = None
+    calendar_pending: list[dict] = Field(default_factory=list)
+    calendar_cleanup: dict[str, int] | None = None
 
     def view(self) -> PlanView:
         return PlanView(plan=self.selected or self.result, revision=self.revision, term=self.inputs.term,
                         selected_candidate_id=(self.selected.recommended.candidate.id
                                                if self.selected else None),
-                        pending_repair=self.pending[0] if self.pending else None)
+                        pending_repair=self.pending[0] if self.pending else None,
+                        calendar_cleanup=self.calendar_cleanup)
 
 
 class Conversation(StrictModel):

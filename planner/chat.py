@@ -25,7 +25,11 @@ NEW_PLAN = re.compile(
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
-CALENDAR_EXPORT = re.compile(r"\b(?:add|export|sync|put)\b[^.!?]*\b(?:calendar|calendaer)\b", re.I)
+CALENDAR_EXPORT = re.compile(
+    r"\b(?:add|export|sync|put)\b[^.!?]*\b(?:calendar|calendaer)\b"
+    r"|\bupdate (?:my (?:google )?|(?:the )?google )(?:calendar|calendaer)\b", re.I,
+)
+DROP_ACTION = re.compile(r"\b(?:drop|remove|delete)\b", re.I)
 EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
 REGISTRATION_QUESTION = re.compile(
     r"\b(?:registration(?:\s+(?:end|start|dates?|deadline|appointment)\w*)?|register|change of program|add/drop|add drop|last day to add|add deadline)\b",
@@ -105,11 +109,12 @@ def course_codes(text):
 
 def mentioned_courses(message, sections):
     codes = {re.sub(r"\s+", "", code.upper()) for code in course_codes(message)}
-    query = message.casefold()
+    query = re.sub(r"[^\w]+", " ", message.casefold().replace("&", " and ")).strip()
     return set(section.course_id for section in sections if section.credits and (
         section.course_id.upper().replace(" ", "") in codes
         or re.search(rf"(?<!\w){re.escape(section.course_id.casefold())}(?!\w)", query)
-        or (len(section.title) > 4 and section.title.casefold() in query)
+        or (len(section.title) > 4
+            and " " + re.sub(r"[^\w]+", " ", section.title.casefold().replace("&", " and ")).strip() + " " in f" {query} ")
     ))
 
 

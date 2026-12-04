@@ -13,7 +13,8 @@ import httpx
 import unittest
 
 from planner.api import create_app, identity
-from planner.calendar import FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE, GoogleCalendar
+from planner.calendar import (EVENTS_URL, FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE, GoogleCalendar,
+                              remove_schedule_events, section_events)
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
 from planner.fixture import demo_snapshot
@@ -234,6 +235,97 @@ class Google(unittest.TestCase):
             write.assert_not_awaited()
             self.assertEqual(client.post(path, json={"approval_digest": preview["approval_digest"]}).status_code, 200)
             write.assert_awaited_once()
+
+    def test_confirmed_drop_cleans_up_only_that_course_and_can_retry(self):
+        snapshot = demo_snapshot().model_copy(update={"demo": False})
+        kept = [snapshot.sections[i] for i in (1, 2, 5, 6)]
+        dropped = snapshot.sections[7].model_copy(update={
+            "course_id": "MATH UN2015", "title": "Linear Algebra & Probability",
+        })
+        snapshot.sections[7] = dropped
+        inputs = plan_request()
+        inputs.profile.max_credits = 18
+        inputs.google_calendar_ids = ["primary"]
+        workflow = PlanningWorkflow()
+        selected = workflow.run(inputs, snapshot)
+        candidate = selected.recommended.candidate.model_copy(update={"sections": [*kept, dropped], "credits": 15})
+        selected.recommended = workflow.evaluation.score(
+            candidate, workflow.teacher.enrich([candidate], snapshot)[candidate.id], inputs, snapshot,
+        )
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"), cloud_students=True)
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        app.state.store.put("plans", owner, selected.plan_id,
+                            PlanRecord(result=selected, selected=selected, inputs=inputs, snapshot=snapshot))
+        app.state.store.put("active_plan", owner, "current", selected.plan_id)
+        app.state.store.put("calendar_connections", owner, "calendar_write", {"refresh_token": "mock"})
+        expected = section_events(owner, [dropped])
+        client = TestClient(app)
+        with patch("planner.api.remove_schedule_events", new_callable=AsyncMock, return_value={}) as remove, \
+             patch("planner.api.GoogleCalendar.busy", new_callable=AsyncMock) as busy:
+            response = client.post("/v1/chat/messages", json={
+                "message": "I want to drop linear algebra and probability.", "client_message_id": str(uuid4()),
+            })
+            proposal = response.json()["result"]
+            self.assertEqual(proposal["type"], "schedule_result", proposal)
+            self.assertEqual({s["id"] for s in proposal["recommended"]["candidate"]["sections"]}, {s.id for s in kept})
+            self.assertEqual(client.get("/v1/plans/selected").json()["plan"]["plan_id"], str(selected.plan_id))
+            remove.assert_not_awaited()
+            selection = {"candidate_id": proposal["recommended"]["candidate"]["id"],
+                         "expected_revision": 0, "idempotency_key": str(uuid4())}
+            approval = client.post(f"/v1/plans/{proposal['plan_id']}/selection", json=selection)
+            self.assertEqual(approval.status_code, 200, approval.text)
+            self.assertEqual(approval.json()["calendar_cleanup"], {"pending": len(expected)})
+            self.assertEqual(remove.await_args.args[1:], (owner, expected))
+            busy.assert_not_awaited()
+
+            remove.return_value = {event["id"]: "removed" for event in expected}
+            retry = client.post(f"/v1/plans/{proposal['plan_id']}/calendar-cleanup")
+            self.assertEqual(retry.json()["calendar_cleanup"], {"removed": len(expected), "skipped": 0, "absent": 0, "pending": 0})
+            self.assertEqual(client.post(f"/v1/plans/{proposal['plan_id']}/selection", json=selection).json(), retry.json())
+            self.assertEqual(remove.await_count, 2)
+            self.assertEqual(client.get("/v1/plans/selected").json(), retry.json())
+
+            response = client.post("/v1/chat/messages", json={
+                "message": "update my google calendar", "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.json()["result"]["calendar_plan_id"], proposal["plan_id"])
+            preview = client.get(f"/v1/plans/{proposal['plan_id']}/calendar-export").json()
+            self.assertEqual(preview["removals"], expected)
+            self.assertEqual(preview["events"], section_events(owner, kept))
+            self.assertEqual(remove.await_count, 2)
+
+    def test_calendar_cleanup_preserves_edited_events_and_uses_an_etag(self):
+        owner = uuid4()
+        events = section_events(owner, demo_snapshot().sections[:4])
+        original, edited, absent, errored = events
+        deletes = []
+
+        def respond(request):
+            event_id = request.url.path.rsplit("/", 1)[-1]
+            self.assertIn(event_id, {event["id"] for event in events})
+            self.assertEqual(str(request.url).split("?", 1)[0], f"{EVENTS_URL}/{event_id}")
+            self.assertEqual(request.headers["Authorization"], "Bearer fake-access")
+            if request.method == "DELETE":
+                deletes.append(event_id)
+                self.assertEqual(request.headers["If-Match"], '"original"')
+                self.assertEqual(request.url.params["sendUpdates"], "none")
+                return httpx.Response(204)
+            self.assertEqual(request.method, "GET")
+            if event_id == absent["id"]:
+                return httpx.Response(404)
+            if event_id == errored["id"]:
+                return httpx.Response(403)
+            if event_id == edited["id"]:
+                return httpx.Response(200, json={**edited, "summary": "Private appointment", "etag": '"edited"'})
+            return httpx.Response(200, json={**original, "etag": '"original"'})
+
+        service = GoogleCalendar(None, transport=httpx.MockTransport(respond))
+        with patch.object(service, "access_token", new_callable=AsyncMock, return_value="fake-access"):
+            results = asyncio.run(remove_schedule_events(service, owner, events))
+        self.assertEqual(deletes, [original["id"]])
+        self.assertEqual(results, {original["id"]: "removed", edited["id"]: "skipped", absent["id"]: "absent"})
 
     def test_calendar_consent_encrypts_refresh_and_only_fetches_busy_intervals(self):
         store = SQLiteStore(":memory:")

@@ -21,12 +21,13 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events, schedule_event_preview)
+from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events,
+                       remove_schedule_events, schedule_event_preview, section_events)
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import contextual_guidance, public_question, search_public
-from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, EMAIL_DRAFT, FRESH_PLAN,
+from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, EMAIL_DRAFT, FRESH_PLAN,
                    INSTRUCTOR_OPINION, INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
@@ -213,9 +214,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             logger.warning("Supabase student operation unavailable (%s)", type(exc).__name__)
             raise HTTPException(503, "Supabase could not read or save the schedule or profile.") from exc
 
-    def persist_plan(user, inputs, result, source):
+    def persist_plan(user, inputs, result, source, *, drop_courses=(), drop_from=None):
         if isinstance(result, ScheduleResult):
-            record = PlanRecord(result=result, inputs=inputs, snapshot=source)
+            record = PlanRecord(result=result, inputs=inputs, snapshot=source, drop_courses=list(drop_courses),
+                                drop_from=drop_from)
             if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 with store.transaction():
                     cloud_operation(catalog.save_schedule, user, inputs, result,
@@ -284,23 +286,42 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(404, "Plan not found.")
         if selected is None or selected.demo:
             raise HTTPException(409, "Select a verified Columbia schedule before exporting it.")
-        return schedule_event_preview(user, selected)
+        events, digest = schedule_event_preview(user, selected)
+        removals = {}
+        active = selected_plan_for(user) if record and record.inputs.profile.excluded_courses else None
+        if active and active.selected.plan_id == plan_id:
+            excluded = set(record.inputs.profile.excluded_courses)
+            kept = {section.course_id for section in selected.recommended.candidate.sections}
+            for earlier in store.for_owner("plans", user):
+                if earlier.selected and not earlier.selected.demo and earlier.inputs.term == record.inputs.term:
+                    sections = [section for section in earlier.selected.recommended.candidate.sections
+                                if section.course_id in excluded - kept]
+                    removals.update((event["id"], event) for event in section_events(user, sections))
+        if removals:
+            digest = sha256(json.dumps({"add": events, "remove": removals}, sort_keys=True).encode()).hexdigest()
+        return events, list(removals.values()), digest
 
     @api.get("/v1/plans/{plan_id}/calendar-export")
     async def preview_calendar(plan_id: UUID, user: Student):
-        events, digest = calendar_preview(user, plan_id)
-        return {"events": events, "approval_digest": digest, "calendar": "primary",
+        events, removals, digest = calendar_preview(user, plan_id)
+        return {"events": events, "removals": removals, "approval_digest": digest, "calendar": "primary",
                 "connected": bool(store.get("calendar_connections", user, "calendar_write"))}
 
     @api.post("/v1/plans/{plan_id}/calendar-export")
     async def export_calendar(plan_id: UUID, body: EmailApproval, user: Student):
-        events, digest = calendar_preview(user, plan_id)
+        events, removals, digest = calendar_preview(user, plan_id)
         if identity in api.dependency_overrides and not cloud_students:
             raise HTTPException(403, "Calendar writes require normal sign-in.")
         if not compare_digest(body.approval_digest, digest):
             raise HTTPException(409, "The schedule changed. Review the current meeting list.")
         try:
-            return await add_schedule_events(calendar_write, user, events)
+            report = await add_schedule_events(calendar_write, user, events)
+            if removals:
+                results = await remove_schedule_events(calendar_write, user, removals)
+                report.update(removed=list(results.values()).count("removed"),
+                              removal_skipped=list(results.values()).count("skipped"),
+                              removal_pending=len(removals) - len(results))
+            return report
         except (CalendarUnavailable, httpx.HTTPError, TimeoutError, ValueError, KeyError) as exc:
             raise HTTPException(503, "Calendar export could not finish. Connect Google Calendar or retry the same approval.") from exc
 
@@ -727,6 +748,31 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             store.put("plans", user, plan_id, record)
             return record.view()
 
+    async def finish_calendar_cleanup(user, plan_id):
+        record = plan_for(user, plan_id)
+        if (not record.calendar_pending or store.get("active_plan", user, "current") != plan_id
+            or guest_mode or not store.get("calendar_connections", user, "calendar_write")):
+            return record.view()
+        results = await remove_schedule_events(calendar_write, user, record.calendar_pending)
+        if not results:
+            return record.view()
+        with store.transaction():
+            current = plan_for(user, plan_id)
+            completed = [results[event["id"]] for event in current.calendar_pending if event["id"] in results]
+            current.calendar_pending = [event for event in current.calendar_pending if event["id"] not in results]
+            counts = current.calendar_cleanup or {}
+            current.calendar_cleanup = {status: counts.get(status, 0) + completed.count(status)
+                                        for status in ("removed", "absent", "skipped")}
+            current.calendar_cleanup["pending"] = len(current.calendar_pending)
+            store.put("plans", user, plan_id, current)
+            return current.view()
+
+    @api.post("/v1/plans/{plan_id}/calendar-cleanup")
+    async def retry_calendar_cleanup(plan_id: UUID, user: Student) -> PlanView:
+        if store.get("active_plan", user, "current") != plan_id:
+            raise HTTPException(404, "Current schedule not found.")
+        return await finish_calendar_cleanup(user, plan_id)
+
     @api.post("/v1/plans/{plan_id}/selection")
     async def select(plan_id: UUID, body: Selection, user: Student) -> PlanView:
         initial = plan_for(user, plan_id)
@@ -734,14 +780,19 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if saved:
             if saved[0] != body:
                 raise HTTPException(409, "Idempotency key reused with different inputs.")
+            if initial.revision == saved[1].revision and store.get("active_plan", user, "current") == plan_id:
+                return await finish_calendar_cleanup(user, plan_id)
             return saved[1]
         original_conditions = initial.pending[1] if initial.pending else initial.inputs
+        pure_drop = bool(initial.drop_courses and initial.selected is None)
         try:
-            review_inputs = await inputs_with_availability(user, original_conditions)
+            # A pure drop keeps exactly the confirmed sections. FreeBusy includes class
+            # meetings exported by the planner and would flag those unchanged slots.
+            review_inputs = original_conditions if pure_drop else await inputs_with_availability(user, original_conditions)
         except CalendarUnavailable as exc:
             raise HTTPException(409, str(exc)) from exc
         current_catalog = None
-        if live_planner:
+        if live_planner and not pure_drop:
             try:
                 current_catalog = await live_planner.load_snapshot(review_inputs)
             except SourceUnavailable as exc:
@@ -761,6 +812,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             selected = next((item for item in choices if item.candidate.id == body.candidate_id), None)
             if selected is None:
                 raise HTTPException(404, "Candidate not found in this plan revision.")
+            removed_sections = []
+            if pure_drop:
+                active = selected_plan_for(user)
+                if (active is None or active.inputs.term != inputs.term
+                    or (active.selected.plan_id, active.revision) != record.drop_from):
+                    raise HTTPException(409, "Your current schedule changed. Ask for the drop again and review the new proposal.")
+                previous = active.selected.recommended.candidate.sections
+                removed_sections = [section for section in previous if section.course_id in record.drop_courses]
+                kept = {section.id: section.meetings for section in previous if section.course_id not in record.drop_courses}
+                if not removed_sections or kept != {section.id: section.meetings for section in selected.candidate.sections}:
+                    raise HTTPException(409, "Your current schedule changed. Ask for the drop again and review the new proposal.")
             with span("validator", "Revalidate schedule before approval") as details:
                 codes = workflow.validator.errors(selected.candidate, review_inputs, source)
                 if current_catalog is not None and not codes:
@@ -781,11 +843,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
             record.pending = None
             record.revision += 1
+            if pure_drop and not guest_mode and not result.demo:
+                record.calendar_pending = section_events(user, removed_sections)
+                if record.calendar_pending:
+                    record.calendar_cleanup = {"pending": len(record.calendar_pending)}
             response = record.view()
             record.approvals[body.idempotency_key] = (body, response)
             store.put("plans", user, plan_id, record)
             store.put("active_plan", user, "current", plan_id)
-            return response
+        return await finish_calendar_cleanup(user, plan_id) if record.calendar_pending else response
 
     @api.post("/v1/semester/events")
     async def add_event(body: SemesterEvent, user: Student) -> SemesterUpdate:
@@ -807,13 +873,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             store.put("events", user, body.idempotency_key, response)
             return response
 
-    async def revise_plan(user, inputs, recent, current, prior_ids, focus):
+    async def revise_plan(user, inputs, recent, current, prior_ids, focus, *, pure_drop=False):
         try:
-            effective = await inputs_with_availability(user, inputs)
+            effective = inputs if pure_drop else await inputs_with_availability(user, inputs)
         except CalendarUnavailable as exc:
             return Blocked(codes=["CALENDAR_UNAVAILABLE"], message=str(exc)), None
         source = recent.snapshot
-        if live_planner and not source.demo:
+        if live_planner and not source.demo and not pure_drop:
             try:
                 source = await live_planner.load_snapshot(effective)
             except SourceUnavailable as exc:
@@ -832,7 +898,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return result, source
         with span("skill", "Regenerate after existing candidates miss the preference"):
             previous = current.recommended.candidate.sections
-            if live_planner:
+            if live_planner and not pure_drop:
                 result, source = await live_planner.plan(effective, previous=previous, focus=focus)
             else:
                 result = workflow.run(effective, source, previous=previous, focus=focus)
@@ -1036,6 +1102,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         recent = None
         plan_source = None
         updates = {}
+        drop_courses = []
         named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
         if professor and (course_codes(professor) or professor.split()[0].casefold() in {
@@ -1069,10 +1136,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses)
+        dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
+                        and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
-                if conversation.plan_id:
+                if dropping:
+                    recent = selected_plan_for(user)
+                if recent is None and conversation.plan_id:
                     recent = store.get("plans", user, conversation.plan_id)
                 if recent is None:
                     recent = selected_plan_for(user)
@@ -1134,6 +1205,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["term"] = term
         elif swap and "excluded_courses" not in updates:
             outcome = Message(message="Which class should I replace? Give me its course code, and I’ll keep the other sections fixed.")
+        elif dropping and not (intent and intent.action == "unsupported") and not (
+            revision and len(set(updates.get("excluded_courses", [])) &
+                             {s.course_id for s in current_recommendation.recommended.candidate.sections if s.credits}) == 1
+        ):
+            outcome = Message(message="Which class should I drop? Give me the course code from your current schedule.")
         elif revision:
             previous = current_recommendation.recommended.candidate
             outgoing = set(updates.get("excluded_courses", [])) & {s.course_id for s in previous.sections if s.credits}
@@ -1141,6 +1217,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if (swap and len(outgoing) == 1) or (len(outgoing) == 1 and re.search(r"\b(?:drop|remove|delete)\b", body.message, re.I)):
                 locked = frozenset(s.id for s in previous.sections if s.course_id not in outgoing)
                 updates["course_count"] = count_courses(previous.sections) - (0 if swap else 1)
+                if dropping and not swap and recent.selected:
+                    drop_courses = sorted(outgoing)
             elif re.search(r"\badd\b", query, re.I) and updates.get("course_count") == count_courses(previous.sections) + 1:
                 locked = frozenset(s.id for s in previous.sections)
             count = updates.get("course_count")
@@ -1187,7 +1265,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     inputs = recent.inputs.model_copy(update={"profile": profile})
                     with span("skill", "Check existing candidates or delegate a verified schedule change"):
                         outcome, plan_source = await revise_plan(user, inputs, recent, current_recommendation,
-                                                                 conversation.prior_plan_ids, focus)
+                                                                 conversation.prior_plan_ids, focus, pure_drop=bool(drop_courses))
+                    if drop_courses and isinstance(outcome, ScheduleResult):
+                        outcome.revision_note = (
+                            f"Confirm to drop {', '.join(drop_courses)} from your saved plan. "
+                            "The planner will also remove its exported meetings from your connected Google Calendar."
+                        )
                     if adding_cs and isinstance(outcome, Blocked):
                         outcome.suggested_change = (
                             f"Your plan uses {previous.credits:g} of {profile.max_credits:g} allowed credits. "
@@ -1320,7 +1403,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             if selected is None or selected.plan.demo:
                                 outcome = Message(message="Select a verified schedule first. Then ask me to open its Google Calendar preview.")
                             else:
-                                outcome = Message(message="Review the class meetings before approving the Google Calendar export.",
+                                outcome = Message(message="Review the class meetings to add or remove before confirming the Google Calendar update.",
                                                   calendar_plan_id=selected.plan.plan_id)
                         elif drafting_requested and not guest_mode:
                             outcome = outcome or assistant.default_reply()
@@ -1376,7 +1459,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if current is not None and current.revision != conversation.revision:
                 raise HTTPException(409, "Another message updated this conversation. Try again.")
             if inputs is not None:
-                persist_plan(user, inputs, outcome, plan_source)
+                persist_plan(user, inputs, outcome, plan_source, drop_courses=drop_courses,
+                             drop_from=(recent.selected.plan_id, recent.revision) if drop_courses else None)
                 if isinstance(outcome, ScheduleResult):
                     if revision:
                         previous_id = current_recommendation.plan_id
@@ -1410,7 +1494,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         operation = path if path in operations else None
         if path.startswith("/v1/plans/") and path.count("/") == 4:
             action = path.rsplit("/", 1)[-1]
-            if action in {"repair", "selection", "one-shot", "evaluate", "calendar-export"}:
+            if action in {"repair", "selection", "one-shot", "evaluate", "calendar-export", "calendar-cleanup"}:
                 operation = "/v1/plans/{plan_id}/" + action
         if path.startswith("/v1/email-drafts/") and path.count("/") == 4 and path.endswith("/approve"):
             operation = "/v1/email-drafts/{draft_id}/approve"
@@ -1444,7 +1528,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         async def guest_access(request: Request, call_next):
             path = request.url.path
             if (path.startswith(("/v1/gmail/", "/v1/calendar/", "/v1/email-drafts"))
-                    or path.endswith("/calendar-export") or path == "/v1/catalog/courses/refresh"):
+                    or path.endswith(("/calendar-export", "/calendar-cleanup")) or path == "/v1/catalog/courses/refresh"):
                 return JSONResponse({"detail": "This action is unavailable in guest mode."}, status_code=403)
             if request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("Sec-Fetch-Site") == "cross-site":
                 return JSONResponse({"detail": "Open the planner to make changes."}, status_code=403)

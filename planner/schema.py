@@ -295,6 +295,7 @@ class PlanView(StrictModel):
     term: str | None = None
     selected_candidate_id: str | None = None
     pending_repair: ScheduleResult | None = None
+    calendar_cleanup: dict[str, int] | None = None
 
 
 class RepairInput(StrictModel):
