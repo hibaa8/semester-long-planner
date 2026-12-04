@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel({ api, enabled, draftId = null }) {
+export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '' }) {
   const [to, setTo] = useState('');
-  const [purpose, setPurpose] = useState('');
+  const [purpose, setPurpose] = useState(initialPurpose);
   const [draft, setDraft] = useState(null);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState('');
@@ -45,8 +45,7 @@ export default function EmailPanel({ api, enabled, draftId = null }) {
 
   function startOver() { setDraft(null); setStatus(''); }
 
-  return <details className="panel" open={draftId ? true : undefined}>
-    <summary>Email a professor or TA</summary>
+  return <section className="inline-email" aria-label="Email a professor or TA">
     {!enabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
     {!draft && !draftId && <form className="email-form" onSubmit={createDraft}>
       <label>To (comma-separated)
@@ -78,5 +77,5 @@ export default function EmailPanel({ api, enabled, draftId = null }) {
       <p className="muted">Nothing is sent until you click Approve and send.</p>
     </div>}
     {status && <p role="status">{status}</p>}
-  </details>;
+  </section>;
 }

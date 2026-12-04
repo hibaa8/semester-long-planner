@@ -830,13 +830,17 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     <main className={`layout${page === 'chat' ? '' : ' single-view'}`}>
       <div className="chat-workspace">
         <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
+          <div className="chat-examples" role="group" aria-label="Example questions">
+            {['Plan my schedule', 'What’s my current schedule?', 'When does registration end?',
+              'What deadlines do I have this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
+              <button type="button" className="secondary" key={query} disabled={pending} onClick={() => send(query)}>{query}</button>
+            ))}
+          </div>
           <div className="thread" aria-live="polite">
             {!turns.length && <div className="empty">
               <h2>Plan your semester</h2>
               <p>Save your profile to build a schedule, or ask a question about the semester.</p>
-              {selectedPlan && <p><button type="button" className="text-button" onClick={() => setPage('schedule')}>View your current schedule</button></p>}
-              <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
-                <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
+              {selectedPlan && <p><button type="button" className="text-button" onClick={() => setPage('schedule')}>View your current schedule</button></p>}</div>}
             {turns.map(turn => <article className="turn" key={turn.id}>
               <div className="user-message">{turn.message}</div>
               <div className="answer">
@@ -851,7 +855,9 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                     <p>{turn.result.message}</p>
                     {turn.result.show_saved_schedule && <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>}
                     {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id} enabled={calendarEnabled} />}
-                    {turn.result.email_draft_id && <EmailPanel api={api} enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id} />}
+                    {(turn.result.email_draft_id || turn.result.show_email_composer) && <EmailPanel api={api}
+                      enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id}
+                      initialPurpose={/^(?:draft|write|compose) an? (?:email|e-mail)[.!?]?$/i.test(turn.message.trim()) ? '' : turn.message.slice(0, 1200)} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
                       {turn.result.fields?.includes('completed_courses') && <p className="muted">
@@ -930,7 +936,6 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       <aside className="sidebar" aria-label="Planning controls" hidden={page !== 'chat'}>
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
         <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} services={googleServices} />
-        <EmailPanel api={api} enabled={Boolean(onSignOut)} />
       </aside>
     </main>
   </div>;

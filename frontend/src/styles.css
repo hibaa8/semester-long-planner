@@ -60,6 +60,9 @@ button:disabled { cursor: default; opacity: .5; }
   border-radius: 12px;
 }
 .thread { flex: 1; min-height: 0; overflow: auto; padding: 20px 4px 8px 0; }
+.chat-examples { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+.chat-examples .secondary { font-size: 12px; min-height: 30px; }
+.inline-email { max-width: 530px; margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .empty { padding: clamp(22px, 8vh, 70px) 0 20px; }
 .empty h2 { font-size: 24px; line-height: 1.25; font-weight: 650; letter-spacing: -.025em; }
 .empty p { color: var(--muted); margin-top: 6px; }
