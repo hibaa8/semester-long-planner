@@ -155,7 +155,19 @@ input[type="file"]::file-selector-button {
 .notes { margin: 7px 0; font-size: 13px; }
 .notes summary { font-weight: 600; }
 .notes ul { margin: 4px 0 8px; padding-left: 20px; }
-.select, .citation { display: inline-block; margin: 6px 0; }
+.select { display: inline-block; margin: 6px 0; }
+.chat-sources { color: var(--muted); }
+.chat-sources li { margin: 3px 0; }
+.course-suggestions { display: grid; gap: 10px; margin: 12px 0; }
+.course-suggestions h3, .course-option h4 { margin: 0; font-size: 14px; }
+.course-option { padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; }
+.course-option header > span { color: var(--muted); font-size: 12px; }
+.course-option dl { display: grid; gap: 2px; margin: 10px 0; }
+.course-option dt { font-weight: 600; }
+.course-option dd { margin: 0 0 7px; }
+.course-option dd p { margin: 2px 0 0; }
+.course-option dd ul { list-style: none; padding: 0; margin: 0; }
+.course-option-links { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; }
 
 .trace { margin-top: 8px; border-top: 1px solid var(--line); padding: 7px 0; }
 .trace > summary { color: var(--muted); font-weight: 600; font-size: 12px; }

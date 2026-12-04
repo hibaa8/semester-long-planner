@@ -445,6 +445,67 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
 
 const criterionNames = { calendar: 'Calendar fit', workload: 'Workload', degree_fit: 'Degree progression', preferences: 'Student preferences' };
 const meetingFormat = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
+const classTime = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
+const classDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'America/New_York' });
+
+function SourceLinks({ sources = [] }) {
+  const unique = new Map();
+  for (const source of sources) {
+    if (/^https?:\/\//i.test(source.url || '') && !unique.has(source.url)) unique.set(source.url, source);
+  }
+  if (!unique.size) return null;
+  return <details className="notes chat-sources">
+    <summary>Sources ({unique.size})</summary>
+    <ul>{[...unique.values()].map(source => <li key={source.url}>
+      <a href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+    </li>)}</ul>
+  </details>;
+}
+
+function CourseSuggestions({ suggestions }) {
+  if (!suggestions?.length) return null;
+  return <section className="course-suggestions" aria-label="Courses that fit">
+    <h3>Open sections that fit</h3>
+    {suggestions.map(({ sections, review_summary, review_source }) => {
+      const [course] = sections;
+      return <article className="course-option" key={course.id}>
+        <header><h4>{course.title}</h4><span>{course.course_id} · {course.credits} credits</span></header>
+        <dl>
+          <dt>What you’ll learn</dt>
+          <dd>{course.description || 'The catalog has no published description.'}</dd>
+          <dt>Meeting times · New York</dt>
+          <dd>
+            <ul>{sections.map(section => {
+              const meetings = [...section.meetings].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
+              const slots = [...new Set(meetings.map(({ start, end }) =>
+                `${meetingFormat.format(new Date(start))}–${classTime.format(new Date(end))}`
+              ))];
+              const first = classDate.format(new Date(meetings[0].start));
+              const last = classDate.format(new Date(meetings.at(-1).start));
+              return <li key={section.id}>
+                {section !== course && <span>{section.source.title} · </span>}
+                {slots.join(' · ')} <span className="muted">({first}{first !== last ? `–${last}` : ''})</span>
+              </li>;
+            })}</ul>
+          </dd>
+          <dt>Instructor and student reviews</dt>
+          <dd><strong>{course.instructor || 'Instructor pending'}</strong>
+            <p>{review_summary || 'No CULPA reviews matched this course and instructor.'}</p>
+          </dd>
+        </dl>
+        <div className="course-option-links">
+          {sections.filter(section => /^https?:\/\//i.test(section.source.url || '')).map(section => (
+            <a key={section.id} href={section.source.url} target="_blank" rel="noreferrer">
+              {section === course ? 'Course directory' : section.source.title}
+            </a>
+          ))}
+          {/^https?:\/\//i.test(review_source?.url || '') &&
+            <a href={review_source.url} target="_blank" rel="noreferrer">CULPA reviews</a>}
+        </div>
+      </article>;
+    })}
+  </section>;
+}
 
 function CandidateColumn({ title, candidate }) {
   return <div className="comparison-column">
@@ -823,14 +884,13 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       </p>}
                     </>}
                     {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
-                    {turn.result.citations?.map(s => s.url && /^https?:\/\//i.test(s.url)
-                      ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
+                    <CourseSuggestions suggestions={turn.result.course_suggestions} />
+                    <SourceLinks sources={turn.result.citations} />
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
                 {turn.followUp && <section className="chat-follow-up" aria-label="Professor follow-up">
                   <p>{turn.followUp.message}</p>
-                  {turn.followUp.citations.map(s => s.url && /^https?:\/\//i.test(s.url)
-                    ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
+                  <SourceLinks sources={turn.followUp.citations} />
                 </section>}
                 {turn.runId && <Trace runId={turn.runId} />}
               </div>
