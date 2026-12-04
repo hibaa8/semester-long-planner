@@ -107,6 +107,13 @@ class ComparisonTests(TestCase):
             reference = self.client.get("/v1/comparison/reference").json()
             self.assertIn("| Case | Program |", reference["benchmark"])
             self.assertEqual(len(reference["cases"]), 20)
+            first = reference["cases"][0]
+            self.assertEqual((first["year"], first["major"], first["school"]),
+                             (1, "Computer Science", "Columbia Engineering (SEAS)"))
+            self.assertIn("Interests: discrete mathematics", first["preferences"])
+            self.assertIn("12–16 credits", first["preferences"])
+            self.assertNotIn("original", first)
+            self.assertIn("No classes before 9:00 AM", reference["cases"][3]["preferences"])
             self.assertTrue(reference["cases"][0]["planner"][0]["title"])
             self.assertTrue(reference["cases"][0]["judgment"]["primary"]["marks"]["calendar"]["reason"])
             self.assertEqual(self.client.post(route + "/evaluate").status_code, 409)
