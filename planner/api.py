@@ -659,7 +659,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 for body, saved in store.for_owner("messages", user, limit=25)]
 
     def baseline_key(record):
-        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:course-codes-v1"
+        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:profile-v1"
 
     @api.post("/v1/plans/{plan_id}/one-shot")
     async def one_shot(plan_id: UUID, user: Student):

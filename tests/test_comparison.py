@@ -38,7 +38,14 @@ class ComparisonTests(TestCase):
         self.assertEqual(run.await_count, 2)
         sleep.assert_awaited_once_with(1)
         self.assertEqual(result.candidate.sections[0].id, "DEMO-CS1-A")
-        self.assertEqual(run.await_args.args[-1], {"year": 3, "completed_courses": ["DEMO-CS3"]})
+        payload = run.await_args.args[-1]
+        self.assertEqual(set(payload), {"target_term", "profile"})
+        self.assertEqual(payload["profile"]["completed_courses"], ["DEMO-CS3"])
+        self.assertEqual(payload["profile"]["school"], "Columbia Engineering")
+        self.assertEqual(payload["profile"]["major"], "SEAS-CS-BS")
+        self.assertEqual(payload["profile"]["major_name"], "Computer Science")
+        self.assertEqual(payload["profile"]["year"], 3)
+        self.assertNotIn("google_calendar_ids", str(payload))
 
     def test_one_shot_timeout_returns_a_useful_error(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -69,7 +76,7 @@ class ComparisonTests(TestCase):
         self.assertEqual(second.json()["validation_errors"], [])
         self.assertEqual(third.json(), second.json())
         self.assertEqual(run.await_count, 2)
-        self.assertEqual(run.await_args_list[0].args[-1], {"year": 3, "completed_courses": []})
+        self.assertEqual(set(run.await_args_list[0].args[-1]), {"target_term", "profile"})
 
     def test_one_shot_and_evaluation_do_not_query_connected_calendar(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -217,7 +224,7 @@ class ComparisonTests(TestCase):
         self.assertEqual(self.client.post(route + "/evaluate").status_code, 404)
         self.assertEqual(self.client.get("/v1/comparison/history").json(), [])
 
-    def test_one_shot_uses_only_year_and_completed_courses_and_saved_searches_are_private(self):
+    def test_one_shot_uses_profile_without_calendar_and_saved_searches_are_private(self):
         created = self.client.post("/v1/chat/messages", json={"message": "Plan my schedule",
                                    "client_message_id": str(uuid4()), "plan_input": request().model_dump(mode="json")})
         plan_id = created.json()["result"]["plan_id"]
@@ -225,7 +232,14 @@ class ComparisonTests(TestCase):
         choice = OneShotChoice(course_codes=[], rationale="Fixture proposal")
         with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice) as run:
             self.assertEqual(self.client.post(route + "/one-shot").status_code, 200)
-            self.assertEqual(run.await_args.args[-1], {"year": 3, "completed_courses": []})
+            payload = run.await_args.args[-1]
+            self.assertEqual(payload["profile"]["school"], "Columbia Engineering")
+            self.assertEqual(payload["profile"]["major"], "SEAS-CS-BS")
+            self.assertEqual(payload["profile"]["major_name"], "Computer Science")
+            self.assertEqual(payload["profile"]["year"], 3)
+            self.assertEqual(payload["profile"]["completed_courses"], [])
+            self.assertEqual(payload["target_term"], "2027-spring")
+            self.assertNotIn("google_calendar_ids", str(payload))
             run.assert_awaited_once()
         self.assertEqual(self.client.get("/v1/chat/searches").json()[0]["query"], "Plan my schedule")
         self.owner = uuid4()
