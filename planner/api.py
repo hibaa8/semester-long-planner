@@ -27,7 +27,7 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import contextual_guidance, public_question, search_public
-from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, EMAIL_DRAFT, FRESH_PLAN,
+from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION, COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN,
                    INSTRUCTOR_OPINION, INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
@@ -41,7 +41,7 @@ from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, prepare_draft, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
+    Blocked, ChatInput, ChatResult, EmailApproval, EmailContent, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
@@ -276,7 +276,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         store.delete("calendar_connections", user, "calendar_write")
         return {"connected": False}
 
-    def calendar_preview(user, plan_id):
+    def previously_dropped_sections(user, record):
+        if not record or not record.selected or record.selected.demo:
+            return []
+        excluded = set(record.inputs.profile.excluded_courses)
+        kept = {section.course_id for section in record.selected.recommended.candidate.sections}
+        if not excluded - kept:
+            return []
+        return [
+            section
+            for earlier in store.for_owner("plans", user)
+            if earlier.selected and not earlier.selected.demo and earlier.inputs.term == record.inputs.term
+            for section in earlier.selected.recommended.candidate.sections
+            if section.course_id in excluded - kept
+        ]
+
+    def calendar_preview(user, plan_id, remove_course=None):
         record = store.get("plans", user, plan_id)
         selected = record.selected if record else None
         if record is None and cloud_students and catalog:
@@ -290,32 +305,35 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         removals = {}
         active = selected_plan_for(user) if record and record.inputs.profile.excluded_courses else None
         if active and active.selected.plan_id == plan_id:
-            excluded = set(record.inputs.profile.excluded_courses)
-            kept = {section.course_id for section in selected.recommended.candidate.sections}
-            for earlier in store.for_owner("plans", user):
-                if earlier.selected and not earlier.selected.demo and earlier.inputs.term == record.inputs.term:
-                    sections = [section for section in earlier.selected.recommended.candidate.sections
-                                if section.course_id in excluded - kept]
-                    removals.update((event["id"], event) for event in section_events(user, sections))
+            sections = [section for section in previously_dropped_sections(user, active)
+                        if not remove_course or section.course_id == remove_course]
+            removals.update((event["id"], event) for event in section_events(user, sections))
+        if remove_course:
+            if not removals:
+                raise HTTPException(409, "No exported meetings were found in the planner’s history for that dropped course.")
+            events = []
         if removals:
             digest = sha256(json.dumps({"add": events, "remove": removals}, sort_keys=True).encode()).hexdigest()
         return events, list(removals.values()), digest
 
     @api.get("/v1/plans/{plan_id}/calendar-export")
-    async def preview_calendar(plan_id: UUID, user: Student):
-        events, removals, digest = calendar_preview(user, plan_id)
+    async def preview_calendar(plan_id: UUID, user: Student, remove_course: Annotated[str | None, Query(max_length=30)] = None):
+        events, removals, digest = calendar_preview(user, plan_id, remove_course)
         return {"events": events, "removals": removals, "approval_digest": digest, "calendar": "primary",
                 "connected": bool(store.get("calendar_connections", user, "calendar_write"))}
 
     @api.post("/v1/plans/{plan_id}/calendar-export")
-    async def export_calendar(plan_id: UUID, body: EmailApproval, user: Student):
-        events, removals, digest = calendar_preview(user, plan_id)
+    async def export_calendar(plan_id: UUID, body: EmailApproval, user: Student,
+                              remove_course: Annotated[str | None, Query(max_length=30)] = None):
+        events, removals, digest = calendar_preview(user, plan_id, remove_course)
         if identity in api.dependency_overrides and not cloud_students:
             raise HTTPException(403, "Calendar writes require normal sign-in.")
         if not compare_digest(body.approval_digest, digest):
             raise HTTPException(409, "The schedule changed. Review the current meeting list.")
         try:
-            report = await add_schedule_events(calendar_write, user, events)
+            report = await add_schedule_events(calendar_write, user, events) if events else {
+                "added": 0, "already_added": 0, "failed": 0,
+            }
             if removals:
                 results = await remove_schedule_events(calendar_write, user, removals)
                 report.update(removed=list(results.values()).count("removed"),
@@ -1122,6 +1140,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         query = body.message
         if named_question:
             query = re.sub(r"\b(?:also|and)\s*$", "", query[:named_question.start()].strip(), flags=re.I).strip(" .?!,;")
+        compound_drop = False
+        if inputs is None and EMAIL_DRAFT.search(query) and DROP_WITH_EMAIL.match(query):
+            drop_clause = re.split(
+                r"[.!?\n]|\band\s+(?=(?:then|can you|could you|please|remove|delete|update|write|draft|compose)\b)",
+                query, maxsplit=1, flags=re.I,
+            )[0]
+            if not re.search(r"\b(?:calendar|e-?mail)\b", drop_clause, re.I):
+                query = drop_clause
+                compound_drop = True
         new_schedule = bool(inputs is None and NEW_PLAN.search(query.casefold()))
         course_instructor_question = COURSE_INSTRUCTOR_OPINION.search(query) if inputs is None else None
         suggesting_courses = bool(inputs is None and not course_instructor_question
@@ -1151,6 +1178,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
+        email_section = None
+        already_dropped = False
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
                 if dropping:
@@ -1162,6 +1191,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["has_schedule_context"] = recent is not None
             current = (recent.selected or recent.result) if recent else None
             local_changes = local_schedule_changes(query, current.recommended.candidate if current else None)
+            if compound_drop and recent and recent.selected:
+                sections = current.recommended.candidate.sections
+                matches = mentioned_courses(query, sections)
+                if not matches and requested_term(query) in (None, recent.inputs.term):
+                    sections = previously_dropped_sections(user, recent)
+                    matches = mentioned_courses(query, sections)
+                    already_dropped = len(matches) == 1
+                if len(matches) == 1:
+                    email_section = next(s for s in sections if s.credits and s.course_id in matches)
             swap = COURSE_SWAP.search(query) if current and not read_action else None
             if swap and swap[0].casefold().startswith("change") and not (
                 local_changes.get("excluded_courses") or re.search(r"\bone (?:class|course)\b", swap[1], re.I)
@@ -1217,6 +1255,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 details["term"] = term
         elif swap and "excluded_courses" not in updates:
             outcome = Message(message="Which class should I replace? Give me its course code, and I’ll keep the other sections fixed.")
+        elif already_dropped and intent.action != "unsupported":
+            outcome = Message(
+                message=f"{email_section.course_id} is already out of your saved schedule. Review the Calendar removal for that course below.",
+                calendar_plan_id=recent.selected.plan_id, calendar_remove_course=email_section.course_id,
+            )
         elif dropping and not (intent and intent.action == "unsupported") and not (
             revision and len(set(updates.get("excluded_courses", [])) &
                              {s.course_id for s in current_recommendation.recommended.candidate.sections if s.credits}) == 1
@@ -1475,6 +1518,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 outcome = review_answer
             else:
                 follow_up = review_answer
+        if email_section and not guest_mode and intent.action != "unsupported":
+            instructor = email_section.instructor
+            surname = (instructor.split(",", 1)[0].strip().title() if instructor and "," in instructor
+                       else (normalized_name(instructor).split() or [""])[-1].title() if instructor else "")
+            greeting = f"Hello Professor {surname}," if surname else "Hello Professor,"
+            action = "I’ve dropped" if already_dropped else "I plan to drop"
+            follow_up = Message(
+                message="Here’s an example you can edit. Enter your professor’s email address and review the draft before sending.",
+                show_email_composer=True,
+                email_example=EmailContent(
+                    subject=f"Dropping {email_section.course_id}",
+                    body=(f"{greeting}\n\nI’m writing to let you know that {action} {email_section.course_id} "
+                          f"({email_section.title}) this semester. Thank you for your time and for teaching the course.\n\n"
+                          "Best,\n[Your name]"),
+                ),
+            )
 
         with store.transaction():
             earlier = store.get("messages", user, body.client_message_id)

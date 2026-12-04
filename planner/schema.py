@@ -252,6 +252,11 @@ class CourseSuggestion(StrictModel):
     review_source: Citation | None = None
 
 
+class EmailContent(StrictModel):
+    subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
+    body: str = Field(min_length=1, max_length=4000)
+
+
 class Message(StrictModel):
     type: Literal["message"] = "message"
     message: str
@@ -259,7 +264,9 @@ class Message(StrictModel):
     course_suggestions: list[CourseSuggestion] = Field(default_factory=list)
     email_draft_id: UUID | None = None
     show_email_composer: bool = False
+    email_example: EmailContent | None = None
     calendar_plan_id: UUID | None = None
+    calendar_remove_course: str | None = None
     show_saved_schedule: bool = False
 
 
@@ -319,11 +326,6 @@ class SemesterUpdate(StrictModel):
     event: SemesterEvent
     conflicting_section_ids: list[str]
     message: str
-
-
-class EmailContent(StrictModel):
-    subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
-    body: str = Field(min_length=1, max_length=4000)
 
 
 class EmailRequest(StrictModel):

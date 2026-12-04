@@ -30,6 +30,9 @@ CALENDAR_EXPORT = re.compile(
     r"|\bupdate (?:my (?:google )?|(?:the )?google )(?:calendar|calendaer)\b", re.I,
 )
 DROP_ACTION = re.compile(r"\b(?:drop|remove|delete)\b", re.I)
+DROP_WITH_EMAIL = re.compile(
+    r"^\s*(?:(?:i (?:want|need|would like) to|could you|can you|please)\s+)?drop\s+[^.!?]+", re.I,
+)
 EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
 REGISTRATION_QUESTION = re.compile(
     r"\b(?:registration(?:\s+(?:end|start|dates?|deadline|appointment)\w*)?|register|change of program|add/drop|add drop|last day to add|add deadline)\b",

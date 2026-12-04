@@ -240,7 +240,7 @@ class Google(unittest.TestCase):
         snapshot = demo_snapshot().model_copy(update={"demo": False})
         kept = [snapshot.sections[i] for i in (1, 2, 5, 6)]
         dropped = snapshot.sections[7].model_copy(update={
-            "course_id": "MATH UN2015", "title": "Linear Algebra & Probability",
+            "course_id": "MATH UN2015", "title": "Linear Algebra & Probability", "instructor": "BOTTA, TOMMASO M",
         })
         snapshot.sections[7] = dropped
         inputs = plan_request()
@@ -262,13 +262,23 @@ class Google(unittest.TestCase):
         app.state.store.put("calendar_connections", owner, "calendar_write", {"refresh_token": "mock"})
         expected = section_events(owner, [dropped])
         client = TestClient(app)
+        query = ("I want to drop linear algebra and probability. "
+                 "Can you remove it from my Google Calendar and write an email to my professor?")
         with patch("planner.api.remove_schedule_events", new_callable=AsyncMock, return_value={}) as remove, \
+             patch("planner.api.add_schedule_events", new_callable=AsyncMock) as add, \
              patch("planner.api.GoogleCalendar.busy", new_callable=AsyncMock) as busy:
             response = client.post("/v1/chat/messages", json={
-                "message": "I want to drop linear algebra and probability.", "client_message_id": str(uuid4()),
+                "message": query, "client_message_id": str(uuid4()),
             })
+            self.assertEqual(response.status_code, 200, response.text)
             proposal = response.json()["result"]
             self.assertEqual(proposal["type"], "schedule_result", proposal)
+            follow_up = response.json()["follow_up"]
+            self.assertTrue(follow_up["show_email_composer"])
+            self.assertEqual(follow_up["email_example"]["subject"], "Dropping MATH UN2015")
+            self.assertIn("Hello Professor Botta", follow_up["email_example"]["body"])
+            self.assertIn("I plan to drop", follow_up["email_example"]["body"])
+            self.assertEqual(app.state.store.for_owner("email_drafts", owner), [])
             self.assertEqual({s["id"] for s in proposal["recommended"]["candidate"]["sections"]}, {s.id for s in kept})
             self.assertEqual(client.get("/v1/plans/selected").json()["plan"]["plan_id"], str(selected.plan_id))
             remove.assert_not_awaited()
@@ -295,6 +305,21 @@ class Google(unittest.TestCase):
             self.assertEqual(preview["removals"], expected)
             self.assertEqual(preview["events"], section_events(owner, kept))
             self.assertEqual(remove.await_count, 2)
+
+            repeat = client.post("/v1/chat/messages", json={"message": query, "client_message_id": str(uuid4())}).json()
+            self.assertEqual(repeat["result"]["calendar_remove_course"], dropped.course_id)
+            self.assertIn("I’ve dropped", repeat["follow_up"]["email_example"]["body"])
+            route = f"/v1/plans/{proposal['plan_id']}/calendar-export"
+            params = {"remove_course": dropped.course_id}
+            targeted = client.get(route, params=params).json()
+            self.assertEqual(targeted["events"], [])
+            self.assertEqual(targeted["removals"], expected)
+            self.assertEqual(client.get(route, params={"remove_course": kept[0].course_id}).status_code, 409)
+            self.assertEqual(remove.await_count, 2)
+            result = client.post(route, params=params, json={"approval_digest": targeted["approval_digest"]})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["removed"], len(expected))
+            add.assert_not_awaited()
 
     def test_calendar_cleanup_preserves_edited_events_and_uses_an_etag(self):
         owner = uuid4()
