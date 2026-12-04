@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 
 from agents import Agent, RunConfig, Runner
 from openai import APIConnectionError, APITimeoutError
+from pydantic import Field
 
 from .config import DEFAULT_MODEL
 from .course_load import count_courses
@@ -173,19 +174,19 @@ def local_schedule_changes(message, candidate=None):
 
 class ChatIntent(StrictModel):
     action: Literal["planning", "revise", "policy", "semester", "unsupported"]
-    policy_ids: list[str]
-    major: str | None
-    term: str | None
-    graduation_term: str | None
-    year: int | None
-    completed_courses: list[str] | None
-    min_credits: float | None
-    max_credits: float | None
-    interests: list[str] | None
-    goals: list[str] | None
-    preferred_courses: list[str] | None
-    preferred_instructors: list[str] | None
-    preferred_teaching_styles: list[str] | None
+    policy_ids: list[str] = Field(default_factory=list)
+    major: str | None = None
+    term: str | None = None
+    graduation_term: str | None = None
+    year: int | None = None
+    completed_courses: list[str] | None = None
+    min_credits: float | None = None
+    max_credits: float | None = None
+    interests: list[str] | None = None
+    goals: list[str] | None = None
+    preferred_courses: list[str] | None = None
+    preferred_instructors: list[str] | None = None
+    preferred_teaching_styles: list[str] | None = None
     excluded_courses: list[str] | None = None
     excluded_instructors: list[str] | None = None
     course_count: int | None = None
@@ -340,19 +341,21 @@ class ChatRouter:
 
     async def classify(self, message: str, snapshot: TermSnapshot, draft: dict, *,
                        has_selected_plan: bool = False) -> ChatIntent:
-        with span("agent", "Planner Triage and Preferences", mode="openai" if self.model else "offline",
+        query = message.casefold()
+        history = stated_course_history(message, awaiting_history=True) if draft.get("term") and "completed_courses" not in draft else None
+        bare_history = history is not None and stated_course_history(message, awaiting_history=False) is None
+        use_model = self.model and not (NEW_PLAN.fullmatch(query.strip(" .!?")) or bare_history)
+        with span("agent", "Planner Triage and Preferences", mode="openai" if use_model else "offline",
                   context={
                       "has_selected_plan": has_selected_plan,
                       "draft_fields_present": sorted(draft),
                       "policy_ids": [record.source.id for record in snapshot.policies],
                   }) as decision:
-            if self.model:
+            if use_model:
                 intent = await self._classify(message, snapshot, draft, has_selected_plan)
             else:
                 with span("skill", "Route by local keywords"):
                     intent = self._offline_intent(message, snapshot, draft, has_selected_plan)
-            query = message.casefold()
-            history = stated_course_history(message, awaiting_history=True) if draft.get("term") and "completed_courses" not in draft else None
             # An existing-schedule request should not enter intake, even if the model
             # mistakes a mention of a course or schedule for a new planning request.
             if intent.action == "unsupported":

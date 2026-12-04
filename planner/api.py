@@ -23,8 +23,9 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
-from .chat import (ANOTHER_SCHEDULE, DIVERSIFY_SCHEDULE, FRESH_PLAN, REVISION_FIELDS, REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake,
-                   SemesterAgent, local_schedule_changes, requested_term)
+from .chat import (ANOTHER_SCHEDULE, DIVERSIFY_SCHEDULE, FRESH_PLAN, NEW_PLAN, REVISION_FIELDS,
+                   REVISION_LIST_FIELDS, UNSPECIFIED_TERM, ChatRouter, PreferencesIntake, SemesterAgent,
+                   local_schedule_changes, requested_term, stated_course_history)
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
@@ -829,11 +830,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                                has_selected_plan=recent is not None)
             except Exception as exc:
                 logger.warning("Chat classification unavailable (%s)", type(exc).__name__)
-                if not current or not (local_changes or ANOTHER_SCHEDULE.search(body.message)
-                                       or DIVERSIFY_SCHEDULE.search(body.message)):
+                intake_reply = conversation.draft and "completed_courses" not in conversation.draft and (
+                    stated_course_history(body.message, awaiting_history=True) is not None
+                )
+                known_revision = current and (local_changes or ANOTHER_SCHEDULE.search(body.message)
+                                              or DIVERSIFY_SCHEDULE.search(body.message))
+                if not (NEW_PLAN.search(body.message.casefold()) or intake_reply or known_revision):
                     raise HTTPException(503, "Chat is temporarily unavailable. Check the run trace and try again.") from exc
-                intent = await ChatRouter(model="").classify(body.message, snapshot, conversation.draft,
-                                                             has_selected_plan=True)
+                with span("skill", "Fall back to local chat routing"):
+                    intent = await ChatRouter(model="").classify(body.message, snapshot, conversation.draft,
+                                                                 has_selected_plan=recent is not None)
             if intent.action in {"planning", "revise"}:
                 updates = intent.model_dump(include=set(REVISION_FIELDS), exclude_none=True)
                 for field, value in local_changes.items():

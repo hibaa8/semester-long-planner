@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
-from planner.chat import ChatRouter
+from planner.chat import ChatIntent, ChatRouter
 from planner.fixture import demo_snapshot
 from planner.schema import Candidate, Citation, PlanInput, Requirement, Review, ScheduleResult
 from planner.workflow import EvaluationAgent, PlanningWorkflow, TeacherAgent, requirement_assignment
@@ -112,6 +112,30 @@ class Api(unittest.TestCase):
     def test_missing_session_fails_closed(self):
         response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
         self.assertEqual(response.status_code, 401)
+
+    def test_planning_still_works_when_model_classification_is_invalid(self):
+        router = ChatRouter(model="test-model")
+        app = create_app(router=router)
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        client = TestClient(app)
+
+        def send(message):
+            return client.post("/v1/chat/messages", json={"message": message, "client_message_id": str(uuid4())})
+
+        async def invalid_output(*args):
+            return ChatIntent.model_validate({"action": "invalid"})
+
+        with patch.object(router, "_classify", new=AsyncMock(side_effect=invalid_output)) as classify:
+            bare = send("Plan my schedule")
+            self.assertEqual(bare.status_code, 200)
+            self.assertEqual(bare.json()["result"]["type"], "needs_input")
+            classify.assert_not_awaited()
+            detailed = send("Plan my schedule for Spring 2027. I'm a sophomore studying CS.")
+            self.assertEqual(detailed.status_code, 200)
+            self.assertEqual(detailed.json()["result"]["fields"], ["completed_courses", "graduation_term"])
+            classify.assert_awaited_once()
+        self.assertIsNone(ChatIntent.model_validate({"action": "planning"}).major)
 
     def test_live_selection_rejects_a_section_closed_since_the_plan_was_generated(self):
         snapshot = demo_snapshot().model_copy(update={"demo": False})
