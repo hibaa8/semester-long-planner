@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 from secrets import compare_digest, token_urlsafe
@@ -28,7 +29,7 @@ from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SWAP, DIVERSIFY_SCH
                    ChatRouter, PreferencesIntake, SemesterAgent, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term, stated_course_history)
 from .course_load import count_courses
-from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
+from .comparison import ComparisonRequest, ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, prepare_draft, send_approved
@@ -578,15 +579,34 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             benchmark = report.read_text(encoding="utf-8")
         except FileNotFoundError:
             benchmark = None
-        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark}
+        try:
+            cases = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            cases = []
+        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark, "cases": cases}
 
-    def baseline_key(record):
-        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}"
+    @api.get("/v1/comparison/history")
+    def comparison_history(user: Student, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        return store.for_owner("comparisons", user, limit=25)
+
+    @api.get("/v1/chat/searches")
+    def saved_searches(user: Student, response: Response):
+        response.headers["Cache-Control"] = "private, no-store"
+        return [{"id": saved.message_id, "query": body.message, "result_type": saved.result.type}
+                for body, saved in store.for_owner("messages", user, limit=25)]
+
+    def baseline_key(record, preference):
+        key = f"{record.result.plan_id}:{record.result.recommended.candidate.id}"
+        return f"{key}:{sha256(preference.encode()).hexdigest()}" if preference else key
 
     @api.post("/v1/plans/{plan_id}/one-shot")
-    async def one_shot(plan_id: UUID, user: Student):
+    async def one_shot(plan_id: UUID, user: Student, body: ComparisonRequest | None = None):
         record = plan_for(user, plan_id)
-        key = baseline_key(record)
+        preference = body.preference.strip() if body else ""
+        if preference:
+            check_request_scope(preference)
+        key = baseline_key(record, preference)
         existing = store.get("one_shots", user, key)
         if existing is not None:
             with span("tool", "Read saved One Shot proposal"):
@@ -595,7 +615,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(503, "Configure OpenAI to run One Shot.")
         try:
             effective = await inputs_with_availability(user, record.inputs)
-            proposal = await generate_one_shot(comparison_model, effective, record.snapshot, workflow)
+            proposal = await generate_one_shot(comparison_model, effective, record.snapshot, workflow, preference=preference)
         except Exception as exc:
             logger.warning("One Shot unavailable (%s)", type(exc).__name__)
             raise HTTPException(503, "One Shot is temporarily unavailable. Check the run trace.") from exc
@@ -606,9 +626,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return existing or proposal
 
     @api.post("/v1/plans/{plan_id}/evaluate")
-    async def evaluate(plan_id: UUID, user: Student):
+    async def evaluate(plan_id: UUID, user: Student, body: ComparisonRequest | None = None):
         record = plan_for(user, plan_id)
-        proposal = store.get("one_shots", user, baseline_key(record))
+        preference = body.preference.strip() if body else ""
+        proposal = store.get("one_shots", user, baseline_key(record, preference))
         if proposal is None:
             raise HTTPException(409, "Run One Shot before evaluating.")
         if not comparison_model:
@@ -637,6 +658,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             logger.warning("Schedule judge unavailable (%s)", type(exc).__name__)
             raise HTTPException(503, "Comparison is temporarily unavailable. Check the run trace.") from exc
         result.evidence["warnings"] = warnings
+        trace = active_trace.get()
+        evaluation_id = trace.run_id if trace else str(uuid4())
+        store.put("comparisons", user, evaluation_id, {
+            "id": evaluation_id, "date": datetime.now(timezone.utc).isoformat(), "term": record.inputs.term,
+            "preference": preference, "judgment": result.model_dump(mode="json"),
+            "planner": [{"course": s.course_id, "title": s.title} for s in primary.sections if s.credits],
+            "one_shot": [{"course": s.course_id, "title": s.title} for s in proposal.candidate.sections if s.credits],
+        })
         return result
 
     @api.post("/v1/plans/{plan_id}/repair")
@@ -1087,8 +1116,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 outcome = Message(message="You don’t have a saved schedule yet. Generate one and select it to make it your current schedule.")
                             else:
                                 schedule = saved.plan.recommended.candidate
-                                courses = ", ".join(s.course_id for s in schedule.sections if s.credits)
-                                outcome = Message(message=f"Your saved plan totals {schedule.credits:g} credits: {courses}.",
+                                courses = "\n".join(f"• {s.course_id} · {s.title}" for s in schedule.sections if s.credits)
+                                outcome = Message(message=f"Your saved plan totals {schedule.credits:g} credits.\n{courses}",
                                                   show_saved_schedule=True)
                         elif reviewing_professor:
                             outcome = await professor_reviews(body.message, current_plan, conversation)

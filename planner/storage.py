@@ -46,6 +46,7 @@ class SQLiteStore:
         "plans": TypeAdapter(PlanRecord),
         "active_plan": TypeAdapter(UUID),
         "one_shots": TypeAdapter(OneShotResult),
+        "comparisons": TypeAdapter(dict),
         "profiles": TypeAdapter(ProfileSettings),
         "conversations": TypeAdapter(Conversation),
         "messages": TypeAdapter(tuple[ChatInput, ChatResult]),

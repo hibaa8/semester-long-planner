@@ -45,6 +45,10 @@ class OneShotResult(StrictModel):
     validation_errors: list[str]
 
 
+class ComparisonRequest(StrictModel):
+    preference: str = Field(default="", max_length=300)
+
+
 class Mark(StrictModel):
     score: int = Field(ge=1, le=10)
     reason: str = Field(min_length=1, max_length=600)
@@ -147,13 +151,15 @@ async def _run(name, model, instructions, schema, payload):
 
 
 async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=None, section_limit=BASELINE_LIMIT,
-                            workload_reviews=None):
+                            workload_reviews=None, preference=""):
     if section_pool is None:
         section_pool = snapshot.sections if snapshot.demo else eligible_sections(snapshot.sections, inputs)
     eligible = sorted(section_pool,
                       key=lambda section: (section.course_id, section.id))
     offered = eligible[:section_limit]
     payload = preferences_context(inputs, snapshot)
+    if preference:
+        payload["optional_student_preference"] = preference
     payload["sections"] = [public_section(s) for s in offered]
     payload["section_pool_truncated"] = len(offered) < len(eligible)
     if workload_reviews is not None:
@@ -162,7 +168,10 @@ async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=N
             {"section": review.section_id, "heavy": review.heavy, "summary": review.workload}
             for review in workload_reviews if review.section_id in offered_ids and review.heavy is not None
         ]
-    choice = await _run("One Shot Agent", model, ONE_SHOT_PROMPT, OneShotChoice, payload)
+    prompt = ONE_SHOT_PROMPT
+    if preference:
+        prompt += " Consider optional_student_preference as a soft scheduling preference within the existing constraints."
+    choice = await _run("One Shot Agent", model, prompt, OneShotChoice, payload)
     by_id = {s.id: s for s in offered}
     sections = [by_id[id_] for id_ in dict.fromkeys(choice.section_ids) if id_ in by_id]
     data = ",".join(sorted(choice.section_ids))
