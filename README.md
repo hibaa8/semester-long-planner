@@ -63,21 +63,20 @@ flowchart TD
     Teacher --> Rank["Evaluation Agent<br/>Rank and explain viable schedules"]
     Rank --> Proposal["Draft recommendation and alternatives<br/>Student selects a schedule explicitly"]
 
-    Triage -->|"Follow-up to a schedule suggestion"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
+    Triage -->|"Schedule follow-up or general course question"| Assistant["Course Assistant<br/>Read saved schedule, profile, policies and reviews"]
+    Assistant -->|"Explicit request to change a schedule"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
     Recheck --> Match{"Does a valid candidate fit?"}
     Match -->|"Yes · reuse it"| Teacher
     Match -->|"No · run the full pipeline"| Pref
 
-    Triage -->|"Manage classes during the semester"| Semester["Semester Assistant<br/>Read schedule, deadlines, policies and saved items"]
-    Semester --> Guidance["Answer the question or prepare a draft action"]
-    Semester -.->|"Section change or conflict via repair"| Pref
+    Assistant -->|"Question or approved integration preview"| Guidance["Answer with saved context, CULPA or public Columbia sources"]
 ```
 
 - **React frontend** in `frontend/` provides chat, profile and transcript intake, schedule results, trace inspection, and the side-by-side comparison.
 - **FastAPI backend** in `planner/api.py` validates requests, scopes student records to the session, and orchestrates planning and follow-ups.
 - **New schedule requests** use the full planning pipeline. The Validator checks prerequisites, credits, and conflicts. The Teacher Agent attaches evidence to all valid candidates, then Evaluation ranks them.
-- **Follow-ups on a suggestion** such as “I want to add another course” start with saved candidates. If none fit the updated request, Triage sends the updated inputs through the full pipeline. The revised recommendation is a draft.
-- **In-semester requests** go to the Semester Assistant for current classes, deadlines, workload, and policies. A repair of a selected schedule can run the planner again. Applying a repair or exporting calendar events requires student approval.
+- **The Course Assistant** handles semester questions and follow-ups using the saved schedule, profile, and planning evidence. It can look up matched CULPA reviews and search public Columbia sites for facts the planner lacks.
+- **Explicit changes** such as “add another class” go through the Course Assistant to the Validator. If existing candidates cannot satisfy the request, the scheduling workflow can search again. Proposals, email sends, and Calendar exports require student approval.
 - **Data and evidence** come from the Columbia Bulletin, Course Directory, stored catalog snapshots when needed, and CULPA. **One Shot** generates a separate proposal, and the **Blind Judge** compares the two schedules against the same rubric after validation.
 
 See [system architecture, database schema, and guardrails](docs/planner-system.md) and the [20-profile evaluation](docs/columbia-evaluation-degree-fit.md).
