@@ -227,7 +227,7 @@ function CalendarCleanup({ plan, onUpdate }) {
   </div>;
 }
 
-function Schedule({ result, calendarEnabled, onSelect, comparable, selected = false, revision = 0,
+function Schedule({ result, calendarEnabled, onSelect, onSkip, comparable, selected = false, revision = 0,
   allowReplacement = false, repair = false, onRefresh }) {
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
@@ -268,10 +268,40 @@ function Schedule({ result, calendarEnabled, onSelect, comparable, selected = fa
     {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
     {!selected && <button className="secondary select" type="button" disabled={saving}
       onClick={() => select(candidate.id)}>{saving ? 'Selecting…' : 'Select schedule'}</button>}
+    {onSkip && <button className="text-button schedule-skip" type="button" disabled={saving} onClick={onSkip}>Skip schedule</button>}
     {comparable && <a className="comparison-link" href="#one-shot">Compare with One Shot</a>}
     {selected && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
     {notice && <p role="status">{notice}</p>}
   </>;
+}
+
+function ChatScheduleSummary({ candidate, previous, selected, isCurrent, onViewCurrent, onReview }) {
+  const courses = candidate.sections.filter(section => section.credits > 0);
+  const earlier = previous?.sections.filter(section => section.credits > 0) || [];
+  const earlierCodes = new Set(earlier.map(section => section.course_id));
+  const currentCodes = new Set(courses.map(section => section.course_id));
+  const removed = earlier.filter(section => !currentCodes.has(section.course_id));
+  const sectionIds = (schedule, code) => schedule.sections.filter(section => section.course_id === code)
+    .map(section => section.id).sort().join(',');
+
+  return <section className="chat-schedule-summary" aria-label={selected ? 'Selected schedule summary' : 'Skipped schedule summary'}>
+    <h3>{selected ? 'Schedule selected' : 'Schedule skipped'} <span className="muted">· {candidate.credits} credits</span></h3>
+    {!selected && previous && <p>Your saved schedule stayed the same.</p>}
+    {removed.length > 0 && <p><strong>{selected ? 'Removed' : 'Proposed removals'}</strong>{' '}
+      {removed.map(section => `${section.course_id} · ${section.title}`).join(', ')}
+    </p>}
+    <ul>{courses.map(section => {
+      const code = section.course_id;
+      const change = previous && (!earlierCodes.has(code)
+        ? (selected ? 'Added' : 'New in proposal')
+        : sectionIds(previous, code) !== sectionIds(candidate, code) ? 'Section change' : null);
+      return <li key={code}><strong>{code}</strong> · {section.title}
+        {change && <span className="muted"> ({change})</span>}
+      </li>;
+    })}</ul>
+    {isCurrent && <button type="button" className="text-button" onClick={onViewCurrent}>View current schedule</button>}
+    {onReview && <button type="button" className="text-button" onClick={onReview}>Review proposal</button>}
+  </section>;
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
@@ -829,7 +859,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       return;
     }
     const id = crypto.randomUUID();
-    setTurns(previous => [...previous, { id, message }]);
+    setTurns(previous => [...previous, { id, message, previousSchedule: selectedPlan?.plan.recommended.candidate }]);
     setPending(true);
     setInput('');
     try {
@@ -858,9 +888,20 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     requestAnimationFrame(() => composerInput.current?.focus());
   }
 
-  function showSelection(selection) {
+  function applySelection(selection) {
     setSelectedPlan(selection);
+    setTurns(previous => previous.map(turn => turn.result?.plan_id === selection.plan.plan_id
+      ? { ...turn, chosenSchedule: selection.plan.recommended.candidate, skipped: false }
+      : turn));
+  }
+
+  function showSelection(selection) {
+    applySelection(selection);
     setPage('schedule');
+  }
+
+  function skipSchedule(id, skipped) {
+    setTurns(previous => previous.map(turn => turn.id === id ? { ...turn, skipped } : turn));
   }
 
   return <div className="shell">
@@ -895,15 +936,21 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
               <h2>Plan your semester</h2>
               <p>Save your profile to build a schedule, or ask a question about the semester.</p>
               {selectedPlan && <p><button type="button" className="text-button" onClick={() => setPage('schedule')}>View your current schedule</button></p>}</div>}
-            {turns.map(turn => <article className="turn" key={turn.id}>
+            {turns.map(turn => {
+              const isCurrent = Boolean(turn.result?.plan_id && selectedPlan?.plan.plan_id === turn.result.plan_id);
+              const chosen = isCurrent ? selectedPlan.plan.recommended.candidate : turn.chosenSchedule;
+              return <article className="turn" key={turn.id}>
               <div className="user-message">{turn.message}</div>
               <div className="answer">
                 {turn.error && <p role="alert" className="error">{turn.error}</p>}
                 {turn.result?.type === 'schedule_result'
-                  ? (selectedPlan?.plan.plan_id === turn.result.plan_id
-                    ? <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>
+                  ? (chosen || turn.skipped
+                    ? <ChatScheduleSummary candidate={chosen || turn.result.recommended.candidate}
+                        previous={turn.previousSchedule} selected={Boolean(chosen)} isCurrent={isCurrent}
+                        onViewCurrent={() => setPage('schedule')}
+                        onReview={turn.skipped ? () => skipSchedule(turn.id, false) : null} />
                     : <Schedule result={turn.result} onSelect={showSelection}
-                        onRefresh={refreshSavedPlan}
+                        onRefresh={refreshSavedPlan} onSkip={() => skipSchedule(turn.id, true)}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
                     <p>{turn.result.message}</p>
@@ -929,7 +976,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                 </section>}
                 {turn.runId && <Trace runId={turn.runId} />}
               </div>
-            </article>)}
+            </article>;
+            })}
           </div>
           <form className="composer" onSubmit={event => { event.preventDefault(); send(input); }}>
             <input ref={composerInput} aria-label="Message" placeholder="Ask the semester planner…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
@@ -959,10 +1007,10 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         {selectedPlan && <div className="comparison-results">
           <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
             selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
-            calendarEnabled={calendarEnabled} onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} />
+            calendarEnabled={calendarEnabled} onSelect={applySelection} onRefresh={refreshSavedPlan} />
           {selectedPlan.pending_repair && <Schedule key={selectedPlan.pending_repair.recommended.candidate.id}
             result={selectedPlan.pending_repair} revision={selectedPlan.revision}
-            repair onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} />}
+            repair onSelect={applySelection} onRefresh={refreshSavedPlan} />}
         </div>}
         </section>}
         {page === 'evaluations' && <div className="evaluation-view">
