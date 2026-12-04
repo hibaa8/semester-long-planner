@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import httpx
 import psycopg2
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response, Security
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -162,12 +162,28 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         # Schedules selected before the active-plan pointer can still be restored.
         return next((plan for plan in store.for_owner("plans", user) if plan.selected), None)
 
+    def calendar_connected(user):
+        return (not guest_mode and calendar.configured()
+                and store.get("calendar_connections", user, calendar.service) is not None)
+
     async def inputs_with_availability(user, inputs):
+        # A student who connected Google Calendar gets their busy times used automatically,
+        # even when the plan comes from their saved profile or a chat request.
+        automatic = not inputs.google_calendar_ids and calendar_connected(user)
+        if automatic:
+            inputs = inputs.model_copy(update={"google_calendar_ids": ["primary"]})
         if not inputs.google_calendar_ids:
             return inputs
         if guest_mode:
             raise CalendarUnavailable("Google Calendar connections are unavailable in guest mode.")
-        blocks = await calendar.busy(user, inputs.term, list(dict.fromkeys(inputs.google_calendar_ids)))
+        try:
+            blocks = await calendar.busy(user, inputs.term, list(dict.fromkeys(inputs.google_calendar_ids)))
+        except CalendarUnavailable:
+            if not automatic:
+                raise
+            # Don't block planning if an automatic calendar read fails; plan without it.
+            logger.warning("Connected Google Calendar could not be read; planning without it.")
+            return inputs.model_copy(update={"google_calendar_ids": []})
         return inputs.model_copy(update={"busy_blocks": [*inputs.busy_blocks, *blocks]})
 
     async def build_plan(user, inputs):
@@ -199,6 +215,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 store.put("plans", user, result.plan_id, record)
         return result
 
+    def back_to_app(service):
+        # After Google consent, return the student to the planner instead of a raw JSON page.
+        base = os.getenv("PLANNER_APP_URL", "/")
+        return RedirectResponse(f"{base}{'&' if '?' in base else '?'}connected={service}", status_code=303)
+
     @api.get("/v1/calendar/connect")
     async def connect_calendar(user: Student):
         try:
@@ -212,7 +233,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             await calendar.callback(state, code)
         except CalendarUnavailable as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"connected": True}
+        return back_to_app("calendar")
 
     @api.delete("/v1/calendar/connection")
     async def disconnect_calendar(user: Student):
@@ -232,7 +253,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             await calendar_write.callback(state, code)
         except CalendarUnavailable as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"connected": True}
+        return back_to_app("calendar_write")
 
     @api.delete("/v1/calendar/write/connection")
     async def disconnect_calendar_write(user: Student):
@@ -276,7 +297,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             await gmail.callback(state, code)
         except CalendarUnavailable as exc:
             raise HTTPException(400, str(exc)) from exc
-        return {"connected": True}
+        return back_to_app("gmail")
 
     @api.delete("/v1/gmail/connection")
     async def disconnect_gmail(user: Student):
