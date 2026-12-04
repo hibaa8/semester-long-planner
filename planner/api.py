@@ -24,7 +24,7 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SWAP, DIVERSIFY_SCHEDULE, EMAIL_DRAFT, FRESH_PLAN,
-                   NEW_PLAN, PROFESSOR_REVIEWS, REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
+                   MANAGE_PLAN, NEW_PLAN, PROFESSOR_REVIEWS, REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
                    ChatRouter, PreferencesIntake, SemesterAgent, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term, stated_course_history)
 from .course_load import count_courses
@@ -907,7 +907,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             ):
                 swap = None
             try:
-                classifier = ChatRouter(model="") if read_action or swap or (current and local_changes) else router
+                local_route = read_action or swap or (current and (local_changes or MANAGE_PLAN.search(body.message.casefold())))
+                classifier = ChatRouter(model="") if local_route else router
                 intent = await classifier.classify(body.message, snapshot, conversation.draft,
                                                    has_selected_plan=recent is not None)
                 if read_action:

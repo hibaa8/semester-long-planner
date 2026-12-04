@@ -148,6 +148,9 @@ class Api(unittest.TestCase):
             saved = ask("whats my schedule")["result"]
             self.assertTrue(saved["show_saved_schedule"])
             self.assertIn("COMS W3261", saved["message"])
+            instructor = ask("Who teaches COMS W3261?")["result"]["message"]
+            self.assertIn("COMS W3261", instructor)
+            self.assertNotIn("COMS W3203", instructor)
             question = ask("What are the reviews for this course?")
             self.assertIn("Which course", question["result"]["message"])
             review = ask("COMS W3261", question["conversation_id"])["result"]

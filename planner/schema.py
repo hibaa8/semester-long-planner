@@ -283,6 +283,7 @@ class Selection(StrictModel):
 class PlanView(StrictModel):
     plan: ScheduleResult
     revision: int
+    term: str | None = None
     selected_candidate_id: str | None = None
     pending_repair: ScheduleResult | None = None
 

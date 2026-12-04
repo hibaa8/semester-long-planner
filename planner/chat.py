@@ -310,8 +310,10 @@ class SemesterAgent:
                     "There is too little matched review evidence to rank these classes by workload."
                 ), citations=recommendation.citations)
             if "who teaches" in query:
+                matched = mentioned_courses(message, candidate.sections)
                 return Message(message="\n".join(f"{s.course_id} · {s.instructor or 'Instructor pending'}"
-                                                   for s in candidate.sections), citations=recommendation.citations)
+                                                   for s in candidate.sections if not matched or s.course_id in matched),
+                               citations=recommendation.citations)
             titles = ", ".join(dict.fromkeys(section.title for section in candidate.sections))
             focus = ""
             if profile and (profile.profile.goals or profile.profile.interests):

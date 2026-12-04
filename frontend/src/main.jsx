@@ -785,6 +785,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         <Benchmark report={comparisonReference?.benchmark} /></div>
         {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-labelledby="current-schedule-heading">
           <h2 id="current-schedule-heading">Current Schedule</h2>
+          {selectedPlan?.term && <p className="muted">{termLabel(selectedPlan.term)}</p>}
           <div className="suggestions">
             {selectedPlan && <button type="button" className="secondary" onClick={() => { setConversation(null); openChat(); }}>Ask about this schedule</button>}
             <button type="button" className="secondary" disabled={pending} onClick={() => { openChat(); send('Generate a new schedule', { fresh: true }); }}>Generate a new schedule</button>

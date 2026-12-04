@@ -25,7 +25,7 @@ class PlanRecord(StrictModel):
     approvals: dict[UUID, tuple[Selection, PlanView]] = Field(default_factory=dict)
 
     def view(self) -> PlanView:
-        return PlanView(plan=self.selected or self.result, revision=self.revision,
+        return PlanView(plan=self.selected or self.result, revision=self.revision, term=self.inputs.term,
                         selected_candidate_id=(self.selected.recommended.candidate.id
                                                if self.selected else None),
                         pending_repair=self.pending[0] if self.pending else None)
