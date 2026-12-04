@@ -272,6 +272,7 @@ class ChatResult(StrictModel):
     conversation_id: UUID
     message_id: UUID
     result: Message | NeedsInput | ScheduleResult | Blocked
+    follow_up: Message | None = None
 
 
 class Selection(StrictModel):

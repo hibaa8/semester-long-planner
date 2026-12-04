@@ -117,9 +117,10 @@ class Api(unittest.TestCase):
         from planner.storage import PlanRecord
 
         fixture = demo_snapshot()
-        codes = ("COMS W3157", "COMS W3261", "COMS W3203", "COMS W4170", "COMS W4701",
+        codes = ("COMS W3157", "COMS W3261", "COMS W3203", "COMS W4170", "ECON GU4630",
                  "COMS W4111", "COMS W4721", "MATH UN2015")
         sections = [s.model_copy(update={"course_id": code}) for s, code in zip(fixture.sections, codes)]
+        sections[1].instructor = "BOROWSKI, BRIAN S"
         selected_sections = [sections[i] for i in (1, 2, 5, 6, 7)]
         snapshot = fixture.model_copy(update={"sections": sections})
         inputs = request()
@@ -172,6 +173,19 @@ class Api(unittest.TestCase):
             added_sections = {s["id"] for s in added["recommended"]["candidate"]["sections"]}
             self.assertEqual(len(added_sections), 6)
             self.assertTrue({s.id for s in selected_sections} < added_sections)
+            combined = ask("i want to add another CS class what do you recommend? also how is brian browski as a professor")
+            self.assertEqual(combined["result"]["type"], "schedule_result", combined)
+            changes = combined["result"]["recommended"]["candidate"]["sections"]
+            additions = [s["course_id"] for s in changes if s["id"] not in {x.id for x in selected_sections}]
+            self.assertEqual(len(additions), 1)
+            self.assertTrue(additions[0].startswith("COMS "))
+            self.assertIn("Brian S Borowski", combined["follow_up"]["message"])
+            self.assertIn("Synthetic evidence", combined["follow_up"]["message"])
+            self.assertEqual(ask("How is Brian Browski as a professor?")["result"], combined["follow_up"])
+            capped = ask("Add another CS class but keep it at most 15 credits. How is Brian Browski as a professor?")
+            self.assertEqual(capped["result"]["type"], "blocked", capped)
+            self.assertIn("15 of 15", capped["result"]["suggested_change"])
+            self.assertIn("Brian S Borowski", capped["follow_up"]["message"])
             self.assertIn("Which class", ask("Help me swap a class")["result"]["message"])
             selection = client.post(f"/v1/plans/{change['plan_id']}/selection", json={"candidate_id": proposed["id"],
                                       "expected_revision": 0, "idempotency_key": str(uuid4())})

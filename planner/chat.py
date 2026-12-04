@@ -31,6 +31,13 @@ SAVED_SCHEDULE = re.compile(
     r"|what (?:classes|courses) am i taking)\b", re.I,
 )
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
+NAMED_PROFESSOR_QUESTION = re.compile(
+    r"\b(?:(?:how (?:is|was))\s+(?P<how>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})\s+as\s+(?:a|an)\s+(?:professor|instructor|teacher)"
+    r"|(?:what (?:are|were) (?:the )?reviews (?:on|for|of)|(?:culpa )?reviews (?:on|for|of))\s+"
+    r"(?:professor\s+)?(?P<reviews>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})(?=[?!,;]|$))", re.I,
+)
+CS_ADDITION = re.compile(r"\badd\s+(?:one|another|a)\s+(?:cs|computer science)\s+(?:class|course)\b", re.I)
+CS_REPLACEMENT = re.compile(r"\b(?:cs|computer science)\s+(?:class|course)\b", re.I)
 COURSE_SWAP = re.compile(r"\b(?:replace|swap|switch out|change(?!\s+(?:it|the schedule|my schedule)\b))"
                          r"\s+(.+?)(?:\s+(?:with|for|to)\s+(.+))?[.!?]*$", re.I)
 MORE_CHALLENGING = re.compile(r"\b(?:more challenging|(?:isn['’]t|is not) challenging enough)\b", re.I)
@@ -106,7 +113,7 @@ COURSE_NUMBERS = dict(zip(("one", "two", "three", "four", "five", "six", "seven"
 NUMBER = r"(?:10|[1-9]|" + "|".join(COURSE_NUMBERS) + r")"
 COURSE_REVISION = re.compile(
     rf"\b(?:(?:want|prefer|like|take|make it|change it to|switch to|with|only)\s+(?:to take\s+)?({NUMBER})\s+(?:academic\s+)?(?:classes|courses)"
-    rf"|(?:add|drop|remove)\s+(?:one|another|a)\s+(?:class|course)"
+    rf"|(?:add|drop|remove)\s+(?:one|another|a)\s+(?:(?:cs|computer science)\s+)?(?:class|course)"
     rf"|(?:more|fewer)\s+(?:classes|courses))\b", re.I,
 )
 

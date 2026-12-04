@@ -11,7 +11,7 @@ from .course_load import count_courses, load_guidance
 from .coursework import COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit
 from .preference_evidence import matches_interest, review_supports_style, same_instructor
 from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, major_course_codes,
-                       needs_college_seminar_permission, requirement_priority, sequence_courses)
+                       computer_science_subject, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
@@ -75,9 +75,16 @@ class RevisionFocus:
     min_departments: int | None = None
     excluded_candidate: str | None = None
     locked_sections: frozenset[str] | None = None
+    require_cs_change: bool = False
 
     def keeps_sections(self, candidate):
         return self.locked_sections is None or self.locked_sections <= {s.id for s in candidate.sections}
+
+    def accepts_additions(self, sections):
+        return not self.require_cs_change or any(
+            s.credits and s.id not in (self.locked_sections or ()) and computer_science_subject(s.course_id.split()[0])
+            for s in sections
+        )
 
     def section_priority(self, section):
         code = section.course_id.upper().replace(" ", "")
@@ -264,6 +271,8 @@ class SchedulingAgent:
             candidates = {}
             for bundle in options:
                 if any(s.course_id in used for s in bundle):
+                    continue
+                if not focus.accepts_additions(bundle):
                     continue
                 if use_load_target and any(alternatives.get(s.course_id, set()) & used for s in bundle):
                     continue
@@ -842,7 +851,8 @@ class PlanningWorkflow:
             for item in (run.recommended, *run.alternatives, *run.rejected):
                 if item.candidate:
                     unique.setdefault(item.candidate.id, item.candidate)
-        candidates = [candidate for candidate in unique.values() if not focus or focus.keeps_sections(candidate)]
+        candidates = [candidate for candidate in unique.values()
+                      if not focus or (focus.keeps_sections(candidate) and focus.accepts_additions(candidate.sections))]
         previous = current.recommended.candidate.sections
         with span("validator", "Validator · review existing candidates") as details:
             valid, rejected = self.validator.filter(candidates, request, snapshot)
