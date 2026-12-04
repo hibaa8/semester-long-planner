@@ -37,6 +37,10 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .topbar { min-height: 58px; border-bottom: 1px solid var(--line); }
 .topbar-actions { gap: 14px; }
+.workspace-nav { display: flex; gap: 4px; padding-top: 8px; border-bottom: 1px solid var(--line); }
+.workspace-nav button { padding: 8px 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); }
+.workspace-nav button[aria-current] { border-color: var(--blue); color: var(--blue); font-weight: 650; }
+.current-schedule > p { margin-top: 16px; }
 .mode { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .account { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .account-email { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }

@@ -646,6 +646,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const [referenceError, setReferenceError] = useState('');
   const [calendarEnabled, setCalendarEnabled] = useState(false);
   const [googleServices, setGoogleServices] = useState({});
+  const [page, setPage] = useState('chat');
+  const composerInput = useRef(null);
 
   async function refreshRuns() {
     try { setRuns((await api('/v1/traces')).data); }
@@ -679,7 +681,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     return () => controller.abort();
   }, []);
 
-  async function send(message) {
+  async function send(message, { fresh = false } = {}) {
     if (pending || !message.trim()) return;
     const id = crypto.randomUUID();
     setTurns(previous => [...previous, { id, message }]);
@@ -688,7 +690,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     try {
       const { data, runId } = await api('/v1/chat/messages', {
         message, client_message_id: id,
-        ...(conversation ? { conversation_id: conversation } : {}),
+        ...(conversation && !fresh ? { conversation_id: conversation } : {}),
       });
       setConversation(data.conversation_id);
       setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, runId } : t));
@@ -703,28 +705,43 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const latestPlan = turns.findLast(turn => turn.result?.type === 'schedule_result')?.result;
   const comparisonPlan = selectedPlan?.plan || latestPlan;
 
+  function openChat(message = '') {
+    setPage('chat');
+    setInput(message);
+    requestAnimationFrame(() => composerInput.current?.focus());
+  }
+
+  function showSelection(selection) {
+    setSelectedPlan(selection);
+    setPage('schedule');
+  }
+
   return <div className="shell">
     <header className="topbar">
       <h1>Semester Planner</h1>
       <div className="topbar-actions">
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
-          onClick={() => { setConversation(null); setTurns([]); }}>New chat</button>
+          onClick={() => { setConversation(null); setTurns([]); openChat(); }}>New chat</button>
         {onSignOut && <div className="account">
           {accountEmail && <span className="mode account-email" title={accountEmail}>{accountEmail}</span>}
           <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>
         </div>}
       </div>
     </header>
+    <nav className="workspace-nav" aria-label="Planner views">
+      <button type="button" aria-current={page === 'chat' ? 'page' : undefined} onClick={() => setPage('chat')}>Chat</button>
+      <button type="button" aria-current={page === 'schedule' ? 'page' : undefined} onClick={() => setPage('schedule')}>Current Schedule</button>
+    </nav>
     {backendError && <p role="alert" className="error">{backendError}</p>}
     <main className="layout">
       <div className="chat-workspace">
-        <section className="chat" aria-label="Planner chat">
+        <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
           <div className="thread" aria-live="polite">
             {!turns.length && <div className="empty">
               <h2>Plan your semester</h2>
               <p>Save your profile to build a schedule, or ask a question about the semester.</p>
-              {selectedPlan && <p><a href="#saved-schedule">View or change your saved schedule</a></p>}
+              {selectedPlan && <p><button type="button" className="text-button" onClick={() => setPage('schedule')}>View your current schedule</button></p>}
               <div className="suggestions">{['Plan my schedule', 'When does registration end?', 'What deadlines do I have this week?'].map(query =>
                 <button type="button" className="secondary" key={query} onClick={() => send(query)}>{query}</button>)}</div></div>}
             {turns.map(turn => <article className="turn" key={turn.id}>
@@ -733,12 +750,13 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                 {turn.error && <p role="alert" className="error">{turn.error}</p>}
                 {turn.result?.type === 'schedule_result'
                   ? (selectedPlan?.plan.plan_id === turn.result.plan_id
-                    ? <a href="#saved-schedule">View saved schedule</a>
-                    : <Schedule result={turn.result} onTrace={refreshRuns} onSelect={setSelectedPlan}
+                    ? <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>
+                    : <Schedule result={turn.result} onTrace={refreshRuns} onSelect={showSelection}
                         onRefresh={refreshSavedPlan}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
                     <p>{turn.result.message}</p>
+                    {turn.result.show_saved_schedule && <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>}
                     {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id} enabled={calendarEnabled} />}
                     {turn.result.email_draft_id && <EmailPanel api={api} enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id} />}
                     {turn.result.type === 'needs_input' && <>
@@ -757,25 +775,33 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
             </article>)}
           </div>
           <form className="composer" onSubmit={event => { event.preventDefault(); send(input); }}>
-            <input aria-label="Message" placeholder="Ask the semester planner…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
+            <input ref={composerInput} aria-label="Message" placeholder="Ask the semester planner…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
             <button className="primary" disabled={pending || !input.trim()}>Send</button>
           </form>
         </section>
+        <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
+          plan={comparisonPlan} selected={!!selectedPlan} onTrace={refreshRuns}
+          reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} />
+        <Benchmark report={comparisonReference?.benchmark} /></div>
+        {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-labelledby="current-schedule-heading">
+          <h2 id="current-schedule-heading">Current Schedule</h2>
+          <div className="suggestions">
+            {selectedPlan && <button type="button" className="secondary" onClick={() => { setConversation(null); openChat(); }}>Ask about this schedule</button>}
+            <button type="button" className="secondary" disabled={pending} onClick={() => { openChat(); send('Generate a new schedule', { fresh: true }); }}>Generate a new schedule</button>
+          </div>
         {savedPlanError && <p role="alert" className="error">{savedPlanError}{' '}
           <button type="button" className="text-button" onClick={() => refreshSavedPlan()}>Retry</button>
         </p>}
-        {selectedPlan && <section id="saved-schedule" className="comparison-results" aria-label="Saved schedule">
+        {!selectedPlan && !savedPlanError && <p className="muted">Select a generated schedule to save it here.</p>}
+        {selectedPlan && <div className="comparison-results">
           <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
             selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
             calendarEnabled={calendarEnabled} onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />
           {selectedPlan.pending_repair && <Schedule key={selectedPlan.pending_repair.recommended.candidate.id}
             result={selectedPlan.pending_repair} revision={selectedPlan.revision}
             repair onSelect={setSelectedPlan} onRefresh={refreshSavedPlan} onTrace={refreshRuns} />}
+        </div>}
         </section>}
-        <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
-          plan={comparisonPlan} selected={!!selectedPlan} onTrace={refreshRuns}
-          reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} />
-        <Benchmark report={comparisonReference?.benchmark} />
       </div>
       <aside className="sidebar" aria-label="Planning controls">
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
