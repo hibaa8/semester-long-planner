@@ -776,7 +776,11 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
     </form>
     {guestMode && <p className="muted">One Shot and Evaluate are unavailable in guest mode.</p>}
     {error && <p role="alert" className="error">{error}</p>}
-    {!!baseline?.validation_errors?.length && !pending && <p className="muted">This single-response proposal did not meet the schedule rules. Retry for a new proposal, or evaluate it as a comparison baseline.</p>}
+    {!!baseline?.validation_errors?.length && !pending && <p className="muted">
+      {baseline.candidate.sections.length ? 'One Shot proposed a schedule that failed validation.' :
+        'One Shot didn’t return any courses that matched the selected term’s available sections.'}{' '}
+      Retry for a new proposal, or evaluate this attempt as a failed baseline.
+    </p>}
     {baseline && plan ? <>
       <div className="comparison-grid schedule-comparison">
         <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
