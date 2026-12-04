@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from agents.usage import Usage
 
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
@@ -20,6 +21,9 @@ class ComparisonTests(TestCase):
         self.owner = uuid4()
         self.app.dependency_overrides[identity] = lambda: self.owner
         self.client = TestClient(self.app)
+
+    def test_agents_usage_starts_with_compatible_openai_token_details(self):
+        self.assertEqual(Usage().input_tokens_details.cached_tokens, 0)
 
     def test_one_shot_retries_a_transient_model_timeout(self):
         snapshot = demo_snapshot()

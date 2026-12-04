@@ -7,6 +7,7 @@ dependencies = [
   "cryptography>=42",
   "fastapi==0.136.1",
   "httpx==0.28.1",
+  "openai==2.30.0",
   "openai-agents==0.10.5",
   "psycopg2-binary==2.9.11",
   "pypdf==6.9.2",
