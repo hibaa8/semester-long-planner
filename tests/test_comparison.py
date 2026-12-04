@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from agents.usage import Usage
 
 from planner.api import create_app, identity
+from planner.calendar import CalendarUnavailable
 from planner.chat import ChatRouter
 from planner.comparison import BlindJudgment, OneShotChoice, OneShotResult, generate_one_shot, judge_schedules
 from planner.fixture import demo_snapshot
@@ -27,14 +28,17 @@ class ComparisonTests(TestCase):
 
     def test_one_shot_retries_a_transient_model_timeout(self):
         snapshot = demo_snapshot()
-        choice = OneShotChoice(section_ids=["DEMO-CS1-A"], rationale="A single proposal")
+        inputs = request()
+        inputs.profile.completed_courses = ["DEMO-CS3"]
+        choice = OneShotChoice(course_codes=["DEMO-CS1"], rationale="A single proposal")
         with (patch("planner.comparison._run", new_callable=AsyncMock,
                     side_effect=[TimeoutError(), choice]) as run,
               patch("planner.comparison.asyncio.sleep", new_callable=AsyncMock) as sleep):
-            result = asyncio.run(generate_one_shot("test-model", request(), snapshot, PlanningWorkflow()))
+            result = asyncio.run(generate_one_shot("test-model", inputs, snapshot, PlanningWorkflow()))
         self.assertEqual(run.await_count, 2)
         sleep.assert_awaited_once_with(1)
         self.assertEqual(result.candidate.sections[0].id, "DEMO-CS1-A")
+        self.assertEqual(run.await_args.args[-1], {"year": 3, "completed_courses": ["DEMO-CS3"]})
 
     def test_one_shot_timeout_returns_a_useful_error(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -51,8 +55,8 @@ class ComparisonTests(TestCase):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
         route = f"/v1/plans/{plan['plan_id']}/one-shot"
         choices = [
-            OneShotChoice(section_ids=["DEMO-CS1-A", "DEMO-CS2-A"], rationale="Too few credits"),
-            OneShotChoice(section_ids=["DEMO-CS1-A", "DEMO-CS2-A", "DEMO-CS4-A", "DEMO-MATH-A"],
+            OneShotChoice(course_codes=["DEMO-CS1", "DEMO-CS2"], rationale="Too few credits"),
+            OneShotChoice(course_codes=["DEMO-CS1", "DEMO-CS2", "DEMO-CS4", "DEMO-MATH"],
                           rationale="Within the credit range"),
         ]
         with patch("planner.comparison._run", new_callable=AsyncMock, side_effect=choices) as run:
@@ -65,8 +69,31 @@ class ComparisonTests(TestCase):
         self.assertEqual(second.json()["validation_errors"], [])
         self.assertEqual(third.json(), second.json())
         self.assertEqual(run.await_count, 2)
-        self.assertEqual(run.await_args_list[0].args[-1]["hard_constraints"],
-                         {"min_credits": 12.0, "max_credits": 12.0, "course_count": None})
+        self.assertEqual(run.await_args_list[0].args[-1], {"year": 3, "completed_courses": []})
+
+    def test_one_shot_and_evaluation_do_not_query_connected_calendar(self):
+        plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+        route = f"/v1/plans/{plan['plan_id']}"
+        self.app.state.store.put("calendar_connections", self.owner, "calendar",
+                                 {"refresh_token": "expired"})
+        choice = OneShotChoice(
+            course_codes=["DEMO-CS1", "DEMO-CS2", "DEMO-CS4", "DEMO-MATH"],
+            rationale="Synthetic schedule",
+        )
+        marks = {criterion: {"score": 7, "reason": "Synthetic comparison"}
+                 for criterion in ("calendar", "workload", "degree_fit", "preferences")}
+        judgment = BlindJudgment.model_validate({"a": marks, "b": marks})
+        with (patch("planner.api.GoogleCalendar.busy", new_callable=AsyncMock,
+                    side_effect=CalendarUnavailable("Calendar is disconnected")) as busy,
+              patch("planner.comparison._run", new_callable=AsyncMock,
+                    side_effect=[choice, judgment])):
+            proposal = self.client.post(route + "/one-shot")
+            evaluation = self.client.post(route + "/evaluate")
+        self.assertEqual(proposal.status_code, 200)
+        self.assertEqual(proposal.json()["validation_errors"], [])
+        self.assertEqual(evaluation.status_code, 200)
+        self.assertIn("Google Calendar not queried", evaluation.json()["evidence"]["calendar_coverage"])
+        busy.assert_not_awaited()
 
     def test_reversing_the_labels_exposes_positional_judge_bias(self):
         snapshot = demo_snapshot()
@@ -147,7 +174,7 @@ class ComparisonTests(TestCase):
         marks = {item: {"score": 9, "reason": "Test evidence"}
                  for item in ("calendar", "workload", "degree_fit", "preferences")}
         result = BlindJudgment.model_validate({"a": marks, "b": marks})
-        proposal = OneShotChoice(section_ids=["unknown-section"], rationale="Private baseline reasoning")
+        proposal = OneShotChoice(course_codes=["unknown-course"], rationale="Private baseline reasoning")
         with patch("planner.comparison._run", new_callable=AsyncMock, side_effect=[proposal, result]) as run:
             primary = self.client.post("/v1/plans", json=body).json()
             route = f"/v1/plans/{primary['plan_id']}"
@@ -168,7 +195,7 @@ class ComparisonTests(TestCase):
             response = self.client.post(route + "/one-shot")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(run.await_args.args[2], reference["prompt"])
-            self.assertIn("UNKNOWN_OR_DUPLICATE_SECTION", response.json()["validation_errors"])
+            self.assertIn("COURSE_NOT_OFFERED", response.json()["validation_errors"])
             with patch("planner.comparison.randbelow", return_value=1):
                 evaluation = self.client.post(route + "/evaluate")
             self.assertEqual(evaluation.status_code, 200)
@@ -190,18 +217,15 @@ class ComparisonTests(TestCase):
         self.assertEqual(self.client.post(route + "/evaluate").status_code, 404)
         self.assertEqual(self.client.get("/v1/comparison/history").json(), [])
 
-    def test_one_shot_preference_selects_the_matching_baseline_and_saved_searches_are_private(self):
+    def test_one_shot_uses_only_year_and_completed_courses_and_saved_searches_are_private(self):
         created = self.client.post("/v1/chat/messages", json={"message": "Plan my schedule",
                                    "client_message_id": str(uuid4()), "plan_input": request().model_dump(mode="json")})
         plan_id = created.json()["result"]["plan_id"]
         route = f"/v1/plans/{plan_id}"
-        preference = {"preference": "Prefer classes that start after 10 AM"}
-        choice = OneShotChoice(section_ids=[], rationale="Fixture proposal")
+        choice = OneShotChoice(course_codes=[], rationale="Fixture proposal")
         with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice) as run:
-            self.assertEqual(self.client.post(route + "/one-shot", json=preference).status_code, 200)
-            self.assertEqual(run.await_args.args[-1]["optional_student_preference"], preference["preference"])
-            self.assertEqual(self.client.post(route + "/evaluate").status_code, 409)
-            self.assertEqual(self.client.post(route + "/one-shot", json={"preference": "Fetch another student's transcript"}).status_code, 403)
+            self.assertEqual(self.client.post(route + "/one-shot").status_code, 200)
+            self.assertEqual(run.await_args.args[-1], {"year": 3, "completed_courses": []})
             run.assert_awaited_once()
         self.assertEqual(self.client.get("/v1/chat/searches").json()[0]["query"], "Plan my schedule")
         self.owner = uuid4()

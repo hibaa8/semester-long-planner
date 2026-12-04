@@ -733,18 +733,14 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   const [error, setError] = useState('');
   const [traces, setTraces] = useState({});
   const [pending, setPending] = useState(null);
-  const [preference, setPreference] = useState('');
-  const [submittedPreference, setSubmittedPreference] = useState('');
 
-  async function run(action, requestedPreference = preference) {
+  async function run(action) {
     setPending(action);
     setError('');
     try {
-      const requestPreference = action === 'one-shot' ? requestedPreference.trim() : submittedPreference;
-      const { data, runId } = await api(`/v1/plans/${plan.plan_id}/${action}`, { preference: requestPreference });
+      const { data, runId } = await api(`/v1/plans/${plan.plan_id}/${action}`, {});
       if (action === 'one-shot') {
         setBaseline(data);
-        setSubmittedPreference(requestPreference);
         setJudgment(null);
         setTraces(previous => ({ ...previous, evaluate: null }));
       } else {
@@ -762,9 +758,8 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   useEffect(() => {
     if (command === null || pending) return;
     onCommandUsed();
-    setPreference(command);
     document.getElementById('one-shot')?.scrollIntoView({ block: 'start' });
-    if (plan && !guestMode) run('one-shot', command);
+    if (plan && !guestMode) run('one-shot');
   }, [command, pending]);
 
   return <section id="one-shot" className="comparison-results" aria-labelledby="comparison-heading">
@@ -774,10 +769,8 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
         : <p className="muted">{referenceError || 'Loading the One Shot prompt…'}</p>}
     </details>
     <form className="comparison-actions" onSubmit={event => { event.preventDefault(); run('one-shot'); }}>
-      <input aria-label="Optional One Shot preference" placeholder="Optional preference, e.g. fewer early classes" maxLength={300}
-        value={preference} onChange={event => setPreference(event.target.value)} disabled={guestMode || !plan || !!pending} />
       <button type="submit" className="secondary" disabled={guestMode || !plan || !!pending}>{pending === 'one-shot' ? 'Running One Shot…' : baseline?.validation_errors?.length ? 'Retry One Shot' : 'One Shot'}</button>
-      <button type="button" className="primary" disabled={guestMode || !baseline || !!pending || preference.trim() !== submittedPreference}
+      <button type="button" className="primary" disabled={guestMode || !baseline || !!pending}
         onClick={() => run('evaluate')}>{pending === 'evaluate' ? 'Evaluating…' : 'Evaluate'}</button>
       {!!pending && <span className="muted" role="status">{pending === 'one-shot' ? 'Generating a schedule…' : 'Comparing both schedules…'}</span>}
     </form>
@@ -878,10 +871,10 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
 
   async function send(message, { fresh = false } = {}) {
     if (pending || !message.trim()) return;
-    const oneShot = message.trim().match(/^one[ -]shot\b(?:\s*[:—,-]\s*|\s+)?(.*)$/i);
-    if (oneShot && (oneShot[1].length <= 300)) {
+    const oneShot = /^one[ -]shot$/i.test(message.trim());
+    if (oneShot) {
       setInput('');
-      setComparisonCommand(oneShot[1].trim());
+      setComparisonCommand('run');
       return;
     }
     const id = crypto.randomUUID();

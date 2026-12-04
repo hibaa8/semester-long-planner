@@ -40,7 +40,7 @@ from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, CALENDAR_THIS_WEEK, COURSE
 from .course_load import count_courses
 from .course_suggestions import fitting_sections, suggestion_card
 from .preference_evidence import same_instructor
-from .comparison import ComparisonRequest, ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
+from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, drop_email_example, prepare_draft, send_approved
@@ -658,17 +658,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return [{"id": saved.message_id, "query": body.message, "result_type": saved.result.type}
                 for body, saved in store.for_owner("messages", user, limit=25)]
 
-    def baseline_key(record, preference):
-        key = f"{record.result.plan_id}:{record.result.recommended.candidate.id}"
-        return f"{key}:{sha256(preference.encode()).hexdigest()}" if preference else key
+    def baseline_key(record):
+        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:course-codes-v1"
 
     @api.post("/v1/plans/{plan_id}/one-shot")
-    async def one_shot(plan_id: UUID, user: Student, body: ComparisonRequest | None = None):
+    async def one_shot(plan_id: UUID, user: Student):
         record = plan_for(user, plan_id)
-        preference = body.preference.strip() if body else ""
-        if preference:
-            check_request_scope(preference)
-        key = baseline_key(record, preference)
+        key = baseline_key(record)
         existing = store.get("one_shots", user, key)
         if existing is not None and not existing.validation_errors:
             with span("tool", "Read saved One Shot proposal"):
@@ -676,8 +672,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if not comparison_model:
             raise HTTPException(503, "Configure OpenAI to run One Shot.")
         try:
-            effective = await inputs_with_availability(user, record.inputs)
-            proposal = await generate_one_shot(comparison_model, effective, record.snapshot, workflow, preference=preference)
+            proposal = await generate_one_shot(comparison_model, record.inputs, record.snapshot, workflow)
         except Exception as exc:
             logger.warning("One Shot unavailable (%s)", type(exc).__name__)
             if isinstance(exc, (TimeoutError, APITimeoutError)):
@@ -686,8 +681,6 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 detail = "The One Shot model is rate limited. Please try again shortly."
             elif isinstance(exc, (APIConnectionError, InternalServerError)):
                 detail = "The One Shot model could not be reached. Please try again."
-            elif isinstance(exc, CalendarUnavailable):
-                detail = "Calendar availability could not be loaded for One Shot. Please reconnect Calendar and retry."
             else:
                 detail = "One Shot is temporarily unavailable. Check the run trace."
             raise HTTPException(503, detail) from exc
@@ -699,10 +692,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return existing
 
     @api.post("/v1/plans/{plan_id}/evaluate")
-    async def evaluate(plan_id: UUID, user: Student, body: ComparisonRequest | None = None):
+    async def evaluate(plan_id: UUID, user: Student):
         record = plan_for(user, plan_id)
-        preference = body.preference.strip() if body else ""
-        proposal = store.get("one_shots", user, baseline_key(record, preference))
+        proposal = store.get("one_shots", user, baseline_key(record))
         if proposal is None:
             raise HTTPException(409, "Run One Shot before evaluating.")
         if not comparison_model:
@@ -724,8 +716,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             community = community_evidence(sections.values())
             evidence.update(review_count=len(reviews), community_sources=len(community))
         try:
-            effective = await inputs_with_availability(user, record.inputs)
-            result = await judge_schedules(comparison_model, primary, proposal, effective, record.snapshot,
+            result = await judge_schedules(comparison_model, primary, proposal, record.inputs, record.snapshot,
                                            workflow, list(reviews.values()), community)
         except Exception as exc:
             logger.warning("Schedule judge unavailable (%s)", type(exc).__name__)
@@ -735,7 +726,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         evaluation_id = trace.run_id if trace else str(uuid4())
         store.put("comparisons", user, evaluation_id, {
             "id": evaluation_id, "date": datetime.now(timezone.utc).isoformat(), "term": record.inputs.term,
-            "preference": preference, "judgment": result.model_dump(mode="json"),
+            "preference": "", "judgment": result.model_dump(mode="json"),
             "planner": [{"course": s.course_id, "title": s.title} for s in primary.sections if s.credits],
             "one_shot": [{"course": s.course_id, "title": s.title} for s in proposal.candidate.sections if s.credits],
         })
