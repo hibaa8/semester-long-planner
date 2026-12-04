@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from agents import Agent, RunConfig, Runner
 from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from .schema import Candidate, ReviewContext, StrictModel
 from .course_load import load_guidance
@@ -127,15 +127,22 @@ def preferences_context(inputs, snapshot):
 async def _run(name, model, instructions, schema, payload):
     agent = Agent(name=name, model=model, instructions=instructions, output_type=schema)
     with span("agent", name) as agent_step, span("model", "Independent structured response", model=model) as details:
-        async with asyncio.timeout(50):
-            result = await Runner.run(agent, json.dumps(payload, ensure_ascii=False),
-                                      max_turns=1, run_config=RunConfig(
-                                          tracing_disabled=True, trace_include_sensitive_data=False,
-                                      ))
+        try:
+            async with asyncio.timeout(50):
+                result = await Runner.run(agent, json.dumps(payload, ensure_ascii=False),
+                                          max_turns=1, run_config=RunConfig(
+                                              tracing_disabled=True, trace_include_sensitive_data=False,
+                                          ))
+            output = result.final_output_as(schema, raise_if_incorrect_type=True)
+        except ValidationError as exc:
+            details["validation_issues"] = [
+                {"location": ".".join(map(str, issue["loc"])), "type": issue["type"]}
+                for issue in exc.errors(include_input=False)[:8]
+            ]
+            raise
         usage = getattr(getattr(result, "context_wrapper", None), "usage", None)
         if usage:
             details.update(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens)
-        output = result.final_output_as(schema, raise_if_incorrect_type=True)
         if isinstance(output, OneShotChoice):
             agent_step["summary"] = (
                 f"Received {len(payload['sections'])} catalog sections, program requirements and student constraints. "
