@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,11 +12,31 @@ from fastapi.testclient import TestClient
 from planner.api import create_app, identity
 from planner.chat import ChatIntent, ChatRouter
 from planner.fixture import demo_snapshot
-from planner.schema import Candidate, Citation, PlanInput, Requirement, Review, ScheduleResult
+from planner.schema import Candidate, Citation, EmailContent, EmailContext, EmailRequest, PlanInput, Requirement, Review, ScheduleResult
+from planner.mail import draft_email
 from planner.workflow import EvaluationAgent, PlanningWorkflow, TeacherAgent, requirement_assignment
+from planner.review_summary import summarize_reviews
 
 
 class ScheduleRanking(unittest.TestCase):
+    def test_review_synopsis_summarizes_mixed_feedback_without_reprinting_reviews(self):
+        source = Citation(id="review", kind="review", title="Matched review")
+        reviews = [
+            Review(source=source, section_id="class", fit=1, heavy=False,
+                   summary="CANNOT RECOMMEND ENOUGH. Kind and approachable.", workload="Super manageable."),
+            Review(source=source, section_id="class", fit=.4,
+                   summary="The lectures felt dry. Programming assignments and three exams."),
+            Review(source=source, section_id="class", fit=.2,
+                   summary="Worst thing ever. Programming assignments are hard."),
+        ]
+        summary = summarize_reviews(reviews)
+        self.assertIn("mixed, leaning negative", summary)
+        self.assertIn("approachable", summary)
+        self.assertIn("dry classes", summary)
+        self.assertIn("manageable", summary)
+        self.assertIn("assignments and exams", summary)
+        self.assertNotIn("CANNOT RECOMMEND ENOUGH", summary)
+
     def test_reassigns_overlapping_requirements_and_keeps_statistics_alternatives_exclusive(self):
         def rule(id_, courses):
             return Requirement(source=Citation(id=id_, kind="requirement", title=id_), courses=courses, count=1)
@@ -102,6 +123,24 @@ class Workflows(unittest.TestCase):
 
 
 class Api(unittest.TestCase):
+    def test_email_draft_model_receives_course_and_instructor_context(self):
+        result = SimpleNamespace(
+            context_wrapper=SimpleNamespace(usage=SimpleNamespace(input_tokens=1, output_tokens=1)),
+            final_output_as=lambda *args, **kwargs: EmailContent(
+                subject="Dropping MATH UN2015", body="Dear Professor Someone Else,\n\nI plan to drop the course."
+            ),
+        )
+        request = EmailRequest(to=["professor@example.edu"], purpose="Tell the professor I plan to drop the course.",
+                               context=EmailContext(course_id="MATH UN2015", title="Linear Algebra and Probability",
+                                                    instructor="BOTTA, TOMMASO M", action="drop"))
+        with patch("planner.mail.Runner.run", new_callable=AsyncMock, return_value=result) as run:
+            draft = asyncio.run(draft_email("test-model", request))
+        payload = json.loads(run.await_args.args[1])
+        self.assertEqual(payload["context"]["instructor"], "BOTTA, TOMMASO M")
+        self.assertEqual(payload["context"]["action"], "drop")
+        self.assertEqual(draft.content.subject, "Dropping MATH UN2015")
+        self.assertTrue(draft.content.body.startswith("Dear Professor Botta,"))
+
     def setUp(self):
         self.app = create_app(router=ChatRouter(model=""))
         self.client = TestClient(self.app)
@@ -138,10 +177,73 @@ class Api(unittest.TestCase):
             self.assertIn("don’t have verified", ask("When does Spring 2029 registration end?")["message"])
             draft = ask("Draft an email")
             self.assertTrue(draft["show_email_composer"])
-            self.assertIn("Enter the recipient", draft["message"])
+            self.assertEqual(draft["message"], "")
             self.assertIsNone(draft["email_draft_id"])
+            drop_draft = ask("Draft an email about dropping COMS W4170")
+            self.assertEqual(drop_draft["message"], "")
+            self.assertIn("dropping COMS W4170", drop_draft["email_purpose"])
             model.assert_not_awaited()
         self.assertEqual(app.state.store.for_owner("email_drafts", self.user), [])
+
+    def test_drop_and_email_request_revises_schedule_and_drafts_the_right_message(self):
+        from planner.storage import PlanRecord
+
+        fixture = demo_snapshot()
+        sections = list(fixture.sections)
+        sections[3] = sections[3].model_copy(update={
+            "course_id": "COMS W4170", "title": "USER INTERFACE DESIGN", "instructor": "CHILTON, LYDIA",
+        })
+        sections[7] = sections[7].model_copy(update={
+            "course_id": "MATH UN2015", "title": "Linear Algebra and Probability", "instructor": "BOTTA, TOMMASO M",
+        })
+        snapshot = fixture.model_copy(update={"sections": sections})
+        selected_sections = [sections[index] for index in (1, 2, 3, 6, 7)]
+        inputs = request()
+        inputs.profile.max_credits = 18
+        original = Candidate(id="selected-ui-course", sections=selected_sections, credits=15)
+        workflow = PlanningWorkflow()
+        planned = workflow.run(inputs, snapshot)
+        planned = planned.model_copy(update={"recommended": workflow.evaluation.score(
+            original, workflow.teacher.enrich([original], snapshot)[original.id], inputs, snapshot,
+        )})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, planned.plan_id,
+                            PlanRecord(result=planned, selected=planned, inputs=inputs, snapshot=snapshot))
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model:
+            response = TestClient(app).post("/v1/chat/messages", json={
+                "message": ("I want to drop a UI interface design. Can you drop the class, remove it from my "
+                            "schedule, and then draft an email to the professor?"),
+                "client_message_id": str(uuid4()),
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertEqual(result["result"]["type"], "schedule_result", result)
+        self.assertNotIn("COMS W4170", [section["course_id"] for section in
+                                          result["result"]["recommended"]["candidate"]["sections"]])
+        self.assertTrue(result["follow_up"]["show_email_composer"])
+        self.assertNotIn("email_subject", result["follow_up"])
+        self.assertNotIn("email_body", result["follow_up"])
+        self.assertEqual(result["follow_up"]["email_context"]["instructor"], "CHILTON, LYDIA")
+        self.assertEqual(result["follow_up"]["email_context"]["action"], "drop")
+        self.assertIn("plan to drop COMS W4170", result["follow_up"]["email_purpose"])
+        next_message = TestClient(app).post("/v1/chat/messages", json={
+            "message": "Can you draft an email to the professor?",
+            "conversation_id": result["conversation_id"], "client_message_id": str(uuid4()),
+        }).json()["result"]
+        self.assertEqual(next_message["email_context"]["course_id"], "COMS W4170")
+        self.assertEqual(next_message["email_context"]["action"], "drop")
+        named = TestClient(app).post("/v1/chat/messages", json={
+            "message": "Can you draft an email to my linear algebra and probability professor?",
+            "conversation_id": result["conversation_id"], "client_message_id": str(uuid4()),
+        }).json()["result"]
+        self.assertEqual(named["message"], "")
+        self.assertEqual(named["email_context"]["course_id"], "MATH UN2015")
+        self.assertEqual(named["email_context"]["instructor"], "BOTTA, TOMMASO M")
+        self.assertIsNone(named["email_context"]["action"])
+        self.assertEqual(app.state.store.for_owner("email_drafts", self.user), [])
+        model.assert_not_awaited()
 
     def test_current_schedule_reviews_and_one_class_changes_work_without_model(self):
         from planner.storage import PlanRecord
@@ -185,7 +287,8 @@ class Api(unittest.TestCase):
             question = ask("What are the reviews for this course?")
             self.assertIn("Which course", question["result"]["message"])
             review = ask("COMS W3261", question["conversation_id"])["result"]
-            self.assertIn("Synthetic evidence", review["message"])
+            self.assertIn("matched review", review["message"])
+            self.assertNotIn("Synthetic evidence", review["message"])
             self.assertFalse(any("COMS W4170" in source["title"] for source in review["citations"]))
             change = ask("Replace COMS W3261 with COMS W4170")["result"]
             self.assertEqual(change["type"], "schedule_result", change)
@@ -208,7 +311,7 @@ class Api(unittest.TestCase):
             additions = [option["sections"][0]["course_id"] for option in combined["result"]["course_suggestions"]]
             self.assertEqual(set(additions), {"COMS W3157", "COMS W4170"})
             self.assertIn("Brian S Borowski", combined["follow_up"]["message"])
-            self.assertIn("Synthetic evidence", combined["follow_up"]["message"])
+            self.assertIn("matched review", combined["follow_up"]["message"])
             self.assertEqual(ask("How is Brian Browski as a professor?")["result"], combined["follow_up"])
             capped = ask("Add another CS class but keep it at most 15 credits. How is Brian Browski as a professor?")
             self.assertEqual(capped["result"]["type"], "blocked", capped)
@@ -274,7 +377,7 @@ class Api(unittest.TestCase):
         self.assertEqual(card["sections"][0]["description"], fitting.description)
         self.assertIn("4.0/5", card["review_summary"])
         self.assertIn("clear explanations", card["review_summary"])
-        self.assertIn("demanding", card["review_summary"])
+        self.assertIn("heavy", card["review_summary"])
         self.assertIn("culpa.info", card["review_source"]["url"])
         self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], schedule.id)
 
@@ -320,7 +423,8 @@ class Api(unittest.TestCase):
              patch("planner.api.search_public", new_callable=AsyncMock) as web:
             first = ask("Who's teaching advanced programming, and how is that professor?")
             self.assertIn("COMS W3157 · Advanced Programming · Brian Borowski", first["result"]["message"])
-            self.assertIn("Synthetic review", first["result"]["message"])
+            self.assertIn("matched student review", first["result"]["message"])
+            self.assertNotIn("Synthetic review", first["result"]["message"])
             self.assertNotIn("Another Instructor", first["result"]["message"])
             self.assertEqual(fetch.await_args.args[1], [selected_section])
             self.assertIn("https://culpa.info/course/4758", [s["url"] for s in first["result"]["citations"]])
@@ -330,7 +434,7 @@ class Api(unittest.TestCase):
             screenshot = ask("How is the advanced programming professor? Do you recommend?")["result"]
             self.assertIn("Advanced Programming · Brian Borowski", screenshot["message"])
             self.assertIn("4.5/5", screenshot["message"])
-            self.assertIn("demanding", screenshot["message"])
+            self.assertIn("heavy", screenshot["message"])
             self.assertIn("shortlist", screenshot["message"])
             self.assertNotIn("Another Instructor", screenshot["message"])
             self.assertEqual(fetch.await_args.args[1], [selected_section])
@@ -588,18 +692,24 @@ class Api(unittest.TestCase):
 
     def test_policy_answers_only_use_snapshot_records(self):
         self.enable_test_identity()
-        response = self.client.post("/v1/chat/messages", json={
+        posted = self.client.post("/v1/chat/messages", json={
             "message": "I need help with a waiver", "client_message_id": str(uuid4())
-        }).json()["result"]
+        })
+        response = posted.json()["result"]
         self.assertEqual([source["id"] for source in response["citations"]], ["demo-policy-program"])
         self.assertIn("illustrative", response["message"])
+        trace = self.app.state.store.get("traces", self.user, posted.headers["X-Planner-Run-ID"])
+        self.assertIn("Academic Research Agent", {step["name"] for step in trace["steps"]})
 
-    def test_course_assistant_prefers_catalog_and_can_search_without_private_context(self):
+    def test_academic_research_prefers_catalog_and_can_search_without_private_context(self):
         fixture = demo_snapshot()
         fixture.sections[0] = fixture.sections[0].model_copy(update={
             "course_id": "COMS W3134", "title": "Data Structures in Java",
             "description": "Studies lists, trees, graphs and hashing.",
         })
+        fixture.reviews = [Review(source=Citation(id="review:3134", kind="review", title="Course review"),
+                                  section_id=fixture.sections[0].id, summary="Helpful instructor and heavy projects.",
+                                  heavy=True)]
         app = create_app(snapshot=fixture, router=ChatRouter(model="test-model"))
         self.addCleanup(app.state.store.close)
         app.dependency_overrides[identity] = lambda: self.user
@@ -624,19 +734,25 @@ class Api(unittest.TestCase):
         with patch("planner.assistant_research.AsyncOpenAI", openai), patch("planner.chat.Runner.run", new_callable=AsyncMock) as triage:
             facts, stages = ask("What is COMS W3134 about?")
             self.assertIn("trees", facts["message"])
-            self.assertIn("Course Assistant", stages)
+            self.assertIn("Academic Research Agent", stages)
+            self.assertNotIn("Course Assistant", stages)
             self.assertNotIn("Scheduling Agent", stages)
             web.assert_not_awaited()
+            reviews, stages = ask("Reviews for COMS W3134?")
+            self.assertIn("matched review", reviews["message"])
+            self.assertEqual([item["id"] for item in reviews["citations"]], ["review:3134"])
+            self.assertIn("Academic Research Agent", stages)
             result, stages = ask("Look up the syllabus for COMS W3134. My email is sample@example.com.")
             self.assertEqual([item["url"] for item in result["citations"]], [official])
             self.assertIn("Search public Columbia sources", stages)
+            self.assertIn("Academic Research Agent", stages)
             self.assertNotIn("Scheduling Agent", stages)
             self.assertIn("COMS W3134", web.await_args.kwargs["input"])
             self.assertNotIn("sample@example.com", web.await_args.kwargs["input"])
             self.assertEqual(web.await_args.kwargs["tools"][0]["type"], "web_search")
             notice, stages = ask("How do I drop COMS W3134?")
             self.assertEqual(notice["type"], "message")
-            self.assertIn("Course Assistant", stages)
+            self.assertIn("Academic Research Agent", stages)
             self.assertNotIn("Scheduling Agent", stages)
             triage.assert_not_awaited()
 

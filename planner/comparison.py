@@ -8,6 +8,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 
 from agents import Agent, RunConfig, Runner
+from openai import APIConnectionError, APITimeoutError, InternalServerError, RateLimitError
 from pydantic import Field
 
 from .schema import Candidate, ReviewContext, StrictModel
@@ -171,7 +172,15 @@ async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=N
     prompt = ONE_SHOT_PROMPT
     if preference:
         prompt += " Consider optional_student_preference as a soft scheduling preference within the existing constraints."
-    choice = await _run("One Shot Agent", model, prompt, OneShotChoice, payload)
+    for attempt in range(2):
+        try:
+            choice = await _run("One Shot Agent", model, prompt, OneShotChoice, payload)
+            break
+        except (TimeoutError, APIConnectionError, APITimeoutError, InternalServerError, RateLimitError):
+            if attempt:
+                raise
+            with span("tool", "Retry transient One Shot model failure"):
+                await asyncio.sleep(1)
     by_id = {s.id: s for s in offered}
     sections = [by_id[id_] for id_ in dict.fromkeys(choice.section_ids) if id_ in by_id]
     data = ",".join(sorted(choice.section_ids))

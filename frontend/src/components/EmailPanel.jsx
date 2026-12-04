@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null }) {
+export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null, context = null }) {
   const [to, setTo] = useState('');
   const [purpose, setPurpose] = useState(initialPurpose);
   const [draft, setDraft] = useState(null);
@@ -26,7 +26,7 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
     try {
       const recipients = to.split(',').map(a => a.trim()).filter(Boolean);
       const { data } = await api('/v1/email-drafts', manual
-        ? { to: recipients, content: { subject, body } } : { to: recipients, purpose });
+        ? { to: recipients, content: { subject, body } } : { to: recipients, purpose, context });
       setDraft(data);
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
@@ -48,8 +48,9 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
   return <section className="inline-email" aria-label="Email a professor or TA">
     {!enabled && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
     {!draft && !draftId && <form className="email-form" onSubmit={createDraft}>
+      {context && <p className="muted">{context.course_id} · {context.title} · {context.instructor || 'Instructor pending'}{context.action === 'drop' ? ' · Planned drop' : ''}</p>}
       <label>To (comma-separated)
-        <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" required disabled={!enabled} />
+        <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" autoComplete="off" required disabled={!enabled} />
       </label>
       <button className="text-button" type="button" disabled={!enabled || working} onClick={() => { setManual(!manual); setStatus(''); }}>
         {manual ? 'Use AI draft' : 'Write manually'}</button>
@@ -59,7 +60,7 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
         <textarea value={body} onChange={e => setBody(e.target.value)} maxLength={4000} rows={5} required disabled={!enabled} />
       </label></> : <label>What should it say?
         <textarea value={purpose} onChange={e => setPurpose(e.target.value)} maxLength={1200} rows={4} required
-          placeholder="Ask if I can attend Thursday office hours instead of Tuesday." disabled={!enabled} />
+          placeholder="Tell the professor what you want to say before drafting." disabled={!enabled} />
       </label>}
       <button className="primary" disabled={!enabled || working || !to.trim() || (manual ? !subject.trim() || !body.trim() : !purpose.trim())}>
         {manual ? 'Review draft' : working ? 'Drafting…' : 'Draft email'}</button>

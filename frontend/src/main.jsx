@@ -168,12 +168,30 @@ function CalendarExport({ planId, enabled, removeCourse }) {
         const { data } = await api('/v1/calendar/write/connect');
         setAuthorization(data.authorization_url);
       } else {
-        const { data } = await api(route, { approval_digest: preview.approval_digest });
-        const cleanup = data.removed == null ? '' :
-          ` · removed ${data.removed} · kept edited meetings ${data.removal_skipped} · removal pending ${data.removal_pending}`;
-        setStatus(removeCourse
-          ? `Removed ${data.removed} meetings · kept ${data.removal_skipped} edited meetings · ${data.removal_pending} pending`
-          : `Added ${data.added} · already added ${data.already_added} · failed ${data.failed}${cleanup}`);
+        if (removeCourse || preview.events.length === 0) {
+          const { data } = await api(route, { approval_digest: preview.approval_digest });
+          setStatus(`Removed ${data.removed} meetings · kept ${data.removal_skipped} edited meetings · ${data.removal_pending} pending`);
+        } else {
+          const totals = { added: 0, already_added: 0, failed: 0 };
+          let cleanup = '';
+          for (const part of [1, 2]) {
+            setStatus(`Updating class meetings: part ${part} of 2…`);
+            try {
+              const { data } = await api(`${route}${route.includes('?') ? '&' : '?'}part=${part}`, { approval_digest: preview.approval_digest });
+              for (const key of Object.keys(totals)) totals[key] += data[key];
+              if (data.removed != null) cleanup =
+                ` · removed ${data.removed} · kept edited meetings ${data.removal_skipped} · removal pending ${data.removal_pending}`;
+              if (part === 1) {
+                setStatus('First half finished. Waiting briefly before the second half…');
+                await new Promise(resolve => setTimeout(resolve, 10000));
+              }
+            } catch (err) {
+              setStatus(`Part ${part} could not finish. Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}. ${err.message}`);
+              return;
+            }
+          }
+          setStatus(`Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}${cleanup}`);
+        }
       }
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
@@ -184,7 +202,7 @@ function CalendarExport({ planId, enabled, removeCourse }) {
     {preview && <>
       {!removeCourse && <><p>{preview.events.length} meetings to add or keep in your primary calendar.</p>
       <details className="notes"><summary>View meetings to add or keep</summary>
-        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
+        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET{event.description && ` · ${event.description}`}{event.location && ` · ${event.location}`}</li>)}</ul>
       </details></>}
       {!!preview.removals?.length && <details className="notes"><summary>Meetings from dropped courses ({preview.removals.length})</summary>
         <ul className="calendar-list">{preview.removals.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
@@ -670,7 +688,7 @@ function EvaluationDetails({ entry }) {
   const { judgment } = entry;
   return <div className="evaluation-details">
     <div className="comparison-grid">{[['planner', 'Planner schedule'], ['one_shot', 'One Shot schedule']].map(([key, label]) => (
-      <section key={key}><h3>{label}</h3><ul className="evaluation-courses">
+      <section key={key}><h3>{label}</h3><p className="muted">{new Set(entry[key].map(course => course.course)).size} courses</p><ul className="evaluation-courses">
         {entry[key].map((course, index) => <li key={`${course.course}-${index}`}><span className="course-code">{course.course}</span> {course.title}</li>)}
       </ul></section>
     ))}</div>
@@ -696,7 +714,9 @@ function EvaluationTable({ entries, openId, onOpen }) {
           <tr><th scope="row">Case {entry.case}
             <small>Year {entry.year} · {entry.major} · {entry.school}</small>
             <small>Preferences: {entry.preferences.join(' · ')}</small>
-          </th><td>{entry.judgment.primary.score.toFixed(1)}</td><td>{entry.judgment.one_shot.score.toFixed(1)}</td>
+            <small>Preferred course count: {entry.course_count ?? 'not specified'}</small>
+          </th><td>{entry.judgment.primary.score.toFixed(1)}<small>{new Set(entry.planner.map(course => course.course)).size} courses</small></td>
+            <td>{entry.judgment.one_shot.score.toFixed(1)}<small>{new Set(entry.one_shot.map(course => course.course)).size} courses</small></td>
             <td><button type="button" className="text-button" aria-expanded={active} onClick={() => onOpen(active ? null : id)}>
               {winnerLabels[entry.judgment.winner]} · {active ? 'Hide details' : 'View details'}</button></td></tr>
           {active && <tr><td colSpan={4}><EvaluationDetails entry={entry} /></td></tr>}
@@ -929,7 +949,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
           <div className="chat-examples" role="group" aria-label="Example questions">
             {['Plan my schedule', 'What’s my current schedule?', 'When does registration end?',
-              'What deadlines do I have this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
+              'When am I busy on Google Calendar this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
               <button type="button" className="secondary" key={query} disabled={pending} onClick={() => send(query)}>{query}</button>
             ))}
           </div>
@@ -951,18 +971,18 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         previous={turn.previousSchedule} selected={Boolean(chosen)} isCurrent={isCurrent}
                         onViewCurrent={() => setPage('schedule')}
                         onReview={turn.skipped ? () => skipSchedule(turn.id, false) : null} />
-                    : <Schedule result={turn.result} onSelect={turn.followUp?.email_example ? applySelection : showSelection}
-                        selectionLabel={turn.followUp?.email_example ? 'Confirm drop and update Calendar' : undefined}
+                    : <Schedule result={turn.result} onSelect={turn.followUp?.email_context?.action === 'drop' ? applySelection : showSelection}
+                        selectionLabel={turn.followUp?.email_context?.action === 'drop' ? 'Confirm drop and update Calendar' : undefined}
                         onRefresh={refreshSavedPlan} onSkip={() => skipSchedule(turn.id, true)}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
-                    <p>{turn.result.message}</p>
+                    {turn.result.message && <p>{turn.result.message}</p>}
                     {turn.result.show_saved_schedule && <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>}
                     {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id}
                       enabled={calendarEnabled} removeCourse={turn.result.calendar_remove_course} />}
                     {(turn.result.email_draft_id || turn.result.show_email_composer) && <EmailPanel api={api}
                       enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id}
-                      initialPurpose={/^(?:draft|write|compose) an? (?:email|e-mail)[.!?]?$/i.test(turn.message.trim()) ? '' : turn.message.slice(0, 1200)} />}
+                      context={turn.result.email_context} initialPurpose={turn.result.email_purpose || ''} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
                       {turn.result.fields?.includes('completed_courses') && <p className="muted">
@@ -974,12 +994,13 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                     <SourceLinks sources={turn.result.citations} />
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
-                {isCurrent && turn.followUp?.email_example && selectedPlan.calendar_cleanup &&
+                {isCurrent && turn.followUp?.email_context?.action === 'drop' && selectedPlan.calendar_cleanup &&
                   <CalendarCleanup plan={selectedPlan} onUpdate={setSelectedPlan} />}
                 {turn.followUp && <section className="chat-follow-up" aria-label={turn.followUp.show_email_composer ? 'Email draft' : 'Professor follow-up'}>
                   <p>{turn.followUp.message}</p>
                   {(turn.followUp.email_draft_id || turn.followUp.show_email_composer) && <EmailPanel api={api}
-                    enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id} example={turn.followUp.email_example} />}
+                    enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id}
+                    context={turn.followUp.email_context} initialPurpose={turn.followUp.email_purpose || ''} />}
                   <SourceLinks sources={turn.followUp.citations} />
                 </section>}
                 {turn.runId && <Trace runId={turn.runId} />}

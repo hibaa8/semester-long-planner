@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
-from planner.comparison import BlindJudgment, OneShotChoice, OneShotResult, judge_schedules
+from planner.comparison import BlindJudgment, OneShotChoice, OneShotResult, generate_one_shot, judge_schedules
 from planner.fixture import demo_snapshot
 from planner.workflow import PlanningWorkflow
 from test_planner import request
@@ -20,6 +20,28 @@ class ComparisonTests(TestCase):
         self.owner = uuid4()
         self.app.dependency_overrides[identity] = lambda: self.owner
         self.client = TestClient(self.app)
+
+    def test_one_shot_retries_a_transient_model_timeout(self):
+        snapshot = demo_snapshot()
+        choice = OneShotChoice(section_ids=["DEMO-CS1-A"], rationale="A single proposal")
+        with (patch("planner.comparison._run", new_callable=AsyncMock,
+                    side_effect=[TimeoutError(), choice]) as run,
+              patch("planner.comparison.asyncio.sleep", new_callable=AsyncMock) as sleep):
+            result = asyncio.run(generate_one_shot("test-model", request(), snapshot, PlanningWorkflow()))
+        self.assertEqual(run.await_count, 2)
+        sleep.assert_awaited_once_with(1)
+        self.assertEqual(result.candidate.sections[0].id, "DEMO-CS1-A")
+
+    def test_one_shot_timeout_returns_a_useful_error(self):
+        plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+        route = f"/v1/plans/{plan['plan_id']}/one-shot"
+        with (patch("planner.comparison._run", new_callable=AsyncMock,
+                    side_effect=TimeoutError()) as run,
+              patch("planner.comparison.asyncio.sleep", new_callable=AsyncMock)):
+            response = self.client.post(route)
+        self.assertEqual(response.status_code, 503)
+        self.assertIn("timed out after a retry", response.json()["detail"])
+        self.assertEqual(run.await_count, 2)
 
     def test_reversing_the_labels_exposes_positional_judge_bias(self):
         snapshot = demo_snapshot()
@@ -175,7 +197,10 @@ class ComparisonTests(TestCase):
         self.assertEqual(plan["result"]["type"], "schedule_result")
         conversation = {"conversation_id": plan["conversation_id"]}
         self.assertIn("Tuesday", chat("What classes do I have on Tuesday?", **conversation)["result"]["message"])
-        self.assertIn("Subject:", chat("Write an email to my professor about office hours.", **conversation)["result"]["message"])
+        email = chat("Write an email to my professor about office hours.", **conversation)["result"]
+        self.assertEqual(email["message"], "")
+        self.assertTrue(email["show_email_composer"])
+        self.assertIn("office hours", email["email_purpose"])
         self.assertEqual(client.put("/v1/profile", json={
             "major": "CS", "school": "SEAS", "term": "2027-spring",
             "graduation_term": "2028-spring", "year": 3, "max_credits": 12,

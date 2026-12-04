@@ -12,6 +12,7 @@ class StrictModel(BaseModel):
 class Interval(StrictModel):
     start: datetime
     end: datetime
+    location: str | None = None
 
     @model_validator(mode="after")
     def check_range(self):
@@ -265,6 +266,8 @@ class Message(StrictModel):
     email_draft_id: UUID | None = None
     show_email_composer: bool = False
     email_example: EmailContent | None = None
+    email_purpose: str | None = None
+    email_context: "EmailContext | None" = None
     calendar_plan_id: UUID | None = None
     calendar_remove_course: str | None = None
     show_saved_schedule: bool = False
@@ -328,11 +331,19 @@ class SemesterUpdate(StrictModel):
     message: str
 
 
+class EmailContext(StrictModel):
+    course_id: str = Field(min_length=1, max_length=50)
+    title: str = Field(min_length=1, max_length=160)
+    instructor: str | None = Field(default=None, max_length=160)
+    action: Literal["drop"] | None = None
+
+
 class EmailRequest(StrictModel):
     to: list[Annotated[str, Field(pattern=r"^[^\s<>,@]+@[^\s<>,@]+\.[^\s<>,@]+$", max_length=254)]] = Field(
         min_length=1, max_length=10
     )
     purpose: str | None = Field(default=None, min_length=1, max_length=1200)
+    context: EmailContext | None = None
     content: EmailContent | None = None
 
 

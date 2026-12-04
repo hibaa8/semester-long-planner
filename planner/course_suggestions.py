@@ -1,9 +1,9 @@
-from collections import Counter
 from statistics import mean
 
 from .course_load import load_guidance
 from .preference_evidence import same_instructor
 from .programs import computer_science_subject
+from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
 from .workflow import eligible_sections, linked_bundle
 
@@ -56,8 +56,6 @@ def suggestion_card(sections, reviews, *, recommend_instructor=False):
         return CourseSuggestion(sections=sections)
 
     ratings = [review.fit * 5 for review in matched if review.fit is not None]
-    styles = Counter(style for review in matched for style in set(review.teaching_styles))
-    loads = [review.heavy for review in matched if review.heavy is not None]
     count = len(matched)
     count_label = f"{count} matched student review" + ("s" if count != 1 else "")
     average = mean(ratings) if ratings else None
@@ -67,23 +65,7 @@ def suggestion_card(sections, reviews, *, recommend_instructor=False):
         lines = [f"{average:.1f}/5 from {len(ratings)} rated reviews ({count_label} total)."]
     else:
         lines = [f"{count_label.capitalize()}."]
-    if styles:
-        labels = {"structured": "structured instruction"}
-        top = sorted(styles, key=lambda style: (-styles[style], style))[:3]
-        lines.append("Reported teaching style includes " + ", ".join(labels.get(style, style) for style in top) + ".")
-    if loads:
-        load = {frozenset({True}): "demanding", frozenset({False}): "manageable"}.get(frozenset(loads))
-        if len(loads) == 1:
-            lines.append(f"One review describes the workload as {load}.")
-        elif load:
-            lines.append(f"{len(loads)} reviews describe the workload as {load}.")
-        else:
-            lines.append("Students report mixed experiences with workload.")
-    if quotes := list(dict.fromkeys(review.summary for review in matched if review.summary)):
-        # A short attributed excerpt provides context when no rating or teaching style was reported.
-        if not styles:
-            end = "" if quotes[0].endswith((".", "?", "!")) else "…"
-            lines.append(f"One student wrote: “{quotes[0]}{end}”")
+    lines.append(summarize_reviews(matched))
     if recommend_instructor:
         if len(ratings) >= 2 and average >= 4:
             lines.append("I’d put this section on your shortlist based on the ratings. Use the workload reports to decide whether it fits your semester.")

@@ -10,7 +10,7 @@ from pydantic import Field, TypeAdapter
 
 from .comparison import OneShotResult
 from .schema import (
-    ChatInput, ChatResult, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleResult, Selection,
+    ChatInput, ChatResult, EmailContext, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleResult, Selection,
     SemesterUpdate, StrictModel, TermSnapshot,
 )
 
@@ -44,6 +44,7 @@ class Conversation(StrictModel):
     prior_plan_ids: list[UUID] = Field(default_factory=list, max_length=4)
     review_course: str | None = None
     awaiting_review_course: bool = False
+    last_drop: EmailContext | None = None
 
 
 class SQLiteStore:

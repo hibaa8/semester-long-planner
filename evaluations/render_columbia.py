@@ -30,6 +30,15 @@ def section_text(sections):
     return "<br>".join(f'{s["course"]} · {s["instructor"] or "Instructor pending"}' for s in sections) or "No sections"
 
 
+def load_text(sections, profile):
+    count = len({section["course"] for section in sections if section["credits"] > 0})
+    credits = sum(section["credits"] for section in sections)
+    credit_fit = "credits in range" if profile["min_credits"] <= credits <= profile["max_credits"] else "credits out of range"
+    preferred = profile.get("course_count")
+    count_fit = ("count matches" if preferred == count else "count differs") if preferred is not None else "count not specified"
+    return f"{count} courses · {credits:g} credits · {credit_fit}; {count_fit}"
+
+
 def render(data, first_pass=None):
     rows = data["cases"]
     metadata = data["metadata"]
@@ -80,7 +89,11 @@ def render(data, first_pass=None):
         "## Method",
         "",
         "Each case gives both systems the same term, synthetic completed courses, academic year, planned graduation, "
-        "subject interest, credit cap and availability. The planner ran its normal bounded candidate workflow. "
+        "subject interest, credit cap and availability. "
+        + ("These stored cases did not specify a course count. " if all(
+            row["request"]["profile"].get("course_count") is None for row in rows
+        ) else "The profiles use alternating synthetic four- and five-course preferences. ")
+        + "The planner ran its normal bounded candidate workflow. "
         "One Shot received the same frozen section pool and made one proposal. The same deterministic validator "
         "checked both results. The separate judge received sections and evidence as randomly ordered A/B, with "
         "generator identities and reasoning omitted.",
@@ -103,13 +116,15 @@ def render(data, first_pass=None):
         "",
         "## Twenty-case scorecard",
         "",
-        "| Case | Program | Year | Interest | Planner | One Shot | Matched instructor sections¹ | Winner |",
-        "|---:|---|---|---|---|---|---:|---|",
+        "| Case | Program | Year | Interest | Preferred courses | Planner load | One Shot load | Planner | One Shot | Matched instructor sections¹ | Winner |",
+        "|---:|---|---|---|---:|---|---|---|---|---:|---|",
     ])
     for row in rows:
         profile = row["request"]["profile"]
         lines.append(f"| {row['case']:02} | {PROGRAM[profile['major']]} | {YEAR[profile['year']]} | "
-                     f"{', '.join(profile['interests'])} | {score_cell(row, 'primary')} | "
+                     f"{', '.join(profile['interests'])} | {profile.get('course_count') or '—'} | "
+                     f"{load_text(row['primary'], profile)} | "
+                     f"{load_text(row['baseline'], profile)} | {score_cell(row, 'primary')} | "
                      f"{score_cell(row, 'one_shot')} | {row['instructor_sections_matched']} | {result_label(row)} |")
     lines.extend(["", "¹ Distinct sections with matched CULPA evidence across both schedules.", "",
                   "## Schedules compared", "",
@@ -121,8 +136,8 @@ def render(data, first_pass=None):
                   "The completed courses below are the relevant history supplied to both systems. "
                   "Each profile also has a synthetic 45-minute busy block. Where listed, the earliest "
                   "start applies throughout the term.", "",
-                  "| Case | Graduation | Credit range | Availability, ET | Selected history | Trace ID |",
-                  "|---:|---|---|---|---|---|"])
+                  "| Case | Graduation | Credit range | Preferred courses | Availability, ET | Selected history | Trace ID |",
+                  "|---:|---|---|---:|---|---|---|"])
     for row in rows:
         profile = row["request"]["profile"]
         interval = row["request"]["busy_blocks"][0]
@@ -130,7 +145,8 @@ def render(data, first_pass=None):
         if profile["earliest_start"]:
             availability += f'; earliest {profile["earliest_start"][:5]}'
         lines.append(f"| {row['case']:02} | {profile['graduation_term']} | {profile['min_credits']:g}–"
-                     f"{profile['max_credits']:g} | {availability} | {', '.join(profile['completed_courses'])} | "
+                     f"{profile['max_credits']:g} | {profile.get('course_count') or '—'} | "
+                     f"{availability} | {', '.join(profile['completed_courses'])} | "
                      f"`{row['trace_id']}` |")
     example = next((row for row in both_valid if row["case"] == 2), both_valid[0] if both_valid else rows[1])
     lines.extend(["", f"## Judge reasons for case {example['case']:02}", "",
