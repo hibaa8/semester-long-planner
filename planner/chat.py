@@ -26,6 +26,10 @@ NEW_PLAN = re.compile(
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
 CALENDAR_EXPORT = re.compile(r"\b(?:add|export|sync|put)\b[^.!?]*\b(?:calendar|calendaer)\b", re.I)
 EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
+REGISTRATION_QUESTION = re.compile(
+    r"\b(?:registration(?:\s+(?:end|start|dates?|deadline|appointment)\w*)?|register|change of program|add/drop|add drop|last day to add|add deadline)\b",
+    re.I,
+)
 SAVED_SCHEDULE = re.compile(
     r"\b(?:(?:what(?:['’]?s| is)|show me|show|view|open) (?:my |the )?(?:(?:current|saved) )?schedule"
     r"|what (?:classes|courses) am i taking)\b", re.I,

@@ -26,7 +26,8 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_SWAP, CS_ADDITION, CS_REPLACEMENT, DIVERSIFY_SCHEDULE, EMAIL_DRAFT, FRESH_PLAN,
-                   MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN, PROFESSOR_REVIEWS, REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
+                   MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN, PROFESSOR_REVIEWS, REGISTRATION_QUESTION,
+                   REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
                    ChatRouter, PreferencesIntake, SemesterAgent, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term, stated_course_history)
 from .course_load import count_courses
@@ -39,7 +40,7 @@ from .schema import (
     Blocked, ChatInput, ChatResult, EmailApproval, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
-from .registration import POLICY_RECORDS, REGISTRATION
+from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
 from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fetch_reviews, normalized_name
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
@@ -973,12 +974,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         professor_only = professor and not query
         export_requested = bool(inputs is None and CALENDAR_EXPORT.search(query))
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
+        registration_requested = bool(inputs is None and not (drafting_requested or export_requested)
+                                      and not NEW_PLAN.search(query.casefold()) and REGISTRATION_QUESTION.search(query))
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
         reviewing_professor = bool(inputs is None and (PROFESSOR_REVIEWS.search(query) or (
             conversation.awaiting_review_course and course_codes(query) and
             not re.search(r"\b(?:add|drop|delete|remove|replace|swap|change)\b", query, re.I)
         )))
-        read_action = viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
+        read_action = viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only or registration_requested
         swap = None
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
@@ -1033,7 +1036,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
                         and (updates or another or diversify) and requested in (None, recent.inputs.term)
                         and not FRESH_PLAN.search(body.message))
-        if swap and "excluded_courses" not in updates:
+        if registration_requested:
+            with span("agent", "Semester Agent"), span("skill", "Look up published registration dates") as details:
+                saved = await read_profile(user) if not requested else None
+                term = requested or (saved.term if saved else recent.inputs.term if recent else snapshot.term)
+                outcome = registration_answer(term)
+                details["term"] = term
+        elif swap and "excluded_courses" not in updates:
             outcome = Message(message="Which class should I replace? Give me its course code, and I’ll keep the other sections fixed.")
         elif revision:
             previous = current_recommendation.recommended.candidate
@@ -1205,13 +1214,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                                   calendar_plan_id=selected.plan.plan_id)
                         elif drafting_requested and not guest_mode:
                             addresses = list(dict.fromkeys(re.findall(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", body.message)))[:10]
+                            outcome.show_email_composer = True
+                            if re.fullmatch(r"\s*(?:draft|write|compose)\s+(?:an?\s+)?(?:email|e-mail)[.!?]*\s*", query, re.I):
+                                outcome.message = "Enter the recipient and what you want the email to say. You’ll review it before sending."
                             if addresses and router.model:
                                 try:
                                     draft = await create_email(EmailRequest(to=addresses, purpose=body.message[:1200]), user)
                                 except HTTPException as exc:
                                     if exc.status_code != 503:
                                         raise
-                                    outcome.message += "\n\nUse the email panel to prepare a draft for approval."
+                                    outcome.message += "\n\nYou can prepare the draft here for approval."
                                 else:
                                     outcome = Message(message="Review the draft before approving it for Gmail.",
                                                       email_draft_id=draft.id)

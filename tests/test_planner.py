@@ -113,6 +113,35 @@ class Api(unittest.TestCase):
         response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
         self.assertEqual(response.status_code, 401)
 
+    def test_registration_examples_and_inline_email_route_without_model(self):
+        app = create_app(router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        client = TestClient(app)
+
+        def ask(message):
+            response = client.post("/v1/chat/messages", json={
+                "message": message, "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["result"]
+
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model:
+            spring = ask("When does registration end?")
+            self.assertIn("November 25, 2026", spring["message"])
+            self.assertIn("January 29, 2027", spring["message"])
+            self.assertTrue(any(item["url"].endswith("academic-calendar") for item in spring["citations"]))
+            fall = ask("When does Fall 2027 registration end?")
+            self.assertIn("April 16, 2027", fall["message"])
+            self.assertIn("September 17, 2027", fall["message"])
+            self.assertIn("don’t have verified", ask("When does Spring 2029 registration end?")["message"])
+            draft = ask("Draft an email")
+            self.assertTrue(draft["show_email_composer"])
+            self.assertIn("Enter the recipient", draft["message"])
+            self.assertIsNone(draft["email_draft_id"])
+            model.assert_not_awaited()
+        self.assertEqual(app.state.store.for_owner("email_drafts", self.user), [])
+
     def test_current_schedule_reviews_and_one_class_changes_work_without_model(self):
         from planner.storage import PlanRecord
 

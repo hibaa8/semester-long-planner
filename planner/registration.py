@@ -1,6 +1,8 @@
 """Published registration dates. A student's Vergil appointment controls access."""
 
-from .schema import Citation, PolicyRecord
+from datetime import date
+
+from .schema import Citation, Message, PolicyRecord
 from .course_load import load_guidance
 
 
@@ -19,7 +21,36 @@ REGISTRATION = {
         "appointment_url": APPOINTMENT_URL,
         "note": "Published university dates. Check your assigned appointment and school-specific rules in Vergil.",
     },
+    "2027-fall": {
+        "term": "2027-fall",
+        "advance_registration_start": "2027-04-12",
+        "advance_registration_end": "2027-04-16",
+        "first_day_of_classes": "2027-09-07",
+        "change_of_program_deadline": "2027-09-17",
+        "calendar_url": CALENDAR_URL,
+        "appointment_url": APPOINTMENT_URL,
+        "note": "Published university dates. Check your assigned appointment and school-specific rules in Vergil.",
+    },
 }
+
+
+def registration_answer(term):
+    sources = [Citation(id="columbia-registration-calendar", kind="policy", title="Columbia academic calendar", url=CALENDAR_URL),
+               Citation(id="columbia-registration-appointments", kind="policy", title="Registration and Vergil appointments", url=APPOINTMENT_URL)]
+    year, season = term.split("-", 1) if "-" in term else (term, "")
+    label = f"{season.title()} {year}".strip()
+    dates = REGISTRATION.get(term)
+    if not dates:
+        return Message(message=f"I don’t have verified registration dates for {label}. Check the Registrar’s academic calendar and your Vergil appointment.",
+                       citations=sources)
+    start = date.fromisoformat(dates["advance_registration_start"])
+    end = date.fromisoformat(dates["advance_registration_end"])
+    add = date.fromisoformat(dates["change_of_program_deadline"])
+    return Message(message=(f"The published {label} advance registration window is {start:%B} {start.day}, {start.year} "
+                            f"through {end:%B} {end.day}, {end.year}. "
+                            f"The published last day to add a class is {add:%B} {add.day}, {add.year}. "
+                            "Check Vergil for your assigned registration appointment and any school-specific deadlines."),
+                   citations=sources)
 
 
 POLICY_RECORDS = [

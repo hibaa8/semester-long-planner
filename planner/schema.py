@@ -251,6 +251,7 @@ class Message(StrictModel):
     message: str
     citations: list[Citation] = Field(default_factory=list)
     email_draft_id: UUID | None = None
+    show_email_composer: bool = False
     calendar_plan_id: UUID | None = None
     show_saved_schedule: bool = False
 
