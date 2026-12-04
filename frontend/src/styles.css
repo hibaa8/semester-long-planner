@@ -227,7 +227,6 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
   .primary, .secondary { transition: none; }
 }
 
-<<<<<<< Updated upstream
 /* ---- Connected accounts and email panels ---- */
 .panel { margin-top: 12px; }
 .panel > summary { cursor: pointer; font-weight: 600; }
@@ -238,7 +237,6 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
 .email-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .email-form input, .email-form textarea { font: inherit; padding: 6px 8px; border: 1px solid #d1d5db; border-radius: 6px; }
 .email-draft pre { white-space: pre-wrap; font: inherit; background: #f9fafb; border: 1px solid #e5e7eb; border-radius: 6px; padding: 8px; }
-=======
 /* ---- Landing page (signed-out) ---- */
 .landing { --landing-width: 1120px; color: var(--ink); }
 .landing > * { width: min(100% - 56px, var(--landing-width)); margin-inline: auto; }
@@ -293,4 +291,3 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
   .week-preview-grid { grid-template-rows: auto 260px; }
   .week-preview-class span { display: none; }
 }
->>>>>>> Stashed changes
