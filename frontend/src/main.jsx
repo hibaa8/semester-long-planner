@@ -783,13 +783,16 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
     </form>
     {guestMode && <p className="muted">One Shot and Evaluate are unavailable in guest mode.</p>}
     {error && <p role="alert" className="error">{error}</p>}
-    {baseline && plan ? <div className={`comparison-outcomes${judgment ? ' with-scores' : ''}`}><div className="comparison-grid schedule-comparison">
-      <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
-        candidate={plan.recommended.candidate} errors={judgment?.primary.validation_errors} />
-      <ScheduleTable title="One Shot schedule" candidate={baseline?.candidate}
-        errors={judgment?.one_shot.validation_errors || baseline?.validation_errors}
-        empty="Run One Shot to generate a schedule." />
-    </div>{judgment && <JudgeTable judgment={judgment} compact />}</div>
+    {baseline && plan ? <>
+      <div className="comparison-grid schedule-comparison">
+        <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
+          candidate={plan.recommended.candidate} errors={judgment?.primary.validation_errors} />
+        <ScheduleTable title="One Shot schedule" candidate={baseline.candidate}
+          errors={judgment?.one_shot.validation_errors || baseline.validation_errors}
+          empty="Run One Shot to generate a schedule." />
+      </div>
+      {judgment && <JudgeTable judgment={judgment} compact />}
+    </>
       : <p className="muted">{plan ? 'Run One Shot to compare it with this planner schedule.' : 'Generate a planner schedule in chat to enable the comparison.'}</p>}
     {baseline?.rationale && <details className="notes"><summary>One Shot rationale</summary><p>{baseline.rationale}</p></details>}
     {judgment && <details className="notes"><summary>View scoring reasons</summary><JudgeTable judgment={judgment} /><JudgeEvidence judgment={judgment} /></details>}
