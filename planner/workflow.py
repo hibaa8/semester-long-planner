@@ -74,6 +74,10 @@ class RevisionFocus:
     workload: str | None = None
     min_departments: int | None = None
     excluded_candidate: str | None = None
+    locked_sections: frozenset[str] | None = None
+
+    def keeps_sections(self, candidate):
+        return self.locked_sections is None or self.locked_sections <= {s.id for s in candidate.sections}
 
     def section_priority(self, section):
         code = section.course_id.upper().replace(" ", "")
@@ -245,6 +249,41 @@ class SchedulingAgent:
                 tuple(s.id for s in bundle),
             ))
             bundles.append(choices)
+
+        if focus and focus.locked_sections is not None:
+            fixed = [s for s in previous if s.id in focus.locked_sections]
+            current = {s.id: s for group in groups for s in group}
+            if any(s.id not in current or (s.meetings, s.credits, s.instructor) != (
+                current[s.id].meetings, current[s.id].credits, current[s.id].instructor
+            ) for s in fixed):
+                return [], False
+            fixed = [current[s.id] for s in fixed]
+            used = {s.course_id for s in fixed}
+            needed = request.profile.course_count - count_courses(fixed)
+            options = [()] if needed == 0 else (bundle for choices in bundles for bundle in choices)
+            candidates = {}
+            for bundle in options:
+                if any(s.course_id in used for s in bundle):
+                    continue
+                if use_load_target and any(alternatives.get(s.course_id, set()) & used for s in bundle):
+                    continue
+                if focus.courses and not set(focus.courses) <= used | {s.course_id for s in bundle}:
+                    continue
+                if any(a.overlaps(b) for s in fixed for a in s.meetings or () for t in bundle for b in t.meetings or ()):
+                    continue
+                sections = [*fixed, *bundle]
+                ids = {s.id for s in sections}
+                if any(s.status != "open" or not set(s.linked_section_ids) <= ids for s in sections):
+                    continue
+                credits = sum(s.credits for s in sections)
+                if not request.profile.min_credits <= credits <= request.profile.max_credits:
+                    continue
+                key = "\n".join(sorted(s.id for s in sections))
+                candidate = Candidate(id=sha256(key.encode()).hexdigest()[:20], sections=sections, credits=credits)
+                candidates[candidate.id] = candidate
+                if len(candidates) == limit:
+                    break
+            return list(candidates.values()), len(candidates) == limit
 
         limited = False
         guided = use_load_target or request.profile.course_count is not None
@@ -803,7 +842,7 @@ class PlanningWorkflow:
             for item in (run.recommended, *run.alternatives, *run.rejected):
                 if item.candidate:
                     unique.setdefault(item.candidate.id, item.candidate)
-        candidates = list(unique.values())
+        candidates = [candidate for candidate in unique.values() if not focus or focus.keeps_sections(candidate)]
         previous = current.recommended.candidate.sections
         with span("validator", "Validator · review existing candidates") as details:
             valid, rejected = self.validator.filter(candidates, request, snapshot)

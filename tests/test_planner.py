@@ -113,6 +113,69 @@ class Api(unittest.TestCase):
         response = self.client.post("/v1/plans", json=request().model_dump(mode="json"))
         self.assertEqual(response.status_code, 401)
 
+    def test_current_schedule_reviews_and_one_class_changes_work_without_model(self):
+        from planner.storage import PlanRecord
+
+        fixture = demo_snapshot()
+        codes = ("COMS W3157", "COMS W3261", "COMS W3203", "COMS W4170", "COMS W4701",
+                 "COMS W4111", "COMS W4721", "MATH UN2015")
+        sections = [s.model_copy(update={"course_id": code}) for s, code in zip(fixture.sections, codes)]
+        selected_sections = [sections[i] for i in (1, 2, 5, 6, 7)]
+        snapshot = fixture.model_copy(update={"sections": sections})
+        inputs = request()
+        inputs.profile.max_credits = 18
+        draft = PlanningWorkflow().run(inputs, snapshot)
+        original = Candidate(id="synthetic-selected", sections=selected_sections, credits=15)
+        workflow = PlanningWorkflow()
+        draft = draft.model_copy(update={"recommended": workflow.evaluation.score(
+            original, workflow.teacher.enrich([original], snapshot)[original.id], inputs, snapshot,
+        )})
+        router = ChatRouter(model="test-model")
+        app = create_app(snapshot=snapshot, router=router)
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, draft.plan_id,
+                            PlanRecord(result=draft, inputs=inputs, snapshot=snapshot, selected=draft))
+        client = TestClient(app)
+
+        def ask(message, conversation_id=None):
+            response = client.post("/v1/chat/messages", json={"message": message, "conversation_id": conversation_id,
+                                                              "client_message_id": str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model:
+            saved = ask("whats my schedule")["result"]
+            self.assertTrue(saved["show_saved_schedule"])
+            self.assertIn("COMS W3261", saved["message"])
+            question = ask("What are the reviews for this course?")
+            self.assertIn("Which course", question["result"]["message"])
+            review = ask("COMS W3261", question["conversation_id"])["result"]
+            self.assertIn("Synthetic evidence", review["message"])
+            self.assertFalse(any("COMS W4170" in source["title"] for source in review["citations"]))
+            change = ask("Replace COMS W3261 with COMS W4170")["result"]
+            self.assertEqual(change["type"], "schedule_result", change)
+            proposed = change["recommended"]["candidate"]
+            self.assertEqual({s["id"] for s in proposed["sections"]}, {s.id for s in selected_sections[1:]} | {sections[3].id})
+            self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], original.id)
+            blocked = ask("Replace COMS W3261 with COMS W9999")["result"]
+            self.assertEqual(blocked["type"], "blocked")
+            removed = ask("Delete COMS W3261")["result"]
+            self.assertEqual(removed["type"], "schedule_result", removed)
+            self.assertEqual({s["id"] for s in removed["recommended"]["candidate"]["sections"]},
+                             {s.id for s in selected_sections[1:]})
+            added = ask("Add another class because the course load isn't challenging enough")["result"]
+            self.assertEqual(added["type"], "schedule_result", added)
+            added_sections = {s["id"] for s in added["recommended"]["candidate"]["sections"]}
+            self.assertEqual(len(added_sections), 6)
+            self.assertTrue({s.id for s in selected_sections} < added_sections)
+            self.assertIn("Which class", ask("Help me swap a class")["result"]["message"])
+            selection = client.post(f"/v1/plans/{change['plan_id']}/selection", json={"candidate_id": proposed["id"],
+                                      "expected_revision": 0, "idempotency_key": str(uuid4())})
+            self.assertEqual(selection.status_code, 200, selection.text)
+            self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], proposed["id"])
+            model.assert_not_awaited()
+
     def test_planning_still_works_when_model_classification_is_invalid(self):
         router = ChatRouter(model="test-model")
         app = create_app(router=router)
@@ -258,7 +321,7 @@ class Api(unittest.TestCase):
             "candidate_id": chosen, "expected_revision": 0, "idempotency_key": str(uuid4()),
         })
         self.assertEqual(response.status_code, 200)
-        for query in ("I want to manage my courses", "Show my schedule", "Help me swap a class", "What classes am I taking?"):
+        for query in ("I want to manage my courses", "Show my schedule", "What classes am I taking?"):
             response = self.client.post("/v1/chat/messages", json={
                 "message": query, "client_message_id": str(uuid4()),
             })

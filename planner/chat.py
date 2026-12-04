@@ -20,12 +20,20 @@ from .sources import COURSE
 
 
 NEW_PLAN = re.compile(
-    r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan) (?:a |my |the )?schedule"
+    r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan|generate) (?:a |my |the )?(?:new )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
 CALENDAR_EXPORT = re.compile(r"\b(?:add|export|sync|put)\b[^.!?]*\b(?:calendar|calendaer)\b", re.I)
 EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
+SAVED_SCHEDULE = re.compile(
+    r"\b(?:(?:what(?:['’]?s| is)|show me|show|view|open) (?:my |the )?(?:(?:current|saved) )?schedule"
+    r"|what (?:classes|courses) am i taking)\b", re.I,
+)
+PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
+COURSE_SWAP = re.compile(r"\b(?:replace|swap|switch out|change(?!\s+(?:it|the schedule|my schedule)\b))"
+                         r"\s+(.+?)(?:\s+(?:with|for|to)\s+(.+))?[.!?]*$", re.I)
+MORE_CHALLENGING = re.compile(r"\b(?:more challenging|(?:isn['’]t|is not) challenging enough)\b", re.I)
 MANAGE_PLAN = re.compile(
     r"\b(?:manage|track|already (?:chose|chosen|picked|selected|decided)|current (?:classes|courses|schedule)"
     r"|my (?:saved|existing|enrolled) (?:classes|courses|schedule)|what (?:am i taking|classes do i have)"
@@ -63,6 +71,16 @@ def term_value(match):
 
 def course_codes(text):
     return list(dict.fromkeys(f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(text.upper())))
+
+
+def mentioned_courses(message, sections):
+    codes = {re.sub(r"\s+", "", code.upper()) for code in course_codes(message)}
+    query = message.casefold()
+    return set(section.course_id for section in sections if section.credits and (
+        section.course_id.upper().replace(" ", "") in codes
+        or re.search(rf"(?<!\w){re.escape(section.course_id.casefold())}(?!\w)", query)
+        or (len(section.title) > 4 and section.title.casefold() in query)
+    ))
 
 
 def stated_course_history(message, awaiting_history):
@@ -118,7 +136,7 @@ def requested_earliest_start(message):
 
 def local_schedule_changes(message, candidate=None):
     if re.search(r"\b(?:email|calendar|deadline|when|why|who)\b", message, re.I) or re.search(
-        r"\b(?:do not|don't|would not|wouldn't)\s+(?:want to\s+)?(?:add|drop|remove|change|prefer)\b", message, re.I
+        r"\b(?:do not|don't|would not|wouldn't)\s+(?:want to\s+)?(?:add|drop|remove|delete|change|replace|swap|prefer)\b", message, re.I
     ):
         return {}
     fields = {"course_count": requested_course_count(message, candidate),
@@ -139,16 +157,23 @@ def local_schedule_changes(message, candidate=None):
     workload = re.search(r"\b(light(?:er)?|balanced|challenging)\s+(?:course load|workload)\b", message, re.I)
     if workload and re.search(r"\b(?:want|prefer|like|aim|keep)\b", message, re.I):
         fields["preferred_workload"] = workload[1].lower().replace("lighter", "light")
+    elif MORE_CHALLENGING.search(message) and (fields["course_count"] or re.search(r"\b(?:want|make|prefer)\b", message, re.I)):
+        fields["preferred_workload"] = "challenging"
     courses = course_codes(message)
     listed = {section.course_id for section in candidate.sections} if candidate else set()
-    swap = re.search(r"\b(?:replace|swap|switch out)\s+(.+?)\s+(?:with|for|to)\s+(.+)",
-                     message, re.I)
-    if swap and (outgoing := course_codes(swap[1])) and (incoming := course_codes(swap[2])):
-        fields.update(excluded_courses=outgoing, preferred_courses=incoming)
-    elif courses and re.search(r"\b(?:avoid|exclude|drop|remove|not to take)\b", message, re.I):
-        fields["excluded_courses"] = courses
-        if candidate and listed.intersection(courses) and re.search(r"\b(?:drop|remove)\b", message, re.I):
-            fields["course_count"] = count_courses(candidate.sections) - len(listed.intersection(courses))
+    swap = COURSE_SWAP.search(message) if candidate else None
+    if swap and (outgoing := mentioned_courses(swap[1], candidate.sections)):
+        fields["excluded_courses"] = sorted(outgoing)
+        if swap[2] and (incoming := course_codes(swap[2])):
+            fields["preferred_courses"] = incoming
+        if MORE_CHALLENGING.search(message):
+            fields["preferred_workload"] = "challenging"
+    elif re.search(r"\b(?:avoid|exclude|drop|remove|delete|not to take)\b", message, re.I):
+        exclusions = courses or (sorted(mentioned_courses(message, candidate.sections)) if candidate else [])
+        if exclusions:
+            fields["excluded_courses"] = exclusions
+            if candidate and listed.intersection(exclusions) and re.search(r"\b(?:drop|remove|delete)\b", message, re.I):
+                fields["course_count"] = count_courses(candidate.sections) - len(listed.intersection(exclusions))
     elif courses and re.search(r"\b(?:add|include|take|prefer|want)\b", message, re.I):
         fields["preferred_courses"] = courses
         if candidate and set(courses) - listed and re.search(r"\badd\b", message, re.I):
@@ -169,7 +194,7 @@ def local_schedule_changes(message, candidate=None):
         interest = re.search(r"\b(?:i(?:'d| would)? prefer)\s+([\w -]+?)(?:\s+(?:classes|courses))?[.!?]?$", message, re.I)
     if (interest and not name and not style and not courses and not DIVERSIFY_SCHEDULE.search(message)
             and re.search(r"\b(?:prefer|want|add|interested|focus|more)\b", message, re.I)
-            and not set(interest[1].casefold().split()) <= {"classes", "courses"}):
+            and not set(interest[1].casefold().split()) <= {"classes", "courses", "challenging"}):
         fields["interests"] = [interest[1].strip()]
     return {field: value for field, value in fields.items() if value is not None}
 

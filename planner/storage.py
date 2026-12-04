@@ -37,6 +37,8 @@ class Conversation(StrictModel):
     revision: int = 0
     plan_id: UUID | None = None
     prior_plan_ids: list[UUID] = Field(default_factory=list, max_length=4)
+    review_course: str | None = None
+    awaiting_review_course: bool = False
 
 
 class SQLiteStore:
