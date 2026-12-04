@@ -1,5 +1,6 @@
 import asyncio
 from base64 import urlsafe_b64decode
+from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from pathlib import Path
@@ -13,11 +14,13 @@ import httpx
 import unittest
 
 from planner.api import create_app, identity
-from planner.calendar import FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE, GoogleCalendar
+from planner.calendar import (EVENTS_URL, FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE,
+                              CalendarUnavailable, GoogleCalendar, add_schedule_events, schedule_event_part,
+                              schedule_event_preview)
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
 from planner.fixture import demo_snapshot
-from planner.schema import EmailDraft, PlanInput
+from planner.schema import EmailDraft, Interval, PlanInput
 from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for, prerequisites
 from bs4 import BeautifulSoup
 from planner.storage import PlanRecord, SQLiteStore
@@ -92,6 +95,27 @@ class Sources(unittest.TestCase):
         self.assertEqual(updated.credits, 3)
         self.assertEqual(updated.meetings[0].start.isoformat(), "2027-01-19T11:40:00-05:00")
         self.assertEqual({meeting.start.weekday() for meeting in updated.meetings}, {1, 3})
+        self.assertEqual({meeting.location for meeting in updated.meetings}, {"CHA CHANDLER"})
+
+    def test_calendar_preview_includes_instructor_and_meeting_location(self):
+        section = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))[0]
+        self.assertEqual(section.meetings[0].location, "Room")
+        result = PlanningWorkflow().run(plan_request(), demo_snapshot()).model_copy(update={"demo": False})
+        candidate = result.recommended.candidate.model_copy(update={"sections": [section]})
+        recommended = result.recommended.model_copy(update={"candidate": candidate})
+        result = result.model_copy(update={"recommended": recommended})
+        events, _ = schedule_event_preview(uuid4(), result)
+        self.assertEqual(events[0]["description"], "Instructor: Example Instructor")
+        self.assertEqual(events[0]["location"], "Room")
+        old_section = section.model_copy(update={"meetings": [meeting.model_copy(update={"location": None})
+                                                              for meeting in section.meetings]})
+        old_candidate = candidate.model_copy(update={"sections": [old_section]})
+        old_result = result.model_copy(update={"recommended": recommended.model_copy(update={"candidate": old_candidate})})
+        row = {"Term": "20271", "Course": "COMS1001W001", "CallNumber": "10001",
+               "EnrollmentStatus": "O", "TypeCode": "LC", "NumFixedUnits": "030",
+               "Instructor1Name": "Example Instructor", "Meets1": "M 09:00A-09:50ANWC 501"}
+        recovered, _ = schedule_event_preview(uuid4(), old_result, [row])
+        self.assertEqual(recovered[0]["location"], "NWC 501")
 
     def test_directory_live_json_is_preferred(self):
         async def simulate():
@@ -179,6 +203,42 @@ class Sources(unittest.TestCase):
 
 
 class Google(unittest.TestCase):
+    def test_export_parts_retry_and_fill_existing_details(self):
+        events = [{"id": str(index), "description": "Instructor: Example", "location": "Room 1"}
+                  for index in range(5)]
+        first, second = (schedule_event_part(events, part) for part in (1, 2))
+        self.assertEqual(([item["id"] for item in first], [item["id"] for item in second]),
+                         (["0", "1", "2"], ["3", "4"]))
+        calls = []
+        attempts = 0
+
+        def respond(request):
+            nonlocal attempts
+            calls.append(request.method)
+            if request.method == "POST":
+                attempts += 1
+                if attempts == 1:
+                    return httpx.Response(429, json={"error": {"errors": [{"reason": "rateLimitExceeded"}]}})
+                return httpx.Response(409)
+            self.assertTrue(str(request.url).startswith(EVENTS_URL))
+            if request.method == "GET":
+                return httpx.Response(200, json={"description": "Student note"})
+            self.assertEqual(request.method, "PATCH")
+            self.assertEqual(json.loads(request.content), {
+                "description": "Student note\nInstructor: Example", "location": "Room 1"
+            })
+            return httpx.Response(200, json={})
+
+        class Service:
+            transport = httpx.MockTransport(respond)
+
+            async def access_token(self, client, user):
+                return "token"
+
+        self.assertEqual(asyncio.run(add_schedule_events(Service(), "student", events[:1])),
+                         {"added": 0, "already_added": 1, "failed": 0})
+        self.assertEqual(calls, ["POST", "POST", "GET", "PATCH"])
+
     def test_shared_web_client_uses_distinct_scopes_and_one_time_callback_states(self):
         env = {"GOOGLE_CALENDAR_CLIENT_ID": "test-id", "GOOGLE_CALENDAR_CLIENT_SECRET": "test-secret",
                "GOOGLE_CALENDAR_REDIRECT_URI": "https://planner.test/v1/calendar/callback",
@@ -230,10 +290,91 @@ class Google(unittest.TestCase):
             path = f"/v1/plans/{selected.plan_id}/calendar-export"
             preview = client.get(path).json()
             self.assertTrue(preview["events"])
-            self.assertEqual(client.post(path, json={"approval_digest": "0" * 64}).status_code, 409)
+            self.assertEqual(client.post(path + "?part=1", json={"approval_digest": "0" * 64}).status_code, 409)
             write.assert_not_awaited()
-            self.assertEqual(client.post(path, json={"approval_digest": preview["approval_digest"]}).status_code, 200)
-            write.assert_awaited_once()
+            self.assertEqual(client.post(path + "?part=1", json={"approval_digest": preview["approval_digest"]}).status_code, 200)
+            self.assertEqual(client.post(path + "?part=2", json={"approval_digest": preview["approval_digest"]}).status_code, 200)
+            self.assertEqual(write.await_count, 2)
+            self.assertFalse({event["id"] for event in write.await_args_list[0].args[2]} &
+                             {event["id"] for event in write.await_args_list[1].args[2]})
+
+    def test_chat_automatically_checks_connected_calendar_before_proposing_schedules(self):
+        snapshot = demo_snapshot()
+        section = snapshot.sections[5]
+        section.meetings = meetings_for(["TTh 11:40am - 12:55pm"], snapshot.term)
+        conflict = meetings_for(["T 11:30am - 1:00pm"], snapshot.term)[1:]
+        app = create_app(snapshot=snapshot, router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+
+        with TestClient(app) as client, patch.object(
+            GoogleCalendar, "busy", new_callable=AsyncMock, return_value=conflict,
+        ) as busy:
+            profile = client.put("/v1/profile", json={
+                "school": "SEAS", "major": "Computer Science", "term": snapshot.term,
+                "graduation_term": "2028-spring", "year": 3, "max_credits": 12,
+            })
+            self.assertEqual(profile.status_code, 200)
+
+            def ask(message, **kwargs):
+                reply = client.post("/v1/chat/messages", json={
+                    "message": message, "client_message_id": str(uuid4()), **kwargs,
+                })
+                self.assertEqual(reply.status_code, 200, reply.text)
+                return reply.json()
+
+            def section_ids(result):
+                self.assertEqual(result["type"], "schedule_result", result)
+                return {item["id"] for entry in [result["recommended"], *result["alternatives"]]
+                        for item in entry["candidate"]["sections"]}
+
+            app.state.store.put("calendar_connections", owner, "calendar_write", {"refresh_token": "export-only"})
+            self.assertFalse(client.get("/v1/calendar/connection").json()["connected"])
+            unchecked = ask("Propose a new schedule for me")
+            self.assertIn(section.id, section_ids(unchecked["result"]))
+            busy.assert_not_awaited()
+
+            app.state.store.put("calendar_connections", owner, "calendar", {"refresh_token": "availability"})
+            self.assertTrue(client.get("/v1/calendar/connection").json()["connected"])
+            response = ask("Propose a new schedule for me")
+            self.assertNotIn(section.id, section_ids(response["result"]))
+            busy.assert_awaited_once_with(owner, snapshot.term, ["primary"])
+            revised = ask("Try another schedule", conversation_id=unchecked["conversation_id"])
+            self.assertNotIn(section.id, section_ids(revised["result"]))
+
+            busy.side_effect = CalendarUnavailable("Google Calendar availability could not be checked.")
+            for reply in (ask("Propose a new schedule for me"),
+                          ask("Try another schedule", conversation_id=response["conversation_id"])):
+                self.assertEqual(reply["result"]["codes"], ["CALENDAR_UNAVAILABLE"])
+            self.assertEqual(busy.await_count, 4)
+
+    def test_chat_calendar_shortcut_checks_the_current_week(self):
+        app = create_app(router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+
+        async def busy(user, start, end, calendars):
+            self.assertEqual(user, owner)
+            self.assertEqual(calendars, ["primary"])
+            self.assertEqual((start.weekday(), start.hour, str(start.tzinfo)), (0, 0, "America/New_York"))
+            self.assertEqual(end, start + timedelta(days=7))
+            return [Interval(start=start + timedelta(days=1, hours=11, minutes=30),
+                             end=start + timedelta(days=1, hours=13))]
+
+        def ask(client):
+            response = client.post("/v1/chat/messages", json={
+                "message": "When am I busy on Google Calendar this week?", "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["result"]["message"]
+
+        with TestClient(app) as client:
+            self.assertIn("Connect Calendar availability", ask(client))
+            with patch.object(GoogleCalendar, "busy_between", side_effect=busy) as lookup:
+                self.assertIn("11:30 AM to 1:00 PM", ask(client))
+                lookup.assert_awaited_once()
 
     def test_calendar_consent_encrypts_refresh_and_only_fetches_busy_intervals(self):
         store = SQLiteStore(":memory:")
@@ -248,6 +389,10 @@ class Google(unittest.TestCase):
                 })
             self.assertEqual(str(request.url), FREEBUSY_URL)
             self.assertEqual(request.headers["Authorization"], "Bearer fake-access")
+            payload = json.loads(request.content)
+            self.assertEqual(payload["items"], [{"id": "primary"}])
+            self.assertEqual(payload["timeMin"], "2027-01-19T00:00:00-05:00")
+            self.assertEqual(payload["timeMax"], "2027-05-04T00:00:00-04:00")
             return httpx.Response(200, json={"calendars": {"primary": {"busy": [
                 {"start": "2027-01-19T09:00:00-05:00", "end": "2027-01-19T10:00:00-05:00"},
             ]}}})

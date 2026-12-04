@@ -32,13 +32,14 @@ All seven tables have row-level security enabled. The four normalized student ta
 
 | Agent or stage | Implemented skills | Tools and data | Output |
 |---|---|---|---|
-| Triage | Classify new planning, existing-schedule changes, semester help and policy requests | Structured OpenAI classification or deterministic routing. Reads conversation state and the policy index. | Typed route and explicit preferences. |
+| Triage | Classify new planning, existing-schedule changes, academic research, and saved-plan help | Structured OpenAI classification or deterministic routing. Reads conversation state and the policy index. | Typed route and explicit preferences. |
 | Preferences | Collect missing fields and order potentially relevant sections | Profile and reviewed course history, current term snapshot, Columbia Bulletin requirement groups | Ordered course groups and a validated planning request. |
 | Scheduling | Generate up to ten section combinations within the search budget | Postgres snapshot through the Directory adapter, published section and prerequisite data, manual availability or authorized Google FreeBusy | Candidate schedules with section IDs. |
 | Validator | Check offered status, credits, prerequisites, repeats, linked sections, meeting and calendar conflicts and explicit course-count or start-time constraints | Deterministic Python checks against canonical section records and student constraints | Valid candidates and machine-readable rejection codes. |
 | Teacher | Match reviews against both course code and instructor and attach evidence to valid candidates | CULPA course search, professor search and filtered review API. Departmental/catalog instructor names appear even when coverage is sparse. | Per-section instructor context and coverage. |
 | Evaluation | Rank the validated schedules and explain tradeoffs | Degree-progress, course-load, preference, professor and workload rubric. Revisions favor retaining courses and sections. | Recommendation, ranked alternatives and explanations. |
-| Course Assistant | Answer questions and handle requested changes for the saved schedule | Selected plan and semester events, Columbia policy index, matched CULPA reviews, public Columbia web search, approval-gated Gmail and Calendar | Cited guidance, previewable actions, or a proposed schedule change through the Validator. |
+| Academic Research Agent | Answer catalog, policy, course, and instructor questions | Term catalog and requirements, registered policy records, matched CULPA reviews, restricted public Columbia web search | Cited academic answer or an explicit evidence gap. |
+| Course Assistant | Answer questions about the selected plan and saved semester items; prepare action previews | Selected plan and semester events, approval-gated Gmail and Calendar | Grounded saved-plan guidance or a previewable action. |
 | One Shot | Propose one schedule in a single model response | Same term snapshot and constraints with a bounded catalog payload. Uses the shared Validator after generation. | Proposed section IDs, rationale and any validation failures. |
 | Blind Schedule Judge | Score anonymous A/B schedules on the same rubric | Shared Bulletin evidence, course history, availability and course/instructor-matched CULPA. Includes applicable labeled community anecdotes. | Scores and reasons per criterion, validation status and winner. |
 
@@ -50,7 +51,7 @@ The Bulletin supplies degree rules and course descriptions. The Directory suppli
 
 Verified major requirements and school requirements take priority over courses with no remaining degree fit. The planner uses variety as a tie-breaker for elective slots. Ask to “diversify my schedule” or name a subject or course if you want a broader mix.
 
-In a follow-up, ask the Course Assistant for another option, a different course count, a subject, a professor, a teaching style, or a time constraint. The assistant starts from the current plan’s inputs. The Validator rechecks the saved candidates, then the evaluator favors schedules that match the new request while preserving current sections. If none match, the scheduling workflow searches again. The result is a proposal you can review and select.
+In a follow-up, ask for another option, a different course count, a subject, a professor, a teaching style, or a time constraint. Triage starts from the current plan’s inputs. The Validator rechecks the saved candidates, then the evaluator favors schedules that match the new request while preserving current sections. If none match, the scheduling workflow searches again. The result is a proposal you can review and select.
 
 Preferences guide the scheduler before its bounded search, so relevant courses have a chance to appear among the candidates. After validation, the Teacher Agent attaches evidence from the exact course and instructor. The final evaluator scores subject preferences and instructor fit separately and explains the tradeoffs.
 
@@ -103,7 +104,7 @@ The recommendation earned 94% on degree progress, 100% on course load, and 65% o
 
 ## Implementation map
 
-- Agent routing and semester guidance are in [chat.py](../planner/chat.py). Candidate construction, validation, professor enrichment and ranking are in [workflow.py](../planner/workflow.py).
+- Agent routing and saved-plan guidance are in [chat.py](../planner/chat.py). Academic fact lookup is in [assistant_research.py](../planner/assistant_research.py). Candidate construction, validation, professor enrichment and ranking are in [workflow.py](../planner/workflow.py).
 - [sources.py](../planner/sources.py) and [programs.py](../planner/programs.py) resolve term and program evidence. [directory.py](../planner/directory.py) normalizes section observations. [comparison.py](../planner/comparison.py) runs One Shot and the blind judge.
 - [api.py](../planner/api.py) applies identity and approval checks. [storage.py](../planner/storage.py) and [catalog.py](../planner/catalog.py) handle operational and relational persistence. [tracing.py](../planner/tracing.py) records the run summaries.
 - Supabase's advisor reports the intentional absence of browser RLS policies on the private catalog and run-state tables. It separately reports that the project's leaked-password protection is disabled. [Supabase password security](https://supabase.com/docs/guides/auth/password-security#password-strength-and-leaked-password-protection)

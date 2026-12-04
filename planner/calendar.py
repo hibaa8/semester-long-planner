@@ -13,8 +13,9 @@ from zoneinfo import ZoneInfo
 from cryptography.fernet import Fernet, InvalidToken
 import httpx
 
+from .directory import merge_directory
 from .schema import Interval
-from .sources import TERM_DATES
+from .sources import TERM_DATES, meetings_for
 from .tracing import span
 
 
@@ -118,17 +119,21 @@ class GoogleOAuth:
 
 class GoogleCalendar(GoogleOAuth):
     async def busy(self, user, term, calendars):
+        if term not in TERM_DATES:
+            raise CalendarUnavailable("The term dates needed to check Google Calendar are unavailable.")
+        start, end, *_ = TERM_DATES[term]
+        zone = ZoneInfo("America/New_York")
+        return await self.busy_between(user, datetime.combine(start, time.min, zone),
+                                       datetime.combine(end + timedelta(days=1), time.min, zone), calendars)
+
+    async def busy_between(self, user, window_start, window_end, calendars):
         if set(calendars) != {"primary"}:
             raise CalendarUnavailable("Only the connected account’s primary calendar can be used for availability.")
         connection = self.store.get("calendar_connections", user, self.service)
-        if not (self.configured() and connection):
-            raise CalendarUnavailable("Connect Google Calendar first, or use manual availability.")
-        if term not in TERM_DATES:
-            raise CalendarUnavailable("Term dates are unavailable. Use manual availability.")
-        start, end, *_ = TERM_DATES[term]
-        zone = ZoneInfo("America/New_York")
-        window_start = datetime.combine(start, time.min, zone)
-        window_end = datetime.combine(end + timedelta(days=1), time.min, zone)
+        if not connection:
+            raise CalendarUnavailable("Connect Calendar availability in Connected accounts first.")
+        if not self.configured():
+            raise CalendarUnavailable("The server cannot check your connected Google Calendar. Try again after Calendar availability is restored.")
         try:
             async with httpx.AsyncClient(timeout=6, transport=self.transport) as client:
                 token = await self.access_token(client, user)
@@ -137,50 +142,124 @@ class GoogleCalendar(GoogleOAuth):
                         "Authorization": f"Bearer {token}",
                     }, json={
                         "timeMin": window_start.isoformat(), "timeMax": window_end.isoformat(),
-                        "timeZone": str(zone), "items": [{"id": value} for value in calendars],
+                        "timeZone": str(window_start.tzinfo), "items": [{"id": value} for value in calendars],
                     })
                     details["http_status"] = response.status_code
                     response.raise_for_status()
                     results = response.json()["calendars"]
-                    if any(value not in results or results[value].get("errors") for value in calendars):
-                        raise CalendarUnavailable("Calendar access is incomplete. Provide your availability manually.")
+                    if not isinstance(results, dict) or any(
+                        not isinstance(results.get(value), dict) or results[value].get("errors")
+                        or not isinstance(results[value].get("busy"), list)
+                        for value in calendars
+                    ):
+                        raise CalendarUnavailable("Google Calendar returned incomplete availability. Try again or reconnect Calendar availability.")
                     blocks = [Interval.model_validate(entry) for value in calendars for entry in results[value]["busy"]]
                     details["busy_blocks"] = len(blocks)
                     return blocks
         except (httpx.HTTPError, ValueError, TypeError, KeyError, InvalidToken):
-            raise CalendarUnavailable("Calendar fetch failed. Reconnect Google Calendar or use manual availability.") from None
+            raise CalendarUnavailable("Google Calendar availability could not be checked. Try again or reconnect Calendar availability.") from None
 
 
-def schedule_event_preview(user, plan):
+def schedule_event_preview(user, plan, directory_rows=None):
+    selected = plan.recommended.candidate.sections
+    location_by_meeting = {}
+    if directory_rows and selected:
+        term = selected[0].id.partition(":")[0]
+        updated = merge_directory(selected, directory_rows, term, meetings_for)
+        for section in updated:
+            for meeting in section.meetings or []:
+                if meeting.location:
+                    location_by_meeting[section.id, meeting.start, meeting.end] = meeting.location
     events = []
-    for section in plan.recommended.candidate.sections:
+    for section in selected:
         for meeting in section.meetings or []:
             key = f"{user}:{section.id}:{meeting.start.isoformat()}"
-            events.append({
+            event = {
                 "id": sha256(key.encode()).hexdigest(),
                 "summary": f"{section.course_id} · {section.title}",
                 "start": {"dateTime": meeting.start.isoformat()},
                 "end": {"dateTime": meeting.end.isoformat()},
-            })
+            }
+            if section.instructor:
+                event["description"] = f"Instructor: {section.instructor}"
+            location = meeting.location or location_by_meeting.get((section.id, meeting.start, meeting.end))
+            if location:
+                event["location"] = location
+            events.append(event)
     digest = sha256(json.dumps(events, sort_keys=True).encode()).hexdigest()
     return events, digest
+
+
+def schedule_event_part(events, part):
+    midpoint = (len(events) + 1) // 2
+    return events[:midpoint] if part == 1 else events[midpoint:]
 
 
 async def add_schedule_events(service, user, events):
     import asyncio
 
-    async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(60):
+    async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(100):
         token = await service.access_token(client, user)
-        slots = asyncio.Semaphore(4)
+        slots = asyncio.Semaphore(2)
+        pace = asyncio.Lock()
+        next_request = 0.0
+
+        async def send(method, url, **kwargs):
+            nonlocal next_request
+            for attempt in range(4):
+                async with pace:
+                    current = asyncio.get_running_loop().time()
+                    await asyncio.sleep(max(0, next_request - current))
+                    next_request = asyncio.get_running_loop().time() + 0.2
+                try:
+                    reply = await client.request(method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+                except httpx.HTTPError:
+                    if attempt == 3:
+                        return None
+                else:
+                    reason = ""
+                    if reply.status_code == 403:
+                        try:
+                            reason = reply.json()["error"]["errors"][0]["reason"]
+                        except (ValueError, KeyError, IndexError, TypeError):
+                            pass
+                    if reply.status_code not in {429, 500, 502, 503, 504} and reason not in {
+                        "rateLimitExceeded", "userRateLimitExceeded"
+                    }:
+                        return reply
+                    if attempt == 3:
+                        return reply
+                await asyncio.sleep(2 ** attempt)
+
+        async def update_existing(event):
+            if not (event.get("description") or event.get("location")):
+                return "already_added"
+            current = await send("GET", f"{EVENTS_URL}/{event['id']}")
+            if current is None or not current.is_success:
+                return "failed"
+            existing = current.json()
+            changes = {}
+            instructor = event.get("description")
+            description = existing.get("description") or ""
+            if instructor and instructor not in description:
+                changes["description"] = "\n".join(filter(None, (description, instructor)))
+            if event.get("location") and not existing.get("location"):
+                changes["location"] = event["location"]
+            if changes:
+                reply = await send("PATCH", f"{EVENTS_URL}/{event['id']}", json=changes,
+                                   params={"sendUpdates": "none"})
+                if reply is None or not reply.is_success:
+                    return "failed"
+            return "already_added"
 
         async def insert(event):
             async with slots:
-                try:
-                    reply = await client.post(EVENTS_URL, headers={"Authorization": f"Bearer {token}"},
-                                              json=event, params={"sendUpdates": "none"})
-                    return "already_added" if reply.status_code == 409 else "added" if reply.is_success else "failed"
-                except httpx.HTTPError:
+                reply = await send("POST", EVENTS_URL, json=event, params={"sendUpdates": "none"})
+                if reply is None:
                     return "failed"
+                if reply.status_code == 409:
+                    return await update_existing(event)
+                return "added" if reply.is_success else "failed"
 
         with span("tool", "Insert approved Google Calendar events", event_count=len(events)) as details:
             statuses = await asyncio.gather(*(insert(event) for event in events))

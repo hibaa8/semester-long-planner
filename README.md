@@ -63,20 +63,23 @@ flowchart TD
     Teacher --> Rank["Evaluation Agent<br/>Rank and explain viable schedules"]
     Rank --> Proposal["Draft recommendation and alternatives<br/>Student selects a schedule explicitly"]
 
-    Triage -->|"Schedule follow-up or general course question"| Assistant["Course Assistant<br/>Read saved schedule, profile, policies and reviews"]
-    Assistant -->|"Explicit request to change a schedule"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
+    Triage -->|"Change an existing schedule"| Recheck["Revalidate existing candidates<br/>against the requested changes"]
     Recheck --> Match{"Does a valid candidate fit?"}
     Match -->|"Yes · reuse it"| Teacher
     Match -->|"No · run the full pipeline"| Pref
 
-    Assistant -->|"Question or approved integration preview"| Guidance["Answer with saved context, CULPA or public Columbia sources"]
+    Triage -->|"Catalog, policy or review question"| Research["Academic Research Agent<br/>Catalog, policy, CULPA and public Columbia evidence"]
+    Research --> Evidence["Cited academic answer"]
+    Triage -->|"Saved plan or semester question"| Assistant["Course Assistant<br/>Read selected plan and saved semester items"]
+    Assistant --> Guidance["Grounded answer or email / Calendar preview"]
 ```
 
 - **React frontend** in `frontend/` provides chat, profile and transcript intake, schedule results, trace inspection, and the side-by-side comparison.
 - **FastAPI backend** in `planner/api.py` validates requests, scopes student records to the session, and orchestrates planning and follow-ups.
 - **New schedule requests** use the full planning pipeline. The Validator checks prerequisites, credits, and conflicts. The Teacher Agent attaches evidence to all valid candidates, then Evaluation ranks them.
-- **The Course Assistant** handles semester questions and follow-ups using the saved schedule, profile, and planning evidence. It can look up matched CULPA reviews and search public Columbia sites for facts the planner lacks.
-- **Explicit changes** such as “add another class” go through the Course Assistant to the Validator. If existing candidates cannot satisfy the request, the scheduling workflow can search again. Proposals, email sends, and Calendar exports require student approval.
+- **The Academic Research Agent** answers catalog, policy, and review questions using registered sources, course-and-instructor-matched CULPA reviews, and restricted public Columbia search.
+- **The Course Assistant** answers saved-plan and semester-item questions and prepares email or Calendar previews.
+- **Explicit changes** such as “add another class” go to the Validator. If existing candidates cannot satisfy the request, the scheduling workflow can search again. Proposals, email sends, and Calendar exports require student approval.
 - **Data and evidence** come from the Columbia Bulletin, Course Directory, stored catalog snapshots when needed, and CULPA. **One Shot** generates a separate proposal, and the **Blind Judge** compares the two schedules against the same rubric after validation.
 
 See [system architecture, database schema, and guardrails](docs/planner-system.md) and the [20-profile evaluation](docs/columbia-evaluation-degree-fit.md).

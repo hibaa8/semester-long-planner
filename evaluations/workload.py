@@ -94,7 +94,8 @@ async def compare(args):
     stored = json.loads(results_file.read_text()) if results_file.exists() else {}
     if stored and stored["metadata"] != metadata:
         raise ValueError("The output directory contains a run with different model or evidence.")
-    results = {item["case"]: item for item in stored.get("cases", [])}
+    results = {item["case"]: item for item in stored.get("cases", [])
+               if item["profile"] == inputs[item["case"] - 1].profile.model_dump(mode="json")}
 
     async def model_call(fn, *args, **kwargs):
         for attempt in range(3):
@@ -225,12 +226,14 @@ def render(metadata, rows):
         f"Planner search and ranking took a median of {median(r['planner_seconds'] for r in rows):.3f} s, "
         f"with a slowest case of {max(r['planner_seconds'] for r in rows):.3f} s. This excludes catalog and review collection.", "",
         "## Cases", "",
-        "| Case | Major/year | Target workload | Planner score · validation · fit (coverage) | One Shot score · validation · fit (coverage) | Outcome |",
-        "|---:|---|---|---|---|---|",
+        "| Case | Major/year | Target workload | Preferred courses | Planner courses | One Shot courses | Planner score · validation · fit (coverage) | One Shot score · validation · fit (coverage) | Outcome |",
+        "|---:|---|---|---:|---:|---:|---|---|---|",
     ])
     for row in rows:
         p = row["profile"]
-        lines.append(f"| {row['case']} | {p['major']} · {p['year']} | {p['preferred_workload']} | {label(row,'primary')} | "
+        lines.append(f"| {row['case']} | {p['major']} · {p['year']} | {p['preferred_workload']} | "
+                     f"{p.get('course_count') or '—'} | {len(set(row['primary']))} | {len(set(row['one_shot']))} | "
+                     f"{label(row,'primary')} | "
                      f"{label(row,'one_shot')} | {labels[overall(row)]} |")
     lines.extend(["", "## Schedules and evidence", "",
                   "| Case | Planner | One Shot |", "|---:|---|---|"])

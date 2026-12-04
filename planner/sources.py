@@ -180,7 +180,13 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
                     continue
                 id_ = f"{term}:{section[2]}"
                 try:
-                    times = meetings_for(cells[2].stripped_strings, term)
+                    meeting_text = list(cells[2].stripped_strings)
+                    times = meetings_for(meeting_text, term)
+                    if times and len(meeting_text) > 1 and not any(
+                        TIME.fullmatch(" ".join(text.split())) for text in meeting_text[1:]
+                    ):
+                        location = " ".join(meeting_text[1:]).strip()
+                        times = [meeting.model_copy(update={"location": location}) for meeting in times]
                 except ValueError:
                     times = None
                 yield template.model_copy(update={

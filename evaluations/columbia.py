@@ -72,6 +72,8 @@ def profile_for(index, spec):
     return PlanInput(term=TERM, busy_blocks=[busy], profile=Profile(
         major=major, year=year, interests=[interest], completed_courses=completed,
         graduation_term=f"{2031 - year}-spring", min_credits=12, max_credits=cap,
+        # Alternate synthetic load preferences independently of the schedules produced.
+        course_count=4 + index % 2,
         earliest_start=time(9) if index % 7 == 3 else None,
     ))
 
@@ -195,7 +197,8 @@ async def benchmark(output):
                     "as_of": datetime.now(timezone.utc).isoformat(),
                     "review_pairs": len(pairs), "review_warnings": sorted(set(review_warnings))}
         existing = json.loads(output.read_text())["cases"] if output.exists() else []
-        outcomes = {item["case"]: item for item in existing}
+        outcomes = {item["case"]: item for item in existing
+                    if item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")}
 
         async def save_comparison(index, batch):
             if index + 1 not in outcomes:

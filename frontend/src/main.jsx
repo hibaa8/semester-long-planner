@@ -168,8 +168,22 @@ function CalendarExport({ planId, enabled }) {
         const { data } = await api('/v1/calendar/write/connect');
         setAuthorization(data.authorization_url);
       } else {
-        const { data } = await api(route, { approval_digest: preview.approval_digest });
-        setStatus(`Added ${data.added} · already added ${data.already_added} · failed ${data.failed}`);
+        const totals = { added: 0, already_added: 0, failed: 0 };
+        for (const part of [1, 2]) {
+          setStatus(`Adding class meetings: part ${part} of 2…`);
+          try {
+            const { data } = await api(`${route}?part=${part}`, { approval_digest: preview.approval_digest });
+            for (const key of Object.keys(totals)) totals[key] += data[key];
+            if (part === 1) {
+              setStatus('First half finished. Waiting briefly before the second half…');
+              await new Promise(resolve => setTimeout(resolve, 10000));
+            }
+          } catch (err) {
+            setStatus(`Part ${part} could not finish. Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}. ${err.message}`);
+            return;
+          }
+        }
+        setStatus(`Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}`);
       }
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
@@ -180,7 +194,7 @@ function CalendarExport({ planId, enabled }) {
     {preview && <>
       <p>{preview.events.length} events for your primary calendar.</p>
       <details className="notes"><summary>View meetings</summary>
-        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
+        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET{event.description && ` · ${event.description}`}{event.location && ` · ${event.location}`}</li>)}</ul>
       </details>
       {enabled && (preview.connected
         ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>Approve and add events</button>
@@ -542,7 +556,7 @@ function EvaluationDetails({ entry }) {
   const { judgment } = entry;
   return <div className="evaluation-details">
     <div className="comparison-grid">{[['planner', 'Planner schedule'], ['one_shot', 'One Shot schedule']].map(([key, label]) => (
-      <section key={key}><h3>{label}</h3><ul className="evaluation-courses">
+      <section key={key}><h3>{label}</h3><p className="muted">{new Set(entry[key].map(course => course.course)).size} courses</p><ul className="evaluation-courses">
         {entry[key].map((course, index) => <li key={`${course.course}-${index}`}><span className="course-code">{course.course}</span> {course.title}</li>)}
       </ul></section>
     ))}</div>
@@ -568,7 +582,9 @@ function EvaluationTable({ entries, openId, onOpen }) {
           <tr><th scope="row">Case {entry.case}
             <small>Year {entry.year} · {entry.major} · {entry.school}</small>
             <small>Preferences: {entry.preferences.join(' · ')}</small>
-          </th><td>{entry.judgment.primary.score.toFixed(1)}</td><td>{entry.judgment.one_shot.score.toFixed(1)}</td>
+            <small>Preferred course count: {entry.course_count ?? 'not specified'}</small>
+          </th><td>{entry.judgment.primary.score.toFixed(1)}<small>{new Set(entry.planner.map(course => course.course)).size} courses</small></td>
+            <td>{entry.judgment.one_shot.score.toFixed(1)}<small>{new Set(entry.one_shot.map(course => course.course)).size} courses</small></td>
             <td><button type="button" className="text-button" aria-expanded={active} onClick={() => onOpen(active ? null : id)}>
               {winnerLabels[entry.judgment.winner]} · {active ? 'Hide details' : 'View details'}</button></td></tr>
           {active && <tr><td colSpan={4}><EvaluationDetails entry={entry} /></td></tr>}
@@ -790,7 +806,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
           <div className="chat-examples" role="group" aria-label="Example questions">
             {['Plan my schedule', 'What’s my current schedule?', 'When does registration end?',
-              'What deadlines do I have this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
+              'When am I busy on Google Calendar this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
               <button type="button" className="secondary" key={query} disabled={pending} onClick={() => send(query)}>{query}</button>
             ))}
           </div>
@@ -810,12 +826,12 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         onRefresh={refreshSavedPlan}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
-                    <p>{turn.result.message}</p>
+                    {turn.result.message && <p>{turn.result.message}</p>}
                     {turn.result.show_saved_schedule && <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>}
                     {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id} enabled={calendarEnabled} />}
                     {(turn.result.email_draft_id || turn.result.show_email_composer) && <EmailPanel api={api}
                       enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id}
-                      initialPurpose={/^(?:draft|write|compose) an? (?:email|e-mail)[.!?]?$/i.test(turn.message.trim()) ? '' : turn.message.slice(0, 1200)} />}
+                      context={turn.result.email_context} initialPurpose={turn.result.email_purpose || ''} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
                       {turn.result.fields?.includes('completed_courses') && <p className="muted">
@@ -827,8 +843,11 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
-                {turn.followUp && <section className="chat-follow-up" aria-label="Professor follow-up">
+                {turn.followUp && <section className="chat-follow-up" aria-label="Follow-up">
                   <p>{turn.followUp.message}</p>
+                  {(turn.followUp.email_draft_id || turn.followUp.show_email_composer) && <EmailPanel api={api}
+                    enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id}
+                    context={turn.followUp.email_context} initialPurpose={turn.followUp.email_purpose || ''} />}
                   {turn.followUp.citations.map(s => s.url && /^https?:\/\//i.test(s.url)
                     ? <a className="citation" key={s.id} href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : null)}
                 </section>}

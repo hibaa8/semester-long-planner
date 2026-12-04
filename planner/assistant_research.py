@@ -1,15 +1,19 @@
-"""Bounded public research and read-only guidance for the Course Assistant."""
+"""Bounded academic research and read-only saved-plan guidance."""
 
+import asyncio
 import logging
 import re
 from hashlib import sha256
 from urllib.parse import urlsplit
 
 from openai import AsyncOpenAI, OpenAIError
+import httpx
 
 from .chat import course_codes, requested_term
 from .programs import PROGRAM_URLS
-from .schema import Citation, Message
+from .review_summary import summarize_reviews
+from .schema import Citation, Message, PlanInput, TermSnapshot
+from .sources import fetch_reviews
 from .tracing import span
 
 
@@ -27,6 +31,94 @@ ACADEMIC_TOPICS = (
     (r"\b(?:credits?|enrollment|waitlist|permission|offered|sections?)\b", "published course enrollment, sections and credit information"),
     (r"\b(?:office hours?|professor|instructor|teach(?:es|ing)?)\b", "public instructor and course information"),
 )
+
+
+class AcademicResearchAgent:
+    """Answer academic fact questions from registered, public evidence only.
+
+    The API owns routing and the student's record lookup. This agent cannot change a
+    schedule or perform an external write.
+    """
+
+    @staticmethod
+    def catalog_answer(question: str, snapshot: TermSnapshot) -> Message | None:
+        codes = set(course_codes(question))
+        if not codes or not re.search(r"\b(?:what is|what does|describe|learn|covers?|prerequisites?|credits?|am i eligible|can i take)\b", question, re.I):
+            return None
+        prereq = bool(re.search(r"\b(?:prerequisites?|eligible|qualify|can i take)\b", question, re.I))
+        for section in snapshot.sections:
+            if section.course_id not in codes or not section.credits:
+                continue
+            if prereq and section.prerequisites is None:
+                continue
+            if not prereq and not section.description and not re.search(r"\bcredits?\b", question, re.I):
+                continue
+            lines = [f"{section.course_id} · {section.title} ({section.credits:g} credits)"]
+            if prereq:
+                choices = [" and ".join(group) for group in section.prerequisites]
+                lines.append("Published prerequisites: " + " or ".join(choices) + "." if choices else
+                             "The verified catalog record lists no prerequisites.")
+            elif section.description:
+                lines.append(section.description[:700])
+            return Message(message="\n".join(lines), citations=[section.source])
+        return None
+
+    @staticmethod
+    def policy_answer(snapshot: TermSnapshot, policy_ids: list[str]) -> Message | None:
+        known = {record.source.id: record for record in snapshot.policies}
+        records = [known[id_] for id_ in dict.fromkeys(policy_ids) if id_ in known][:3]
+        if not records:
+            return None
+        excerpts = "\n\n".join(f"{record.source.title}\n{record.text}" for record in records)
+        caveat = ("Demo policy records are illustrative. Confirm Columbia policy with an advisor."
+                  if snapshot.demo and any(record.source.url is None for record in records)
+                  else "Confirm individual exceptions with your Columbia advisor.")
+        return Message(message=f"{excerpts}\n\n{caveat}", citations=[record.source for record in records])
+
+    async def answer(self, *, question: str, snapshot: TermSnapshot, profile: PlanInput | None,
+                     policy_ids: list[str], model: str | None, explicit_search: bool = False) -> Message | None:
+        with span("agent", "Academic Research Agent") as details:
+            answer = self.catalog_answer(question, snapshot) or self.policy_answer(snapshot, policy_ids)
+            if answer is None or explicit_search:
+                lookup = public_question(question, profile)
+                if lookup and model:
+                    answer = await search_public(model, lookup) or answer
+            details["citation_ids"] = [citation.id for citation in answer.citations] if answer else []
+            details["summary"] = ("Answered from academic sources." if answer else
+                                  "No verified academic answer was available.")
+            return answer
+
+    async def course_reviews(self, question: str, snapshot: TermSnapshot) -> Message:
+        """Look up reviews for a named course without requiring a saved schedule."""
+        with span("agent", "Academic Research Agent") as details:
+            codes = set(course_codes(question))
+            sections = [section for section in snapshot.sections if section.credits and section.course_id in codes]
+            if not codes:
+                return Message(message="Which course code should I look up?")
+            if not sections:
+                return Message(message="I couldn't match that course to a published section in the available term.")
+            sections = sections[:3]
+            reviews = [review for review in snapshot.reviews if review.section_id in {section.id for section in sections}]
+            missing = [section for section in sections if section.instructor and
+                       all(review.section_id != section.id for review in reviews)]
+            if missing and not snapshot.demo:
+                try:
+                    async with asyncio.timeout(10), httpx.AsyncClient(timeout=6, follow_redirects=True) as client:
+                        fetched, _ = await fetch_reviews(client, missing, per_pair_limit=3)
+                        reviews.extend(fetched)
+                except (TimeoutError, httpx.HTTPError):
+                    pass
+            lines, citations = [], {}
+            for section in sections:
+                matched = [review for review in reviews if review.section_id == section.id]
+                lines.append(f"{section.course_id} · {section.instructor or 'Instructor pending'}")
+                lines.append(summarize_reviews(matched[:3]) if matched else
+                             "No matched reviews are available for this course and instructor.")
+                for review in matched[:3]:
+                    citations[review.source.id] = review.source
+            details["citation_ids"] = list(citations)
+            details["summary"] = f"Matched {len(reviews)} course and instructor reviews."
+            return Message(message="\n".join(lines), citations=list(citations.values()))
 
 
 def public_question(message, profile):

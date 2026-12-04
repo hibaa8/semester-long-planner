@@ -130,7 +130,8 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
             if not expanded:
                 meetings = None
                 break
-            meetings.extend(expanded)
+            location = text[match.end():].strip() or None
+            meetings.extend(meeting.model_copy(update={"location": location}) for meeting in expanded)
         instructor = str(row.get("Instructor1Name") or "").strip()
         if previous and row.get("Instructor2Name"):
             instructor = previous.instructor
