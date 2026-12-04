@@ -8,7 +8,7 @@ dependencies = [
   "fastapi==0.136.1",
   "httpx==0.28.1",
   "openai==2.30.0",
-  "openai-agents==0.10.5",
+  "openai-agents==0.13.6",
   "psycopg2-binary==2.9.11",
   "pypdf==6.9.2",
   "pydantic==2.12.5",
