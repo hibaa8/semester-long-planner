@@ -39,13 +39,14 @@ class ComparisonTests(TestCase):
         sleep.assert_awaited_once_with(1)
         self.assertEqual(result.candidate.sections[0].id, "DEMO-CS1-A")
         payload = run.await_args.args[-1]
-        self.assertEqual(set(payload), {"target_term", "profile"})
+        self.assertEqual(set(payload), {"target_term", "profile", "available_courses"})
         self.assertEqual(payload["profile"]["completed_courses"], ["DEMO-CS3"])
         self.assertEqual(payload["profile"]["school"], "Columbia Engineering")
         self.assertEqual(payload["profile"]["major"], "SEAS-CS-BS")
         self.assertEqual(payload["profile"]["major_name"], "Computer Science")
         self.assertEqual(payload["profile"]["year"], 3)
         self.assertNotIn("google_calendar_ids", str(payload))
+        self.assertIn("DEMO-CS1", {course["code"] for course in payload["available_courses"]})
 
     def test_one_shot_timeout_returns_a_useful_error(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -57,6 +58,14 @@ class ComparisonTests(TestCase):
         self.assertEqual(response.status_code, 503)
         self.assertIn("timed out after a retry", response.json()["detail"])
         self.assertEqual(run.await_count, 2)
+
+    def test_one_shot_matches_courses_to_nonoverlapping_sections(self):
+        choice = OneShotChoice(course_codes=["DEMO-CS1", "DEMO-CS3", "DEMO-CS4", "DEMO-MATH"],
+                               rationale="Synthetic course choice")
+        with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice):
+            result = asyncio.run(generate_one_shot("test-model", request(), demo_snapshot(), PlanningWorkflow()))
+        self.assertEqual(result.validation_errors, [])
+        self.assertIn("DEMO-CS1-B", {section.id for section in result.candidate.sections})
 
     def test_invalid_one_shot_can_be_regenerated_and_valid_result_is_cached(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -76,7 +85,8 @@ class ComparisonTests(TestCase):
         self.assertEqual(second.json()["validation_errors"], [])
         self.assertEqual(third.json(), second.json())
         self.assertEqual(run.await_count, 2)
-        self.assertEqual(set(run.await_args_list[0].args[-1]), {"target_term", "profile"})
+        self.assertEqual(set(run.await_args_list[0].args[-1]),
+                         {"target_term", "profile", "available_courses"})
 
     def test_one_shot_and_evaluation_do_not_query_connected_calendar(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -240,6 +250,7 @@ class ComparisonTests(TestCase):
             self.assertEqual(payload["profile"]["completed_courses"], [])
             self.assertEqual(payload["target_term"], "2027-spring")
             self.assertNotIn("google_calendar_ids", str(payload))
+            self.assertTrue(payload["available_courses"])
             run.assert_awaited_once()
         self.assertEqual(self.client.get("/v1/chat/searches").json()[0]["query"], "Plan my schedule")
         self.owner = uuid4()
