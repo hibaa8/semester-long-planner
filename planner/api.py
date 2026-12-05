@@ -38,14 +38,14 @@ from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, CALENDAR_THIS_WEEK, COURSE
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term)
 from .course_load import count_courses
-from .course_suggestions import fitting_sections, suggestion_card
+from .course_suggestions import addition_reason, fitting_sections, suggestion_card
 from .preference_evidence import same_instructor
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import draft_email, drop_email_example, prepare_draft, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
+    Blocked, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
@@ -54,7 +54,7 @@ from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fe
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
 from .tracing import RunTrace, active_trace, span, write_trace
-from .workflow import PlanningWorkflow, RevisionFocus
+from .workflow import PlanningWorkflow, RevisionFocus, requirement_assignment
 
 
 logger = logging.getLogger(__name__)
@@ -107,6 +107,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     if guest_mode and cloud_students:
         raise ValueError("Choose either guest sessions or signed-in student accounts.")
     api = FastAPI(title="Semester Planner", version="0.1.0")
+
+    @api.exception_handler(psycopg2.Error)
+    async def database_unavailable(request: Request, exc: psycopg2.Error):
+        logger.warning("Planner database operation unavailable (%s)", type(exc).__name__)
+        return JSONResponse({"detail": "Your planner data is temporarily unavailable. Try again shortly."},
+                            status_code=503, headers={"Cache-Control": "private, no-store"})
+
     api.state.guest_mode = guest_mode
     api.state.supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
     api.state.supabase_key = os.getenv("SUPABASE_PUBLISHABLE_KEY")
@@ -128,6 +135,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             "policies": [record for record in snapshot.policies if record.source.url] + POLICY_RECORDS,
         })
     router = ChatRouter(model="") if guest_mode else router or ChatRouter()
+    baseline_model = os.getenv("PLANNER_ONE_SHOT_MODEL", "gpt-6-sol")
     comparison_model = None
     if not guest_mode:
         comparison_model = os.getenv("PLANNER_EVALUATION_MODEL") or router.model or (DEFAULT_MODEL if os.getenv("OPENAI_API_KEY") else None)
@@ -237,10 +245,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             logger.warning("Supabase student operation unavailable (%s)", type(exc).__name__)
             raise HTTPException(503, "Supabase could not read or save the schedule or profile.") from exc
 
-    def persist_plan(user, inputs, result, source, *, drop_courses=(), drop_from=None):
+    def persist_plan(user, inputs, result, source, *, drop_courses=(), drop_from=None, locked_from=None, locked=()):
         if isinstance(result, ScheduleResult):
             record = PlanRecord(result=result, inputs=inputs, snapshot=source, drop_courses=list(drop_courses),
-                                drop_from=drop_from)
+                                drop_from=drop_from, locked_from=locked_from, locked_section_ids=sorted(locked))
             if cloud_students and isinstance(store, PostgresStore) and not result.demo:
                 with store.transaction():
                     cloud_operation(catalog.save_schedule, user, inputs, result,
@@ -284,6 +292,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         response.headers["Cache-Control"] = "private, no-store"
         return {"connected": calendar_connected(user)}
 
+    @api.get("/v1/connections")
+    async def connections(response: Response, user: Student):
+        response.headers["Cache-Control"] = "private, no-store"
+        return {key: bool(service.configured() and store.get("calendar_connections", user, service.service))
+                for key, service in (("calendar", calendar), ("calendar/write", calendar_write), ("gmail", gmail))}
+
     @api.get("/v1/calendar/write/connect")
     async def connect_calendar_write(user: Student):
         try:
@@ -301,7 +315,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.delete("/v1/calendar/write/connection")
     async def disconnect_calendar_write(user: Student):
-        store.delete("calendar_connections", user, "calendar_write")
+        with store.transaction():
+            store.delete("calendar_connections", user, "calendar_write")
+            availability = store.get("calendar_connections", user, "calendar")
+            if availability and availability.get("grant_service") == "calendar_write":
+                store.delete("calendar_connections", user, "calendar")
         return {"connected": False}
 
     def previously_dropped_sections(user, record):
@@ -345,8 +363,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         if not remove_course or section.course_id == remove_course]
             removals.update((event["id"], event) for event in section_events(user, sections))
         if remove_course:
+            current = active or selected_plan_for(user)
+            if current is None or current.selected.plan_id != plan_id:
+                raise HTTPException(409, "Calendar removals must use your current schedule.")
+            matching = [section for section in selected.recommended.candidate.sections if section.course_id == remove_course]
+            removals.update((event["id"], event) for event in section_events(user, matching))
             if not removals:
-                raise HTTPException(409, "No exported meetings were found in the planner’s history for that dropped course.")
+                raise HTTPException(409, "No planner meetings were found for that course.")
             events = []
         if removals:
             digest = sha256(json.dumps({"add": events, "remove": removals}, sort_keys=True).encode()).hexdigest()
@@ -568,16 +591,21 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
     @api.get("/v1/profile", response_model_exclude_none=True)
     async def read_profile(user: Student) -> ProfileSettings | None:
-        if cloud_students and catalog:
-            return await run_in_threadpool(cloud_operation, catalog.load_preferences, user)
-        return store.get("profiles", user, "planning")
+        def load():
+            profile = store.get("profiles", user, "planning")
+            return profile if profile is not None or not (cloud_students and catalog) else catalog.load_preferences(user)
+
+        return await run_in_threadpool(cloud_operation, load)
 
     @api.put("/v1/profile", response_model_exclude_none=True)
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
-        if cloud_students and catalog:
-            await run_in_threadpool(cloud_operation, catalog.save_preferences, user, body)
-        else:
-            store.put("profiles", user, "planning", body)
+        def save():
+            with store.transaction():
+                if cloud_students and isinstance(store, PostgresStore):
+                    catalog.save_preferences(user, body, connection=store.connection.get())
+                store.put("profiles", user, "planning", body)
+
+        await run_in_threadpool(cloud_operation, save)
         return body
 
     @api.post("/v1/transcripts/extract", response_model_exclude_unset=True)
@@ -666,7 +694,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             cases = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
             cases = []
-        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark, "cases": cases}
+        try:
+            release = json.loads(report.with_name("release-evaluation.json").read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            release = None
+        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark, "cases": cases, "release": release}
 
     @api.get("/v1/comparison/history")
     def comparison_history(user: Student, response: Response):
@@ -679,8 +711,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return [{"id": saved.message_id, "query": body.message, "result_type": saved.result.type}
                 for body, saved in store.for_owner("messages", user, limit=25)]
 
+    @api.get("/v1/chat/notebook")
+    def notebook(response: Response, user: Student):
+        response.headers["Cache-Control"] = "private, no-store"
+        messages = store.for_owner("messages", user, limit=60)
+        if not messages:
+            return {"conversation_id": None, "turns": []}
+        conversation_id = messages[0][1].conversation_id
+        return {"conversation_id": conversation_id, "turns": [
+            {"message": body.message, "reply": reply}
+            for body, reply in reversed(messages) if reply.conversation_id == conversation_id
+        ][-20:]}
+
     def baseline_key(record):
-        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:profile-catalog-v2"
+        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:{baseline_model}:profile-catalog-v3"
 
     @api.post("/v1/plans/{plan_id}/one-shot")
     async def one_shot(plan_id: UUID, user: Student):
@@ -693,7 +737,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if not comparison_model:
             raise HTTPException(503, "Configure OpenAI to run One Shot.")
         try:
-            proposal = await generate_one_shot(comparison_model, record.inputs, record.snapshot, workflow)
+            proposal = await generate_one_shot(baseline_model, record.inputs, record.snapshot, workflow)
         except Exception as exc:
             logger.warning("One Shot unavailable (%s)", type(exc).__name__)
             if isinstance(exc, (TimeoutError, APITimeoutError)):
@@ -868,6 +912,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if selected is None:
                 raise HTTPException(404, "Candidate not found in this plan revision.")
             removed_sections = []
+            fixed = record.locked_section_ids if record.locked_from and record.selected is None else []
+            if fixed:
+                active = selected_plan_for(user)
+                if not active or (active.selected.plan_id, active.revision) != record.locked_from:
+                    raise HTTPException(409, "Your current schedule changed. Ask for the revision again.")
+                previous = {section.id: section.meetings for section in active.selected.recommended.candidate.sections}
+                proposed = {section.id: section.meetings for section in selected.candidate.sections}
+                if any(section not in proposed or previous.get(section) != proposed[section] for section in fixed):
+                    raise HTTPException(409, "A section you asked to keep changed. Review a new proposal.")
             if pure_drop:
                 active = selected_plan_for(user)
                 if (active is None or active.inputs.term != inputs.term
@@ -879,9 +932,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 if not removed_sections or kept != {section.id: section.meetings for section in selected.candidate.sections}:
                     raise HTTPException(409, "Your current schedule changed. Ask for the drop again and review the new proposal.")
             with span("validator", "Revalidate schedule before approval") as details:
-                codes = workflow.validator.errors(selected.candidate, review_inputs, source)
+                codes = workflow.validator.errors(selected.candidate, original_conditions, source)
+                if not codes and not pure_drop:
+                    codes = workflow.validator.errors(selected.candidate, review_inputs, source, calendar_exempt=fixed)
                 if current_catalog is not None and not codes:
-                    codes = workflow.validator.current_section_errors(selected.candidate, review_inputs, current_catalog)
+                    codes = workflow.validator.current_section_errors(
+                        selected.candidate, review_inputs, current_catalog, calendar_exempt=fixed,
+                    )
                 details["codes"] = codes
             if codes:
                 raise HTTPException(409, "This schedule no longer passes validation. Ask for an updated schedule and review the new sections.")
@@ -900,7 +957,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             record.result, record.selected, record.inputs, record.snapshot = result, result, inputs, source
             record.pending = None
             record.revision += 1
-            if pure_drop and not guest_mode and not result.demo:
+            if (pure_drop and not guest_mode and not result.demo
+                    and store.get("calendar_connections", user, "calendar_write")):
                 record.calendar_pending = section_events(user, removed_sections)
                 if record.calendar_pending:
                     record.calendar_cleanup = {"pending": len(record.calendar_pending)}
@@ -1011,7 +1069,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
         cs_only = CS_REPLACEMENT.search(query) is not None
         with span("skill", "Check open sections against saved classes and calendar") as details:
-            options = fitting_sections(workflow, inputs, source, schedule, cs_only=cs_only)
+            options = fitting_sections(
+                workflow, inputs, source, schedule, cs_only=cs_only,
+                humanities=bool(re.search(r"\b(?:humanities|liberal arts)\b", query, re.I)),
+            )
             details.update(saved_sections=len(schedule.sections), calendar_blocks=len(inputs.busy_blocks),
                            matching_section_ids=[sections[0].id for sections in options])
         if not options:
@@ -1034,6 +1095,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
         )
         coverage = "" if inputs.google_calendar_ids else " Google Calendar was not checked."
+        for card in cards:
+            card.fit_reason = addition_reason(card.sections[0], inputs, source, schedule)
         return Message(message=f"These open sections fit around {checks}.{coverage} Each is a separate option.",
                        course_suggestions=cards)
 
@@ -1156,6 +1219,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     def email_context_for(message, plan, conversation):
         sections = plan.recommended.candidate.sections if plan else []
         named = mentioned_courses(message, sections)
+        if not named and conversation.last_course and re.search(r"\b(?:it|that class|that course|my professor)\b", message, re.I):
+            named = {conversation.last_course} & {section.course_id for section in sections}
         if len(named) == 1:
             section = next(section for section in sections if section.course_id in named)
             action = ("drop" if conversation.last_drop and conversation.last_drop.course_id == section.course_id
@@ -1185,6 +1250,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         plan_source = None
         updates = {}
         drop_courses = []
+        locked = None
         named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
         if professor and (course_codes(professor) or professor.split()[0].casefold() in {
@@ -1192,6 +1258,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         }):
             named_question = professor = None
         query = body.message
+        if conversation.last_course and not course_codes(query) and re.search(
+            r"\b(?:it|that (?:class|course|one)|this (?:class|course)|its (?:professor|instructor))\b", query, re.I
+        ):
+            query = f"{query.rstrip(' ?.!')} ({conversation.last_course})"
         if named_question:
             query = re.sub(r"\b(?:also|and)\s*$", "", query[:named_question.start()].strip(), flags=re.I).strip(" .?!,;")
         compound_drop = False
@@ -1211,7 +1281,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if suggesting_courses:
             new_schedule = False
         professor_only = professor and not query
-        export_requested = bool(inputs is None and not suggesting_courses and CALENDAR_EXPORT.search(query))
+        removing_calendar = bool(inputs is None and re.search(
+            r"\b(?:remove|delete)\b[^.!?]*\bfrom (?:my |the )?(?:google )?calendar\b", query, re.I,
+        ))
+        connection_question = bool(inputs is None and re.search(
+            r"\b(?:calendar|gmail)\b", query, re.I,
+        ) and re.search(r"\b(?:connected|connection status)\b", query, re.I))
+        export_requested = bool(inputs is None and not suggesting_courses
+                                and (CALENDAR_EXPORT.search(query) or removing_calendar))
         calendar_week_requested = bool(inputs is None and CALENDAR_THIS_WEEK.fullmatch(query))
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
         registration_requested = bool(inputs is None and not (drafting_requested or export_requested)
@@ -1226,12 +1303,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         enrollment_question = re.search(
             r"^\s*(?:how|when) (?:do|can|should) i (?:drop|withdraw|register|enroll)\b", query, re.I,
         )
+        personal_items = bool(re.search(
+            r"\b(?:my|saved|upcoming|next)\b.{0,45}\b(?:deadlines?|office hours|assignments?)\b",
+            query, re.I,
+        ))
+        follow_up_question = bool(re.match(r"^\s*(?:why|what|which|who|how|when|where|would|should|could i|does|is|can i)\b", query, re.I))
         academic_question = enrollment_question or re.search(
             r"^\s*(?:what (?:is|are|does)|who teaches|am i eligible|can i take|how (?:hard|difficult|demanding))\b", query, re.I,
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses
-                       or calendar_week_requested)
+                       or calendar_week_requested or connection_question or follow_up_question)
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
@@ -1240,7 +1322,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         research_requested = False
         if inputs is None:
             with span("tool", "Find conversation or selected schedule") as details:
-                if dropping:
+                if dropping or re.match(r"^\s*(?:please )?(?:add|remove|replace|swap)\b", query, re.I):
                     recent = selected_plan_for(user)
                 if recent is None and conversation.plan_id:
                     recent = store.get("plans", user, conversation.plan_id)
@@ -1287,6 +1369,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             if intent.action != "unsupported":
                 if new_schedule:
                     intent = intent.model_copy(update={"action": "planning", "policy_ids": []})
+                elif personal_items and not registration_requested:
+                    intent = intent.model_copy(update={"action": "semester"})
                 elif research_requested or intent.action in {"research", "policy"}:
                     intent = intent.model_copy(update={"action": "research"})
                 elif read_action or (not intake_reply and not (
@@ -1317,6 +1401,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             with span("agent", "Course Assistant") as details:
                 outcome = await suggest_courses(user, query)
                 details["summary"] = outcome.message
+        elif connection_question:
+            if re.search(r"\bgmail\b", query, re.I):
+                connected = not guest_mode and store.get("calendar_connections", user, "gmail") is not None
+                outcome = Message(message=f"Gmail is {'connected' if connected else 'disconnected'}.")
+            else:
+                readable = calendar_connected(user)
+                writable = not guest_mode and store.get("calendar_connections", user, "calendar_write") is not None
+                outcome = Message(message=(
+                    f"Calendar availability is {'connected' if readable else 'disconnected'}. "
+                    f"Calendar export is {'connected' if writable else 'disconnected'}."
+                ))
         elif calendar_week_requested:
             with span("agent", "Course Assistant"), span("skill", "Read this week's calendar availability"):
                 if guest_mode:
@@ -1372,7 +1467,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 updates["course_count"] = count_courses(previous.sections) - (0 if swap else 1)
                 if dropping and not swap and recent.selected:
                     drop_courses = sorted(outgoing)
-            elif re.search(r"\badd\b", query, re.I) and updates.get("course_count") == count_courses(previous.sections) + 1:
+            elif re.search(r"\badd\b", query, re.I) and (updates.get("course_count") or 0) > count_courses(previous.sections):
                 locked = frozenset(s.id for s in previous.sections)
             count = updates.get("course_count")
             adding_cs = bool(locked is not None and CS_ADDITION.search(query))
@@ -1424,10 +1519,18 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             " Sign in and connect Google Calendar to update its meetings."
                             if guest_mode else
                             " The planner will also remove its exported meetings from your connected Google Calendar."
-                            if not outcome.demo else ""
+                            if not outcome.demo and store.get("calendar_connections", user, "calendar_write") else ""
                         )
+                        completed = set(inputs.profile.completed_courses)
+                        before = requirement_assignment(plan_source.requirements, completed,
+                                                        [s.course_id for s in previous.sections if s.credits])
+                        after = requirement_assignment(plan_source.requirements, completed,
+                                                       [s.course_id for s in outcome.recommended.candidate.sections if s.credits])
+                        lost = {plan_source.requirements[index].source.title for index, slot in before.keys() - after.keys()}
+                        degree_note = f" This leaves {', '.join(sorted(lost))} outstanding in the loaded rules." if lost else ""
                         outcome.revision_note = (
-                            f"Confirm to drop {', '.join(drop_courses)} from your saved plan.{calendar_note}"
+                            f"Confirm to drop {', '.join(drop_courses)} from your saved plan.{degree_note}{calendar_note} "
+                            "Use Vergil to change your official enrollment."
                         )
                     if adding_cs and isinstance(outcome, Blocked):
                         outcome.suggested_change = (
@@ -1467,7 +1570,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
                                 "Your profile is saved. Verified planning covers Computer Science in Engineering, "
-                                "Columbia College, and General Studies, Earth and Environmental Engineering in Engineering, "
+                                "Columbia College, and General Studies, Mechanical Engineering and Earth and Environmental Engineering, "
                                 "and Psychology and Political Science in Columbia College and General Studies."
                             ))
                         else:
@@ -1552,7 +1655,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             current_profile = saved.to_plan_input() if saved else None
                         details.update(has_schedule_context=current_plan is not None, semester_items=len(events))
                     with span("skill", "Give grounded semester guidance") as details:
-                        outcome = (None if drafting_requested else assistant.answer(
+                        outcome = (None if drafting_requested or (
+                            follow_up_question and re.search(r"\b(?:requirement|count toward|graduat|trade.?off|compare)\w*\b", query, re.I)
+                        ) else assistant.answer(
                             message=query, profile=current_profile, plan=current_plan, events=events,
                         ))
                         if viewing_saved:
@@ -1597,6 +1702,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             selected = await selected_plan(Response(), user)
                             if selected is None or selected.plan.demo:
                                 outcome = Message(message="Select a verified schedule first. Then ask me to open its Google Calendar preview.")
+                            elif removing_calendar:
+                                record = selected_plan_for(user)
+                                sections = selected.plan.recommended.candidate.sections + previously_dropped_sections(user, record)
+                                codes = mentioned_courses(query, sections)
+                                if len(codes) != 1:
+                                    outcome = Message(message="Which course’s meetings should I remove from Google Calendar? Give me its course code.")
+                                else:
+                                    outcome = Message(message="Review the planner meetings to remove from Google Calendar.",
+                                                      calendar_plan_id=selected.plan.plan_id,
+                                                      calendar_remove_course=next(iter(codes)))
                             else:
                                 outcome = Message(message="Review the class meetings to add or remove before confirming the Google Calendar update.",
                                                   calendar_plan_id=selected.plan.plan_id)
@@ -1616,11 +1731,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                        if context and context.action == "drop" else None)
                             outcome = Message(message="", show_email_composer=True, email_example=example,
                                               email_context=context, email_purpose=purpose)
-                        elif not professor_only and outcome is None and current_plan and router.model and re.search(
-                            r"\b(?:prepare|study|balance|prioriti[sz]e|compare|classes?|courses?|workload|degree)\b",
-                            query, re.I,
-                        ):
-                            outcome = await contextual_guidance(router.model, query, current_plan)
+                        elif not professor_only and outcome is None and current_plan:
+                            outcome = assistant.degree_answer(query, current_profile, current_plan, course_snapshot)
+                            if outcome is None and router.model:
+                                outcome = await contextual_guidance(
+                                    router.model, query, current_plan, current_profile, course_snapshot,
+                                    alternate=(recent.result if recent and current_plan.plan_id != recent.result.plan_id else None),
+                                )
                         outcome = outcome or assistant.default_reply()
                         details["citation_ids"] = [source.id for source in outcome.citations]
                         agent["summary"] = (
@@ -1640,7 +1757,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 outcome = review_answer
             else:
                 follow_up = review_answer
-        if compound_drop and intent.action != "unsupported":
+        if drop_courses and isinstance(outcome, ScheduleResult) and not compound_drop:
+            email_section = next(section for section in current_recommendation.recommended.candidate.sections
+                                 if section.course_id == drop_courses[0] and section.credits)
+        if (compound_drop or (email_section and drop_courses)) and intent.action != "unsupported":
             context = (EmailContext(course_id=email_section.course_id, title=email_section.title,
                                     instructor=email_section.instructor, action="drop") if email_section else None)
             course = (f"{context.course_id} ({context.title})" if context else
@@ -1659,6 +1779,33 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 email_purpose=(f"Tell the listed instructor that I {'have dropped' if already_dropped else 'plan to drop'} {course}."),
             )
 
+        if (follow_up is None and not drafting_requested and inputs is None and follow_up_question
+                and isinstance(outcome, Message) and re.search(
+                    r"\b(?:should i (?:drop|withdraw)|am i eligible|can i (?:drop|withdraw)|"
+                    r"will .{1,80} count toward|do i need (?:an? )?(?:exception|permission))\b", query, re.I
+                )):
+            context = email_context_for(query, current_recommendation, conversation)
+            major = recent.inputs.profile.major if recent else None
+            recipient = "mef2@columbia.edu" if major == "SEAS-MECE-BS" else (
+                "csa@columbia.edu" if major and major.startswith(("CC-", "SEAS-")) else None
+            )
+            codes = course_codes(query)
+            code = context.course_id if context else codes[0] if len(codes) == 1 else None
+            question = " ".join(query.split())[:800]
+            contact = (Citation(id="mece-advising", kind="policy", title="Mechanical Engineering undergraduate advising",
+                                url="https://www.me.columbia.edu/academics/undergraduate/advising")
+                       if major == "SEAS-MECE-BS" else None)
+            follow_up = Message(
+                message="If this affects your degree progress or enrollment, you can ask your advisor to confirm.",
+                show_email_composer=True, email_to=recipient, citations=[contact] if contact else [],
+                email_example=EmailContent(
+                    subject=f"Question about my semester plan{f' · {code}' if code else ''}",
+                    body=(f"Hello,\n\nI’m reviewing my semester plan and would appreciate your guidance. "
+                          f"{question} Could you confirm how this would affect my degree requirements or enrollment?"
+                          "\n\nThank you,\n[Your name]"),
+                ),
+            )
+
         with store.transaction():
             earlier = store.get("messages", user, body.client_message_id)
             if earlier is not None:
@@ -1668,7 +1815,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 raise HTTPException(409, "Another message updated this conversation. Try again.")
             if inputs is not None:
                 persist_plan(user, inputs, outcome, plan_source, drop_courses=drop_courses,
-                             drop_from=(recent.selected.plan_id, recent.revision) if drop_courses else None)
+                             drop_from=(recent.selected.plan_id, recent.revision) if drop_courses else None,
+                             locked_from=(recent.selected.plan_id, recent.revision)
+                             if locked and recent and recent.selected and not drop_courses else None,
+                             locked=locked or ())
                 if isinstance(outcome, ScheduleResult):
                     removed = ([section for section in current_recommendation.recommended.candidate.sections
                                 if section.course_id not in {item.course_id for item in outcome.recommended.candidate.sections}]
@@ -1688,8 +1838,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     conversation.draft = {}
                     conversation.review_course = None
                     conversation.awaiting_review_course = False
-            elif not drafting_requested:
-                conversation.last_drop = None
+            codes = set(course_codes(query))
+            if not codes and current_recommendation is not None:
+                codes = mentioned_courses(query, current_recommendation.recommended.candidate.sections)
+            if len(codes) == 1:
+                conversation.last_course = next(iter(codes))
+            elif isinstance(outcome, ScheduleResult) and not revision:
+                conversation.last_course = None
             conversation.revision += 1
             store.put("conversations", user, conversation_id, conversation)
             response = ChatResult(conversation_id=conversation_id, message_id=body.client_message_id, result=outcome, follow_up=follow_up)

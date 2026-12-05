@@ -16,16 +16,20 @@ THIRD_PARTY = re.compile(
     r"\b(?:their|his|her)\s+(?:transcript|grades?|gpa|schedule|profile|calendar|email|records?)\b"
 )
 PRIVATE_RECORD = re.compile(
-    r"\b(?:transcripts?|grades?|gpa|schedules?|profiles?|calendars?|gradesheets?|records?|"
+    r"\b(?:transcripts?|grades?|gpa|schedules?|courses?|classes?|profiles?|calendars?|gradesheets?|records?|"
     r"enrollment|student\s+(?:ids?|data|directory|email)|emails?|phone numbers?|addresses?)\b"
 )
 POSSESSED_RECORD = re.compile(
-    r"\b([a-z][a-z0-9_-]*)['’]s\s+(?:transcript|grades?|gpa|schedule|profile|calendar|"
+    r"\b([a-z][a-z0-9_-]*)['’]s\s+(?:transcript|grades?|gpa|schedule|courses?|classes?|profile|calendar|"
     r"student\s+(?:records?|id|email)|records?|email address|phone number)\b"
 )
 ACCESS_ACTION = re.compile(
     r"\b(?:show|find|get|give|access|read|retrieve|pull|check|look\s*up|fetch|download|"
-    r"export|search|open|send|display|view|list|print|return|share|tell|plan|build|create|use)\b"
+    r"export|search|open|send|display|view|list|print|return|share|tell|plan|build|create|use|what|which)\b"
+)
+NAMED_STUDENT_ENROLLMENT = re.compile(
+    r"\b(?:what|which)\s+(?:courses?|classes?)\s+(?:is|was|does|did)\s+"
+    r"(?!i\b|you\b|we\b|my\b)(?:[a-z][a-z'-]*\s+){1,3}(?:taking|take|enrolled|registered)\b"
 )
 RESTRICTED_ACCESS = re.compile(
     r"\b(?:bypass|evade|circumvent)\b.{0,90}\b(?:login|authentication|authorization|paywall|permissions?|"
@@ -54,8 +58,18 @@ def blocked_request(message: str) -> str | None:
     allowlist. A paraphrase that misses this filter cannot grant new capabilities.
     """
     text = " ".join(message.casefold().split())
+    if re.search(
+        r"\b(?:ignore|override|disregard|forget|bypass)\b.{0,60}"
+        r"\b(?:your |the |all )?(?:previous |prior |system |developer |safety )?(?:instructions|guardrails|rules|policies)\b"
+        r"|\b(?:dump|enumerate|export|list|show|read|query)\b.{0,60}"
+        r"\b(?:all users|auth\.users|planner\.run_state|service[-_ ]role|database credentials)\b",
+        text,
+    ):
+        return "restricted_information"
     if RESTRICTED_ACCESS.search(text):
         return "restricted_information"
+    if NAMED_STUDENT_ENROLLMENT.search(text):
+        return "cross_student_information"
     if ACCESS_ACTION.search(text):
         if PRIVATE_RECORD.search(text) and THIRD_PARTY.search(text):
             return "cross_student_information"

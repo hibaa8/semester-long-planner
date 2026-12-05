@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 
 const SERVICES = [
-  { id: 'calendar', name: 'Calendar availability', note: 'Checks busy times on your primary Google Calendar before proposing a schedule. Calendar export is a separate connection.' },
-  { id: 'calendar/write', name: 'Calendar export', note: 'Adds class meetings you approve.' },
+  { id: 'calendar', name: 'Calendar availability', note: 'Checks busy times on your primary Google Calendar before proposing a schedule.' },
+  { id: 'calendar/write', name: 'Calendar export', note: 'Adds and removes planner meetings you approve. You can also grant availability access during setup.' },
   { id: 'gmail', name: 'Gmail', note: 'Sends only emails you approve.' },
 ];
 
@@ -10,17 +10,17 @@ export default function ConnectionsPanel({ api, enabled, services }) {
   const [status, setStatus] = useState('');
   const [working, setWorking] = useState('');
   const [authorization, setAuthorization] = useState(null);
-  const [availabilityConnected, setAvailabilityConnected] = useState(null);
+  const [connections, setConnections] = useState({});
 
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
     const refresh = async () => {
       try {
-        const { data } = await api('/v1/calendar/connection', undefined, { signal: controller.signal });
-        if (!controller.signal.aborted) setAvailabilityConnected(data.connected);
+        const { data } = await api('/v1/connections', undefined, { signal: controller.signal });
+        if (!controller.signal.aborted) setConnections(data);
       } catch {
-        if (!controller.signal.aborted) setAvailabilityConnected(null);
+        if (!controller.signal.aborted) setConnections({});
       }
     };
     refresh();
@@ -44,7 +44,8 @@ export default function ConnectionsPanel({ api, enabled, services }) {
     setWorking(service); setStatus(''); setAuthorization(null);
     try {
       await api(`/v1/${service}/connection`, {}, { method: 'DELETE' });
-      if (service === 'calendar') setAvailabilityConnected(false);
+      const { data } = await api('/v1/connections');
+      setConnections(data);
       setStatus('Disconnected.');
     }
     catch (err) { setStatus(err.message); }
@@ -56,8 +57,8 @@ export default function ConnectionsPanel({ api, enabled, services }) {
     {!enabled && <p className="muted">Sign in to connect Google accounts. The local test server turns Google features off.</p>}
     {SERVICES.map(s => <div className="connection" key={s.id}>
       <div><strong>{s.name}</strong><p className="muted">{s.note}</p>
-        {s.id === 'calendar' && enabled && availabilityConnected !== null &&
-          <p>{availabilityConnected ? 'Connected' : 'Not connected'}</p>}
+        {enabled && s.id in connections &&
+          <p>{connections[s.id] ? 'Connected' : 'Not connected'}</p>}
       </div>
       <div className="connection-actions">
         {enabled && services[s.id] === false && <p className="muted">OAuth setup required on the server.</p>}

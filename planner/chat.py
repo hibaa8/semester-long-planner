@@ -17,6 +17,7 @@ from .tracing import span
 from .schema import (Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
                      WorkloadPreference)
 from .sources import COURSE
+from .workflow import requirement_assignment
 
 
 NEW_PLAN = re.compile(
@@ -52,7 +53,7 @@ COURSE_SUGGESTIONS = re.compile(
     r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?)\b"
     r"|\b(?:courses?|class(?:es)?)\b[^.!?]*\b(?:suggest|recommend|suggestions?|recommendations?"
     r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
-    r"|\b(?:what|which) (?:other |additional )?(?:(?:cs|computer science) )?(?:courses?|class(?:es)?) "
+    r"|\b(?:what|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?) "
     r"(?:can|could|should) i (?:add|take)\b"
     r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
     re.I,
@@ -133,7 +134,7 @@ def mentioned_courses(message, sections):
     query = normalized_course_title(message)
     return set(section.course_id for section in sections if section.credits and (
         section.course_id.upper().replace(" ", "") in codes
-        or re.search(rf"(?<!\w){re.escape(section.course_id.casefold())}(?!\w)", query)
+        or re.search(rf"(?<!\w){re.escape(normalized_course_title(section.course_id))}(?!\w)", query)
         or (len(section.title) > 4
             and f" {normalized_course_title(section.title)} " in f" {query} ")
     ))
@@ -393,6 +394,31 @@ class CourseAssistant:
             ))
         return None
 
+    def degree_answer(self, question, profile, plan, snapshot):
+        if not profile or not re.search(r"\b(?:requirements?|count toward|degree progress|graduate|graduation)\b", question, re.I):
+            return None
+        sections = [section for section in plan.recommended.candidate.sections if section.credits]
+        focus = mentioned_courses(question, sections)
+        planned = [section.course_id for section in sections]
+        completed = set(profile.profile.completed_courses)
+        rules = snapshot.requirements
+        before = requirement_assignment(rules, completed)
+        after = requirement_assignment(rules, completed, planned)
+        added = [(rules[index], course) for (index, _), course in after.items() if course in planned]
+        if focus:
+            matches = [(rule, course) for rule, course in added if course in focus]
+            if not matches:
+                return Message(message="The loaded degree rules do not confirm a requirement for that course. Check your Stellic audit before relying on it.")
+            added = matches
+        if not rules:
+            return None
+        lines = [f"• {course} → {rule.source.title}" for rule, course in added]
+        summary = "\n".join(lines) if lines else "The loaded rules show no new requirement matches for this plan."
+        if not focus:
+            summary += f"\nThe plan adds {len(after) - len(before)} matched requirement slots in the loaded rules."
+        return Message(message=summary + "\nUse Stellic to confirm official degree progress and exceptions.",
+                       citations=list({rule.source.id: rule.source for rule, _ in added}.values())[:12])
+
     def default_reply(self):
         return Message(message=(
             "I can help you review your course load, track deadlines and office hours, record course "
@@ -493,6 +519,7 @@ class ChatRouter:
         cc = re.search(r"\b(?:columbia college|cc)\b", query)
         arts_school = "GS" if gs else "CC"
         major = next((code for pattern, code in (
+            (r"\b(?:mechanical engineering|mece)\b", "SEAS-MECE-BS"),
             (r"\b(?:earth (?:and |& )?environmental engineering|eee)\b", "SEAS-EEE-BS"),
             (r"\b(?:cs|computer science)\b", f"{arts_school}-CS-BA" if gs or cc else "SEAS-CS-BS"),
             (r"\b(?:psych|psychology)\b", f"{arts_school}-PSYC-BA"),

@@ -6,6 +6,8 @@ COLLEGE = "https://bulletin.columbia.edu/columbia-college/departments-instructio
 ENGINEERING = "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs"
 CS_PROGRAM = f"{ENGINEERING}/computer-science/undergraduate-programs/computer-science-bs/"
 EEE_PROGRAM = f"{ENGINEERING}/earth-environmental-engineering/undergraduate-programs/earth-environmental-engineering-bs/"
+MECE_PROGRAM = f"{ENGINEERING}/mechanical-engineering/undergraduate-programs/mechanical-engineering-bs/"
+ENGINEERING_CORE = "https://bulletin.columbia.edu/columbia-engineering/undergraduate-studies/undergraduate-programs/first-year-sophomore-program/"
 GS = "https://bulletin.columbia.edu/general-studies"
 COLLEGE_PROGRAMS = {
     "CC-CS-BA": f"{COLLEGE}/computer-science/",
@@ -18,7 +20,7 @@ ARTS_PROGRAMS = {
     "GS-PSYC-BA": f"{GS}/majors-concentrations/psychology/",
     "GS-POLS-BA": f"{GS}/majors-concentrations/political-science/",
 }
-PROGRAM_URLS = {"SEAS-CS-BS": CS_PROGRAM, "SEAS-EEE-BS": EEE_PROGRAM, **ARTS_PROGRAMS}
+PROGRAM_URLS = {"SEAS-CS-BS": CS_PROGRAM, "SEAS-EEE-BS": EEE_PROGRAM, "SEAS-MECE-BS": MECE_PROGRAM, **ARTS_PROGRAMS}
 COLLEGE_SUBJECTS = ("statistics", "sociology", "philosophy", "anthropology", "economics",
                     "mathematics", "psychology", "political-science")
 CORE = "https://bulletin.columbia.edu/columbia-college/core-curriculum"
@@ -62,7 +64,7 @@ def major_course_codes(major, sections, requirements):
         foundations = {course for rule in requirements if "-cs-foundation-" in rule.source.id for course in rule.courses}
     else:
         departments = {
-            "PSYC": {"PSYC"}, "POLS": {"POLS"}, "EEE": {"EAEE", "EACE", "EEAE"},
+            "PSYC": {"PSYC"}, "POLS": {"POLS"}, "EEE": {"EAEE", "EACE", "EEAE"}, "MECE": {"MECE", "ENME", "EEME"},
         }.get(major.split("-")[1] if "-" in major else "", set())
         department_match = departments.__contains__
         foundations = set()
@@ -199,6 +201,42 @@ def environmental_engineering_rules():
     ]
 
 
+# Columbia Engineering Bulletin, Mechanical Engineering BS Standard Track.
+MECE_SEQUENCE = (
+    ("MATH UN1101", "ENGI E1102"),
+    ("MATH UN1102",),
+    ("APMA E2000",),
+    ("ENME E3105",),
+    ("MECE E3018", "MECE E3100", "MECE E3301", "MECE E3408", "MECE E3414", "MECE E1008"),
+    ("MECE E3028", "ENME E3106", "MECE E3311", "MECE E3610", "ELEN E1201"),
+    ("MECE E3409", "MECE E3420", "EEME E3601"),
+    ("MECE E3430",),
+)
+
+
+def mechanical_engineering_rules():
+    # Named requirements only. Track-specific alternatives and elective-credit
+    # allocation vary and require the student's degree audit.
+    fixed = [
+        Requirement(source=Citation(id=f"seas-mece-{course.replace(' ', '-').lower()}",
+                                    kind="requirement", title=f"Mechanical Engineering standard track · {course}",
+                                    url=MECE_PROGRAM), courses=[course], count=1)
+        for semester in MECE_SEQUENCE for course in semester if course != "ENGI E1102"
+    ]
+    choices = (
+        ("Introductory computing", ["COMS W1004", "COMS W1005", "ENGI E1006"]),
+        ("Chemistry lecture", ["CHEM UN1403", "CHEM UN1404", "CHEM UN2045", "CHEM UN1604"]),
+        ("Physics I", ["PHYS UN1401", "PHYS UN1601", "PHYS UN2801"]),
+        ("Physics II", ["PHYS UN1402", "PHYS UN1602", "PHYS UN2802"]),
+    )
+    return fixed + [
+        Requirement(source=Citation(id=f"seas-mece-choice-{index}", kind="requirement",
+                                    title=f"Mechanical Engineering · {label}", url=MECE_PROGRAM),
+                    courses=courses, count=1)
+        for index, (label, courses) in enumerate(choices)
+    ]
+
+
 SEAS_CS_SEQUENCE = {
     1: {"ENGI E1006", "COMS W1004", "COMS W1007", "MATH UN1101", "MATH UN1102"},
     2: {"COMS W3134", "COMS W3137", "COMS W3203", "COMS W3157", "MATH UN2015"},
@@ -206,11 +244,14 @@ SEAS_CS_SEQUENCE = {
 }
 
 
-def sequence_courses(profile, rules):
+def sequence_courses(profile, rules, term=None):
     year, major = profile.year, profile.major
     if major.endswith(("-CS-BS", "-CS-BA")):
         courses = set().union(*(courses for start, courses in SEAS_CS_SEQUENCE.items() if start <= year))
         return courses if major == "SEAS-CS-BS" else courses - {"ENGI E1006", "MATH UN1101", "MATH UN1102"}
+    if major == "SEAS-MECE-BS":
+        semester = min(8, 2 * year - int(bool(term and term.endswith("-fall"))))
+        return {course for courses in MECE_SEQUENCE[:semester] for course in courses}
     if major == "SEAS-EEE-BS":
         last = {1: 3, 2: 10, 3: 17}.get(year, 21)
         return {course for rule in rules[:last] for course in rule.courses}

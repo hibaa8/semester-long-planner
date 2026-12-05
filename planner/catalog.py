@@ -109,8 +109,8 @@ class CatalogDatabase:
             settings["sslrootcert"] = configured or certifi.where()
         return psycopg2.connect(self.dsn, **settings)
 
-    def save_preferences(self, owner, profile):
-        with closing(self.connect()) as conn, conn, conn.cursor() as cur:
+    def save_preferences(self, owner, profile, *, connection=None):
+        with self._write_cursor(connection) as cur:
             cur.execute("INSERT INTO planner.users (id) VALUES (%s) ON CONFLICT DO NOTHING", (str(owner),))
             cur.execute("""
                 INSERT INTO planner.preferences
@@ -146,9 +146,15 @@ class CatalogDatabase:
         for position, section in enumerate(sections):
             section_term, _, call = section.id.partition(":")
             if section_term != inputs.term or not re.fullmatch(r"\d{5}", call):
-                raise ValueError("Schedule includes a section outside the stored Columbia catalog.")
+                # A verified snapshot can have sections absent from the relational catalog mirror.
+                # Its full schedule remains in the owner-scoped operational store.
+                return
             details.append((plan, owner, term, call, position, Json(section.model_dump(mode="json"))))
         with self._write_cursor(connection) as cur:
+            cur.execute("SELECT call_number FROM planner.classes WHERE term_code = %s AND call_number = ANY(%s)",
+                        (term, [detail[3] for detail in details]))
+            if len(cur.fetchall()) != len(details):
+                return
             cur.execute("INSERT INTO planner.users (id) VALUES (%s) ON CONFLICT DO NOTHING", (owner,))
             cur.execute("SELECT id FROM planner.users WHERE id = %s FOR UPDATE", (owner,))
             if selected:

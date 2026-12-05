@@ -39,13 +39,15 @@ class ComparisonTests(TestCase):
         sleep.assert_awaited_once_with(1)
         self.assertEqual(result.candidate.sections[0].id, "DEMO-CS1-A")
         payload = run.await_args.args[-1]
-        self.assertEqual(set(payload), {"target_term", "profile", "available_courses"})
+        self.assertEqual(set(payload), {"target_term", "profile", "available_courses", "planning_context", "sources"})
         self.assertEqual(payload["profile"]["completed_courses"], ["DEMO-CS3"])
         self.assertEqual(payload["profile"]["school"], "Columbia Engineering")
         self.assertEqual(payload["profile"]["major"], "SEAS-CS-BS")
         self.assertEqual(payload["profile"]["major_name"], "Computer Science")
         self.assertEqual(payload["profile"]["year"], 3)
         self.assertNotIn("google_calendar_ids", str(payload))
+        self.assertIn("computer-science-bs", payload["sources"]["program_bulletin"])
+        self.assertIn("requirements", payload["planning_context"])
         self.assertIn("DEMO-CS1", {course["code"] for course in payload["available_courses"]})
 
     def test_one_shot_timeout_returns_a_useful_error(self):
@@ -118,8 +120,9 @@ class ComparisonTests(TestCase):
         self.assertEqual(second.json()["validation_errors"], [])
         self.assertEqual(third.json(), second.json())
         self.assertEqual(run.await_count, 2)
+        self.assertEqual(run.await_args.args[1], "gpt-6-sol")
         self.assertEqual(set(run.await_args_list[0].args[-1]),
-                         {"target_term", "profile", "available_courses"})
+                         {"target_term", "profile", "available_courses", "planning_context", "sources"})
 
     def test_one_shot_and_evaluation_do_not_query_connected_calendar(self):
         plan = self.client.post("/v1/plans", json=request().model_dump(mode="json")).json()
@@ -142,7 +145,7 @@ class ComparisonTests(TestCase):
         self.assertEqual(proposal.status_code, 200)
         self.assertEqual(proposal.json()["validation_errors"], [])
         self.assertEqual(evaluation.status_code, 200)
-        self.assertIn("Google Calendar not queried", evaluation.json()["evidence"]["calendar_coverage"])
+        self.assertEqual("no saved planner availability blocks", evaluation.json()["evidence"]["calendar_coverage"])
         busy.assert_not_awaited()
 
     def test_reversing_the_labels_exposes_positional_judge_bias(self):
@@ -315,6 +318,23 @@ class ComparisonTests(TestCase):
         self.assertEqual(different["result"]["type"], "blocked")
         self.assertIn("SNAPSHOT_UNAVAILABLE", different["result"]["codes"])
 
+    def test_notebook_restores_only_the_signed_in_students_latest_chat(self):
+        fragment = "What’s my current schedule?"
+        first = self.client.post("/v1/chat/messages", json={
+            "message": fragment, "client_message_id": str(uuid4()),
+        }).json()
+        saved = self.client.get("/v1/chat/notebook")
+        self.assertEqual(saved.json()["conversation_id"], first["conversation_id"])
+        self.assertEqual(saved.json()["turns"][0]["message"], fragment)
+        self.assertEqual(saved.headers["Cache-Control"], "private, no-store")
+        self.owner = uuid4()
+        self.assertEqual(self.client.get("/v1/chat/notebook").json()["turns"], [])
+        response = self.client.post("/v1/chat/messages", json={
+            "message": "What about that one?", "conversation_id": first["conversation_id"],
+            "client_message_id": str(uuid4()),
+        })
+        self.assertEqual(response.status_code, 404)
+
     def test_upcoming_deadlines_exclude_past_semester_items(self):
         app = create_app(router=ChatRouter(model=""))
         app.dependency_overrides[identity] = lambda: self.owner
@@ -328,7 +348,7 @@ class ComparisonTests(TestCase):
             })
             self.assertEqual(response.status_code, 200)
         response = client.post("/v1/chat/messages", json={
-            "message": "What deadlines are coming up? Show upcoming deadlines.", "client_message_id": str(uuid4()),
+            "message": "What are my upcoming deadlines?", "client_message_id": str(uuid4()),
         })
         self.assertIn("Future deadline", response.json()["result"]["message"])
         self.assertNotIn("Past deadline", response.json()["result"]["message"])

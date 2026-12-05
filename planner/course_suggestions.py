@@ -1,14 +1,14 @@
 from statistics import mean
 
 from .course_load import load_guidance
-from .preference_evidence import same_instructor
-from .programs import computer_science_subject
+from .preference_evidence import matches_interest, same_instructor
+from .programs import computer_science_subject, major_course_codes
 from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
-from .workflow import eligible_sections, linked_bundle
+from .workflow import automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment
 
 
-def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False):
+def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False):
     """Find individual additions while keeping every saved meeting fixed."""
     profile = inputs.profile
     policy = load_guidance(profile.major)
@@ -24,10 +24,16 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False):
         "busy_blocks": [*inputs.busy_blocks, *fixed],
     })
     available = {section.id for section in eligible_sections(snapshot.sections, request)}
+    covered = existing | set(profile.completed_courses)
+    redundant = set().union(*(choices - set(profile.preferred_courses)
+                              for choices in automatic_alternatives(profile.major, snapshot.requirements)
+                              if choices & covered))
     suggestions = []
     for group in workflow.preferences.order(inputs, snapshot):
         code = group[0].course_id
-        if code in existing or (cs_only and not computer_science_subject(code.split()[0])):
+        if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
+            continue
+        if code in existing or code in redundant or (cs_only and not computer_science_subject(code.split()[0])):
             continue
         by_id = {section.id: section for section in group}
         for section in sorted(group, key=lambda row: not any(
@@ -76,3 +82,19 @@ def suggestion_card(sections, reviews, *, recommend_instructor=False):
         else:
             lines.append("I’d treat these reviews as a starting point. There’s too little rating evidence for a firm recommendation.")
     return CourseSuggestion(sections=sections, review_summary=" ".join(lines), review_source=matched[0].source)
+
+def addition_reason(section, inputs, snapshot, schedule):
+    completed = set(inputs.profile.completed_courses)
+    planned = [item.course_id for item in schedule.sections if item.credits]
+    assigned = requirement_assignment(snapshot.requirements, completed, [*planned, section.course_id])
+    rules = [snapshot.requirements[index].source.title for (index, _), code in assigned.items()
+             if code == section.course_id]
+    reasons = [f"Can advance {rules[0]}."] if rules else []
+    if not rules and section.course_id in major_course_codes(inputs.profile.major, [section], snapshot.requirements):
+        reasons.append("In your major’s subject area. Confirm elective credit in Stellic.")
+    interest = next((item for item in inputs.profile.interests if matches_interest(section, item)), None)
+    if interest:
+        reasons.append(f"Matches your interest in {interest}.")
+    if section.enrolled is not None and section.capacity:
+        reasons.append(f"Published enrollment was {section.enrolled} of {section.capacity}.")
+    return " ".join(reasons) or "Fits your current timetable and credit limit."

@@ -116,14 +116,14 @@ export default function Login({ client, ready, startupError }) {
           <h2>What the planner can see</h2>
           <dl className="landing-access">
             <div><dt>Google sign-in</dt><dd>Your name and email address, to keep your profile and schedules private to you.</dd></div>
-            <div><dt>Google Calendar, if you connect it</dt><dd>Only when you’re busy or free. It never sees event names, people or details.</dd></div>
+            <div><dt>Google Calendar, if you connect it</dt><dd>Availability checks use your busy times. Calendar export can add or remove the planner’s class meetings after you approve.</dd></div>
             <div><dt>Your registration</dt><dd>Nothing. The planner never registers you for classes. You still register through Columbia.</dd></div>
           </dl>
         </div>
         <div>
           <h2>Who it covers</h2>
           <p className="landing-coverage">
-            Spring 2027 planning currently covers Computer Science and Earth and Environmental
+            Spring 2027 planning currently covers Computer Science, Mechanical Engineering, and Earth and Environmental
             Engineering in Columbia Engineering, Computer Science in Columbia College and General
             Studies, and Psychology and Political Science in Columbia College and General Studies.
           </p>

@@ -15,7 +15,7 @@ import httpx
 from .directory import directory_rows, merge_directory
 from .guardrails import public_evidence_get
 from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
-from .programs import (ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
+from .programs import (ENGINEERING_CORE, mechanical_engineering_rules, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
                        ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
                        college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
                        gs_core_rules)
@@ -175,7 +175,7 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
                 capacity = re.fullmatch(r"(\d+)\s*/\s*(\d+)", texts[5])
                 status = ("open" if int(capacity[1]) < int(capacity[2]) else "closed") if capacity else "unknown"
                 credits = float(texts[4])
-                if credits == 0 or re.search(r"\b(?:lab|recitation|discussion)\b", title, re.I):
+                if credits == 0:
                     # Optional or linked zero-credit components need explicit section-link metadata.
                     continue
                 id_ = f"{term}:{section[2]}"
@@ -191,6 +191,8 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
                     times = None
                 yield template.model_copy(update={
                     "id": id_, "credits": credits, "status": status, "meetings": times, "instructor": texts[3] or None,
+                    "enrolled": int(capacity[1]) if capacity and int(capacity[2]) else None,
+                    "capacity": int(capacity[2]) if capacity and int(capacity[2]) else None,
                     "source": Citation(id=id_, kind="section", title=f"{code} section {section[1]}", url=url),
                 })
 
@@ -362,12 +364,16 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             "earth-environmental-engineering", "applied-physics-applied-mathematics", "chemical-engineering",
         )
         related = ("mathematics", "statistics", "economics")
+        if major == "SEAS-MECE-BS":
+            subjects = ("mechanical-engineering", "applied-physics-applied-mathematics", "civil-engineering-engineering-mechanics",
+                        "electrical-engineering", "industrial-engineering-operations-research", "computer-science")
+            related += ("chemistry", "physics")
         if major == "SEAS-EEE-BS":
             related += ("earth-environmental-sciences", "chemistry", "physics", "biological-sciences")
         urls = [program_url, *(f"{BULLETIN}/{subject}/" for subject in subjects),
                 *(f"{COLLEGE}/{subject}/" for subject in related),
                 f"{CORE}/university-writing/", f"{CORE}/art-humanities/", f"{CORE}/music-humanities/"]
-        core_rules = engineering_core_rules(program_url)
+        core_rules = engineering_core_rules(ENGINEERING_CORE)
     urls = list(dict.fromkeys(urls))
 
     async def fetch(url):
@@ -411,6 +417,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         requirements.extend(elective_rules([*templates.values(), *section_records], major))
     elif major == "SEAS-EEE-BS":
         requirements.extend(environmental_engineering_rules())
+    elif major == "SEAS-MECE-BS":
+        requirements.extend(mechanical_engineering_rules())
     else:
         requirements.extend(college_rules(major, section_records, special_electives=special_electives))
     requirements.extend(core_rules)
@@ -439,6 +447,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                                 ["Earth and Environmental Engineering coverage includes published named courses and selected choices. Check lab sequences and adviser-approved elective requirements separately."]
                                 if major == "SEAS-EEE-BS" else []
                             ),
+                            *(["Mechanical Engineering uses named Standard Track courses. Confirm track, entry-year rules, technical elective credits, and Core choices in Stellic."]
+                              if major == "SEAS-MECE-BS" else []),
                             f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
                             *["An additional Bulletin subject page was unavailable." for item in results[2:]
                               if isinstance(item, BaseException)],

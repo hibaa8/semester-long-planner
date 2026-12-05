@@ -85,6 +85,16 @@ class ProfileSettings(StrictModel):
     preferred_workflow: WorkflowPreference | None = Field(default=None, exclude=True)
     preferred_workload: WorkloadPreference | None = None
     completed_course_codes: list[Code] = Field(default_factory=list, max_length=200)
+    preferred_courses: list[Code] | None = Field(default=None, max_length=40)
+    preferred_instructors: list[ShortText] | None = Field(default=None, max_length=10)
+    earliest_start: time | None = None
+    latest_end: time | None = None
+
+    @model_validator(mode="after")
+    def meeting_window(self):
+        if self.earliest_start and self.latest_end and self.earliest_start.replace(tzinfo=None) >= self.latest_end.replace(tzinfo=None):
+            raise ValueError("The start of the meeting window must be before its end.")
+        return self
 
     def to_plan_input(self) -> PlanInput | None:
         school = "".join(self.school.casefold().split())
@@ -92,12 +102,14 @@ class ProfileSettings(StrictModel):
         seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
                           "fufoundationschoolofengineeringandappliedscience"}
         cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
+        mece = major in {"mechanicalengineering", "mece", "seas-mece-bs"}
         eee = major in {"earthandenvironmentalengineering", "earthenvironmentalengineering", "eee", "seas-eee-bs"}
         college = school in {"cc", "columbiacollege"}
         gs = school in {"gs", "generalstudies", "schoolofgeneralstudies", "columbiageneralstudies"}
         arts_school = "GS" if gs else "CC"
         code = ("SEAS-CS-BS" if seas and cs else
                 "SEAS-EEE-BS" if seas and eee else
+                "SEAS-MECE-BS" if seas and mece else
                 f"{arts_school}-CS-BA" if (college or gs) and (cs or major == f"{arts_school.lower()}-cs-ba") else
                 f"{arts_school}-PSYC-BA" if (college or gs) and major in {
                     "psychology", "psyc", f"{arts_school.lower()}-psyc-ba"} else
@@ -110,6 +122,9 @@ class ProfileSettings(StrictModel):
             min_credits=12, max_credits=min(self.max_credits, 18) if (college or gs) else self.max_credits,
             interests=self.interests,
             preferred_workload=self.preferred_workload,
+            preferred_courses=self.preferred_courses or [],
+            preferred_instructors=self.preferred_instructors or [],
+            earliest_start=self.earliest_start, latest_end=self.latest_end,
             completed_courses=list(dict.fromkeys(" ".join(code.upper().split()) for code in self.completed_course_codes)),
         ))
 
@@ -146,6 +161,8 @@ class Section(StrictModel):
     topics: list[str] = Field(default_factory=list)
     description: str = ""
     instructor: str | None = None
+    enrolled: int | None = Field(default=None, ge=0)
+    capacity: int | None = Field(default=None, gt=0)
     source: Citation
 
 
@@ -249,6 +266,7 @@ class Blocked(StrictModel):
 
 class CourseSuggestion(StrictModel):
     sections: list[Section]
+    fit_reason: str | None = None
     review_summary: str | None = None
     review_source: Citation | None = None
 
@@ -267,6 +285,7 @@ class Message(StrictModel):
     show_email_composer: bool = False
     email_example: EmailContent | None = None
     email_purpose: str | None = None
+    email_to: str | None = None
     email_context: "EmailContext | None" = None
     calendar_plan_id: UUID | None = None
     calendar_remove_course: str | None = None

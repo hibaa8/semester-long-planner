@@ -1,0 +1,131 @@
+{
+  "term": "2027-spring",
+  "baseline": "GPT-6 Sol \u00b7 medium reasoning",
+  "judge": "GPT-6 Sol",
+  "cases": [
+    {
+      "profile": "SEAS CS sophomore",
+      "snapshot": "columbia-2027-spring-e899bb8ebe9866",
+      "planner_courses": [
+        "COMS W3134",
+        "COMS W3203",
+        "MATH UN2015",
+        "IEOR E4012",
+        "STAT GU4221"
+      ],
+      "one_shot_courses": [
+        "COMS W3134",
+        "COMS W3203",
+        "MATH UN2015",
+        "STAT UN1201",
+        "IEOR E4012"
+      ],
+      "planner_flags": [],
+      "one_shot_flags": [],
+      "judge_orders": [
+        {
+          "winner": "one_shot",
+          "planner": 6.8,
+          "one_shot": 7.1
+        },
+        {
+          "winner": "one_shot",
+          "planner": 6.8,
+          "one_shot": 7.1
+        }
+      ]
+    },
+    {
+      "profile": "SEAS MECE junior",
+      "snapshot": "columbia-2027-spring-5b62b1c179271c",
+      "planner_courses": [
+        "MECE E1008",
+        "MECE E3028",
+        "MECE E3311",
+        "ENME E4113",
+        "MECE E4313"
+      ],
+      "one_shot_courses": [
+        "MECE E1008",
+        "MECE E3028",
+        "MECE E3311",
+        "ENME E4113",
+        "MECE E4313"
+      ],
+      "planner_flags": [],
+      "one_shot_flags": [],
+      "judge_orders": [
+        {
+          "winner": "tie",
+          "planner": 6.8,
+          "one_shot": 6.8
+        },
+        {
+          "winner": "tie",
+          "planner": 7.0,
+          "one_shot": 7.0
+        }
+      ]
+    },
+    {
+      "profile": "CC Psychology junior",
+      "snapshot": "columbia-2027-spring-d3743f6d4a673a",
+      "planner_courses": [
+        "COCI CC1102",
+        "AMST UN3941",
+        "ANTH BC3872",
+        "ANTH UN1002"
+      ],
+      "one_shot_courses": [
+        "COCI CC1102",
+        "POLS UN3100",
+        "POLS GU4280",
+        "PSAM UN3707"
+      ],
+      "planner_flags": [],
+      "one_shot_flags": [],
+      "judge_orders": [
+        {
+          "winner": "one_shot",
+          "planner": 5.9,
+          "one_shot": 6.3
+        },
+        {
+          "winner": "one_shot",
+          "planner": 5.6,
+          "one_shot": 6.5
+        }
+      ]
+    },
+    {
+      "profile": "CC Political Science sophomore",
+      "snapshot": "columbia-2027-spring-90d07d12cdcf69",
+      "planner_courses": [
+        "POLS GU4726",
+        "POLS UN2000",
+        "POLS GU4280",
+        "POLS UN3871"
+      ],
+      "one_shot_courses": [
+        "POLS UN2000",
+        "PSAM UN3707",
+        "POLS UN3685",
+        "POLS GU4434"
+      ],
+      "planner_flags": [],
+      "one_shot_flags": [],
+      "judge_orders": [
+        {
+          "winner": "one_shot",
+          "planner": 7.5,
+          "one_shot": 7.6
+        },
+        {
+          "winner": "tie",
+          "planner": 7.5,
+          "one_shot": 7.5
+        }
+      ]
+    }
+  ]
+}

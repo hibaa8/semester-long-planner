@@ -99,19 +99,20 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
             if len(options) == 1:
                 code = options[0]
         template = previous or by_course.get(code)
-        if not template or (not previous and re.search(r"\b(?:lab|recitation|discussion)\b", template.title, re.I)):
+        if not template:
             continue
         status = {"O": "open", "F": "closed", "C": "closed", "B": "closed"}.get(
             row.get("EnrollmentStatus"), "unknown"
         )
         enrolled, capacity = (str(row.get(key, "")).strip() for key in ("NumEnrolled", "MaxSize"))
-        if (enrolled.isascii() and enrolled.isdecimal() and capacity.isascii() and capacity.isdecimal()
-                and 0 < int(capacity) <= int(enrolled)):
+        size = int(capacity) if re.fullmatch(r"[0-9]{1,6}", capacity) else 0
+        count = int(enrolled) if re.fullmatch(r"[0-9]{1,6}", enrolled) else None
+        if size and count is not None and size <= count:
             status = "closed"
         if not live and previous and previous.status == "closed":
             status = "closed"
         invalid_metadata = (row.get("Approval") or row.get("SubtermCode")
-                            or row.get("TypeCode") not in {"LC", "SM", "CL"})
+                            or row.get("TypeCode") not in ({"LC", "SM", "CL", "LB"} if code.startswith("MECE ") else {"LC", "SM", "CL"}))
         fixed = str(row.get("NumFixedUnits", ""))
         credits = int(fixed) / 10 if re.fullmatch(r"\d{3}", fixed) else None
         if not credits or invalid_metadata:
@@ -140,6 +141,7 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
         result[id_] = template.model_copy(update={
             "id": id_, "status": status, "credits": credits or template.credits, "title": topic_title,
             "instructor": instructor or template.instructor,
+            "enrolled": count, "capacity": size or None,
             "meetings": meetings or None,
             "source": Citation(
                 id=id_, kind="section", title=f"{code} section {course[4]}",

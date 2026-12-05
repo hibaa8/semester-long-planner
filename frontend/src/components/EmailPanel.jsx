@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
 
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
-export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null, context = null }) {
-  const [to, setTo] = useState('');
+export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null, context = null, suggestedTo = '', onReview, onSend, sentDraft = null }) {
+  const [to, setTo] = useState(suggestedTo);
   const [purpose, setPurpose] = useState(initialPurpose);
   const [draft, setDraft] = useState(null);
   const [working, setWorking] = useState(false);
@@ -15,7 +15,7 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
     if (!draftId) return;
     const controller = new AbortController();
     api(`/v1/email-drafts/${draftId}`, undefined, { signal: controller.signal })
-      .then(({ data }) => setDraft(data))
+      .then(({ data }) => { setDraft(data); if (data.status === 'draft') onReview?.(data); })
       .catch(err => { if (!controller.signal.aborted) setStatus(err.message); });
     return () => controller.abort();
   }, [api, draftId]);
@@ -29,14 +29,19 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
       const { data } = await api('/v1/email-drafts', manual
         ? { to: recipients, content: { subject, body } } : { to: recipients, purpose, context });
       setDraft(data);
+      onReview?.(data);
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
   }
 
+  useEffect(() => {
+    if (sentDraft?.id === draft?.id && sentDraft) setDraft(sentDraft);
+  }, [sentDraft]);
+
   async function approve() {
     setWorking(true); setStatus('');
     try {
-      const { data } = await api(`/v1/email-drafts/${draft.id}/approve`, { approval_digest: draft.approval_digest });
+      const data = await onSend(draft);
       setDraft(data);
       setStatus(data.status === 'sent' ? 'Sent.' : data.status === 'delivery_unknown'
         ? 'Gmail did not confirm delivery. Check your Sent folder before trying again.' : `Status: ${data.status}`);
@@ -44,11 +49,21 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
     finally { setWorking(false); }
   }
 
-  function startOver() { setDraft(null); setStatus(''); }
+  function editDraft() {
+    setTo(draft.to.join(', '));
+    setSubject(draft.content.subject);
+    setBody(draft.content.body);
+    setManual(true);
+    setDraft(null);
+    setStatus('');
+    onReview?.(null);
+  }
+
+  function startOver() { setDraft(null); setStatus(''); onReview?.(null); }
 
   return <section className="inline-email" aria-label="Email a professor or TA">
     {!enabled && !example && <p className="muted">Available in the signed-in app with Gmail connected.</p>}
-    {!draft && !draftId && <form className="email-form" onSubmit={createDraft}>
+    {!draft && <form className="email-form" onSubmit={createDraft}>
       {context && <p className="muted">{context.course_id} · {context.title} · {context.instructor || 'Instructor pending'}{context.action === 'drop' ? ' · Planned drop' : ''}</p>}
       {(enabled || !example) && <><label>To (comma-separated)
         <input value={to} onChange={e => setTo(e.target.value)} placeholder="professor@columbia.edu" autoComplete="off" required disabled={!enabled} />
@@ -73,10 +88,10 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
       {draft.status === 'draft'
         ? <div className="connection-actions">
             <button className="primary" type="button" disabled={working} onClick={approve}>{working ? 'Sending…' : 'Approve and send'}</button>
-            {!draftId && <button className="text-button" type="button" disabled={working} onClick={startOver}>Discard</button>}
+            <button className="text-button" type="button" disabled={working} onClick={editDraft}>Edit draft</button>
           </div>
         : !draftId && <button className="secondary" type="button" onClick={startOver}>Write another</button>}
-      <p className="muted">Nothing is sent until you click Approve and send.</p>
+      {draft.status === 'draft' && <p className="muted">Review the recipient and text, then choose Approve and send or type “Send this draft” in chat.</p>}
     </div>}
     {status && <p role="status">{status}</p>}
   </section>;

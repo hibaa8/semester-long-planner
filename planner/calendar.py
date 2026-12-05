@@ -38,6 +38,7 @@ class GoogleOAuth:
         self.transport = transport
         self.service = service
         self.scope = {"calendar": SCOPE, "calendar_write": WRITE_SCOPE, "gmail": GMAIL_SCOPE}[service]
+        self.scopes = (WRITE_SCOPE, SCOPE) if service == "calendar_write" else (self.scope,)
         prefix = f"GOOGLE_{service.upper()}"
         settings = ("CLIENT_ID", "CLIENT_SECRET", "REDIRECT_URI")
         options = tuple(os.getenv(f"{prefix}_{setting}") for setting in settings)
@@ -71,7 +72,7 @@ class GoogleOAuth:
 
         return "https://accounts.google.com/o/oauth2/v2/auth?" + urlencode({
             "client_id": self.client_id, "redirect_uri": self.redirect, "response_type": "code",
-            "scope": self.scope, "state": state, "access_type": "offline", "prompt": "consent",
+            "scope": " ".join(self.scopes), "state": state, "access_type": "offline", "prompt": "consent select_account",
             "code_challenge": challenge, "code_challenge_method": "S256",
         })
 
@@ -92,10 +93,18 @@ class GoogleOAuth:
             async with httpx.AsyncClient(timeout=6, transport=self.transport) as client:
                 token = await self.token(client, code=code, code_verifier=saved["verifier"],
                                          grant_type="authorization_code", redirect_uri=self.redirect)
-                if self.scope not in token.get("scope", "").split() or not token.get("refresh_token"):
+                granted = token.get("scope", "").split()
+                if self.scope not in granted or not token.get("refresh_token"):
                     raise CalendarUnavailable("Google did not grant the requested ongoing access.")
                 encrypted = self.cipher.encrypt(token["refresh_token"].encode()).decode()
-                self.store.put("calendar_connections", saved["user"], self.service, {"refresh_token": encrypted})
+                owner = saved["user"]
+                connection = {"refresh_token": encrypted, "grant_service": self.service}
+                with self.store.transaction():
+                    self.store.put("calendar_connections", owner, self.service, connection)
+                    if self.service == "calendar_write" and SCOPE in granted:
+                        available = self.store.get("calendar_connections", owner, "calendar")
+                        if available is None or available.get("grant_service") == self.service:
+                            self.store.put("calendar_connections", owner, "calendar", connection)
         except (httpx.HTTPError, ValueError, TypeError, KeyError):
             raise CalendarUnavailable("Google consent could not be completed. Check the app’s OAuth settings and reconnect.") from None
 
@@ -114,7 +123,22 @@ class GoogleOAuth:
             refresh = self.cipher.decrypt(connection["refresh_token"].encode()).decode()
         except InvalidToken:
             raise CalendarUnavailable("Reconnect the Google service to refresh its saved authorization.") from None
-        token = await self.token(client, grant_type="refresh_token", refresh_token=refresh)
+        grant = self
+        if self.service == "calendar" and connection.get("grant_service") == "calendar_write":
+            grant = GoogleOAuth(self.store, self.transport, service="calendar_write")
+        if not grant.configured():
+            raise CalendarUnavailable("Reconnect Google Calendar to restore availability.")
+        try:
+            token = await grant.token(client, grant_type="refresh_token", refresh_token=refresh)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 400 and exc.response.json().get("error") == "invalid_grant":
+                services = ("calendar", "calendar_write") if grant.service == "calendar_write" else (self.service,)
+                with self.store.transaction():
+                    for service in services:
+                        if self.store.get("calendar_connections", user, service) == connection:
+                            self.store.delete("calendar_connections", user, service)
+                raise CalendarUnavailable("Google authorization expired. Reconnect in Connected accounts.") from None
+            raise
         return token["access_token"]
 
 

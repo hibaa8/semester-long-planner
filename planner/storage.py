@@ -25,6 +25,8 @@ class PlanRecord(StrictModel):
     approvals: dict[UUID, tuple[Selection, PlanView]] = Field(default_factory=dict)
     drop_courses: list[str] = Field(default_factory=list)
     drop_from: tuple[UUID, int] | None = None
+    locked_from: tuple[UUID, int] | None = None
+    locked_section_ids: list[str] = Field(default_factory=list)
     calendar_pending: list[dict] = Field(default_factory=list)
     calendar_cleanup: dict[str, int] | None = None
 
@@ -45,6 +47,7 @@ class Conversation(StrictModel):
     review_course: str | None = None
     awaiting_review_course: bool = False
     last_drop: EmailContext | None = None
+    last_course: str | None = None
 
 
 class SQLiteStore:

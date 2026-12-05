@@ -251,11 +251,11 @@ class Google(unittest.TestCase):
 
         async def token(service, client, **data):
             self.assertEqual(data["redirect_uri"], env["GOOGLE_CALENDAR_REDIRECT_URI"])
-            return {"scope": service.scope, "refresh_token": "synthetic-refresh"}
+            return {"scope": " ".join(service.scopes), "refresh_token": "synthetic-refresh"}
 
         with TestClient(app) as client, patch("planner.calendar.GoogleOAuth.token", new=token):
-            for path, service, scope in (("calendar", "calendar", SCOPE), ("calendar/write", "calendar_write", WRITE_SCOPE),
-                                         ("gmail", "gmail", GMAIL_SCOPE)):
+            for path, service, scope in (("calendar/write", "calendar_write", f"{WRITE_SCOPE} {SCOPE}"),
+                                         ("calendar", "calendar", SCOPE), ("gmail", "gmail", GMAIL_SCOPE)):
                 response = client.get(f"/v1/{path}/connect")
                 self.assertEqual(response.status_code, 200, response.text)
                 params = parse_qs(urlparse(response.json()["authorization_url"]).query)
@@ -265,7 +265,12 @@ class Google(unittest.TestCase):
                 self.assertEqual(result.headers["location"], f"/?connected={service}")
                 saved = app.state.store.get("calendar_connections", owner, service)
                 self.assertNotEqual(saved["refresh_token"], "synthetic-refresh")
+                if service == "calendar_write":
+                    self.assertEqual(app.state.store.get("calendar_connections", owner, "calendar"), saved)
+                    self.assertTrue(client.get("/v1/connections").json()["calendar"])
                 self.assertEqual(client.get("/v1/calendar/callback", params=callback).status_code, 400)
+            client.delete("/v1/calendar/write/connection")
+            self.assertTrue(client.get("/v1/connections").json()["calendar"])
 
     def test_chat_calendar_typo_opens_preview_and_write_requires_approval(self):
         snapshot = demo_snapshot()
@@ -468,7 +473,17 @@ class Google(unittest.TestCase):
             targeted = client.get(route, params=params).json()
             self.assertEqual(targeted["events"], [])
             self.assertEqual(targeted["removals"], expected)
-            self.assertEqual(client.get(route, params={"remove_course": kept[0].course_id}).status_code, 409)
+            preview_kept = client.get(route, params={"remove_course": kept[0].course_id})
+            self.assertEqual(preview_kept.status_code, 200)
+            self.assertFalse(preview_kept.json()["events"])
+            self.assertTrue(preview_kept.json()["removals"])
+            self.assertTrue(all(event["summary"].startswith(kept[0].course_id)
+                                for event in preview_kept.json()["removals"]))
+            from_chat = client.post("/v1/chat/messages", json={
+                "message": f"Remove {kept[0].course_id} from my Google Calendar",
+                "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(from_chat.json()["result"]["calendar_remove_course"], kept[0].course_id)
             self.assertEqual(remove.await_count, 2)
             result = client.post(route, params=params, json={"approval_digest": targeted["approval_digest"]})
             self.assertEqual(result.status_code, 200, result.text)

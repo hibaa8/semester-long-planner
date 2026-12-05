@@ -325,7 +325,8 @@ function ChatScheduleSummary({ candidate, previous, selected, isCurrent, onViewC
 }
 
 const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
-  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workload: '' };
+  graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workload: '',
+  preferred_courses: '', preferred_instructors: '', earliest_start: '', latest_end: '' };
 const workloadOptions = { light: 'Light', balanced: 'Balanced', challenging: 'Challenging' };
 const split = value => value.split(',').map(item => item.trim()).filter(Boolean);
 const seasonNames = { spring: 'Spring', summer: 'Summer', fall: 'Fall' };
@@ -356,8 +357,9 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
 
   function applySaved(profile) {
     if (!profile) return;
-    const { completed_course_codes, interests, ...fields } = profile;
-    setForm({ ...defaults, ...fields, interests: interests.join(', ') });
+    const { completed_course_codes, interests, preferred_courses, preferred_instructors, ...fields } = profile;
+    setForm({ ...defaults, ...fields, interests: interests.join(', '),
+      preferred_courses: preferred_courses?.join(', ') || '', preferred_instructors: preferred_instructors?.join(', ') || '' });
     setCourses(completed_course_codes.map(code => ({ code, selected: true })));
   }
 
@@ -456,6 +458,10 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         year: Number(form.year),
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
+        preferred_courses: split(form.preferred_courses).map(code => code.toUpperCase()),
+        preferred_instructors: split(form.preferred_instructors),
+        earliest_start: form.earliest_start || null,
+        latest_end: form.latest_end || null,
         preferred_workload: form.preferred_workload || null,
         completed_course_codes: updatedCourses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
@@ -482,6 +488,13 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
       {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
+      <details className="notes wide">
+        <summary>Course and time preferences</summary>
+        {field('preferred_courses', 'Preferred courses', { placeholder: 'MECE E3301, HUMA UN1123' })}
+        {field('preferred_instructors', 'Preferred instructors', { placeholder: 'Names separated by commas' })}
+        {field('earliest_start', 'Earliest start (ET)', { type: 'time' })}
+        {field('latest_end', 'Latest end (ET)', { type: 'time' })}
+      </details>
       <div className="wide transcript-upload">
         <label>Upload Transcript
           <input type="file" accept={uploadConfig.transcript_ocr ? 'application/pdf,image/*,.heic,.tif,.tiff' : 'application/pdf'} onChange={upload}
@@ -547,14 +560,15 @@ function SourceLinks({ sources = [] }) {
   </details>;
 }
 
-function CourseSuggestions({ suggestions }) {
+function CourseSuggestions({ suggestions, onAdd }) {
   if (!suggestions?.length) return null;
   return <section className="course-suggestions" aria-label="Courses that fit">
     <h3>Open sections that fit</h3>
-    {suggestions.map(({ sections, review_summary, review_source }) => {
+    {suggestions.map(({ sections, review_summary, review_source, fit_reason }) => {
       const [course] = sections;
       return <article className="course-option" key={course.id}>
         <header><h4>{course.title}</h4><span>{course.course_id} · {course.credits} credits</span></header>
+        {fit_reason && <p>{fit_reason}</p>}
         <dl>
           <dt>What you’ll learn</dt>
           <dd>{course.description || 'The catalog has no published description.'}</dd>
@@ -579,6 +593,7 @@ function CourseSuggestions({ suggestions }) {
           </dd>
         </dl>
         <div className="course-option-links">
+          {onAdd && <button className="secondary" type="button" onClick={() => onAdd(course.course_id)}>Propose addition</button>}
           {sections.filter(section => /^https?:\/\//i.test(section.source.url || '')).map(section => (
             <a key={section.id} href={section.source.url} target="_blank" rel="noreferrer">
               {section === course ? 'Course directory' : section.source.title}
@@ -799,6 +814,23 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   </section>;
 }
 
+function ReleaseBenchmark({ report }) {
+  if (!report?.cases.length) return null;
+  return <section className="comparison-results" aria-labelledby="release-benchmark">
+    <h2 id="release-benchmark">Release evaluation</h2>
+    <p>{termLabel(report.term)} · {report.cases.length} synthetic profiles · One Shot uses {report.baseline}.</p>
+    <p>Each pair was scored twice with the schedules swapped between A and B.</p>
+    <table className="evaluation-table">
+      <thead><tr><th scope="col">Profile</th><th scope="col">Planner scores</th><th scope="col">One Shot scores</th></tr></thead>
+      <tbody>{report.cases.map(entry => <tr key={entry.profile}>
+        <th scope="row">{entry.profile}</th>
+        <td>{entry.judge_orders.map(order => order.planner.toFixed(1)).join(' / ')}</td>
+        <td>{entry.judge_orders.map(order => order.one_shot.toFixed(1)).join(' / ')}</td>
+      </tr>)}</tbody>
+    </table>
+  </section>;
+}
+
 function JudgeEvidence({ judgment }) {
   const profile = judgment.evidence.profile;
   return <details className="comparison-evidence"><summary>Preferences and evidence used</summary>
@@ -844,6 +876,10 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const [calendarEnabled, setCalendarEnabled] = useState(false);
   const [googleServices, setGoogleServices] = useState({});
   const [page, setPage] = useState('chat');
+  const [reviewedDraft, setReviewedDraft] = useState(null);
+  const [sentDraft, setSentDraft] = useState(null);
+  const notebookTouched = useRef(false);
+  const sendingDraft = useRef(false);
   const composerInput = useRef(null);
 
   async function refreshSavedPlan(signal) {
@@ -870,11 +906,33 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       .then(({ data }) => setComparisonReference(data))
       .catch(() => setReferenceError('The One Shot prompt and benchmark could not be loaded.'));
     refreshSavedPlan(controller.signal);
+    api('/v1/chat/notebook', undefined, { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted || notebookTouched.current) return;
+      setConversation(data.conversation_id);
+      setTurns(data.turns.map(({ message, reply }) => ({
+        id: reply.message_id, message, result: reply.result, followUp: reply.follow_up,
+      })));
+    }).catch(() => {});
+
     return () => controller.abort();
   }, []);
 
+  async function approveDraft(draft) {
+    if (sendingDraft.current) throw new Error('Gmail is already sending a draft.');
+    sendingDraft.current = true;
+    try {
+      const { data } = await api(`/v1/email-drafts/${draft.id}/approve`, { approval_digest: draft.approval_digest });
+      setSentDraft(data);
+      if (data.status !== 'draft') setReviewedDraft(current => current?.id === draft.id ? null : current);
+      return data;
+    } finally {
+      sendingDraft.current = false;
+    }
+  }
+
   async function send(message, { fresh = false } = {}) {
     if (pending || !message.trim()) return;
+    notebookTouched.current = true;
     const oneShot = /^one[ -]shot$/i.test(message.trim());
     if (oneShot) {
       setInput('');
@@ -886,6 +944,15 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     setPending(true);
     setInput('');
     try {
+      if (/^\s*(?:please )?send (?:it|this (?:draft|email)|the (?:draft|email))[. !]*$/i.test(message)) {
+        const data = reviewedDraft ? await approveDraft(reviewedDraft) : null;
+        const status = !data ? 'Open an email draft and review the exact recipient and text first.'
+          : data.status === 'sent' ? `Sent to ${data.to.join(', ')}.`
+          : data.status === 'delivery_unknown' ? 'Gmail could not confirm delivery. Check your Sent folder.'
+          : 'Gmail is still processing this draft.';
+        setTurns(previous => previous.map(t => t.id === id ? { ...t, result: { type: 'message', message: status } } : t));
+        return;
+      }
       const { data, runId } = await api('/v1/chat/messages', {
         message, client_message_id: id,
         ...(conversation && !fresh ? { conversation_id: conversation } : {}),
@@ -933,7 +1000,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       <div className="topbar-actions">
         {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
         <button className="secondary" type="button" disabled={pending || !turns.length}
-          onClick={() => { setConversation(null); setTurns([]); openChat(); }}>New chat</button>
+          onClick={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); openChat(); }}>New chat</button>
         {onSignOut && <div className="account">
           {accountEmail && <span className="mode account-email" title={accountEmail}>{accountEmail}</span>}
           <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>
@@ -949,7 +1016,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       <div className="chat-workspace">
         <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
           <div className="chat-examples" role="group" aria-label="Example questions">
-            {['Plan my schedule', 'What’s my current schedule?', 'When does registration end?',
+            {['Plan my schedule', 'What’s my current schedule?', 'What courses can I add?', 'When does registration end?',
               'When am I busy on Google Calendar this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
               <button type="button" className="secondary" key={query} disabled={pending} onClick={() => send(query)}>{query}</button>
             ))}
@@ -985,7 +1052,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       enabled={calendarEnabled} removeCourse={turn.result.calendar_remove_course} />}
                     {(turn.result.email_draft_id || turn.result.show_email_composer) && <EmailPanel api={api}
                       enabled={Boolean(onSignOut)} draftId={turn.result.email_draft_id}
-                      context={turn.result.email_context} example={turn.result.email_example}
+                      context={turn.result.email_context} example={turn.result.email_example} suggestedTo={turn.result.email_to || ''}
+                      onReview={setReviewedDraft} onSend={approveDraft} sentDraft={sentDraft}
                       initialPurpose={turn.result.email_purpose || ''} />}
                     {turn.result.type === 'needs_input' && <>
                       <p className="muted">Reply here or fill in and save your <a href="#profile-heading">planning profile</a>.</p>
@@ -994,7 +1062,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       </p>}
                     </>}
                     {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
-                    <CourseSuggestions suggestions={turn.result.course_suggestions} />
+                    <CourseSuggestions suggestions={turn.result.course_suggestions} onAdd={pending ? null : code => send(`Add ${code}`)} />
                     <SourceLinks sources={turn.result.citations} />
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}
@@ -1004,7 +1072,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                   <p>{turn.followUp.message}</p>
                   {(turn.followUp.email_draft_id || turn.followUp.show_email_composer) && <EmailPanel api={api}
                     enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id}
-                    context={turn.followUp.email_context} example={turn.followUp.email_example}
+                    context={turn.followUp.email_context} example={turn.followUp.email_example} suggestedTo={turn.followUp.email_to || ''}
+                    onReview={setReviewedDraft} onSend={approveDraft} sentDraft={sentDraft}
                     initialPurpose={turn.followUp.email_purpose || ''} />}
                   <SourceLinks sources={turn.followUp.citations} />
                 </section>}
@@ -1030,7 +1099,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
           <h2 id="current-schedule-heading">Current Schedule</h2>
           {selectedPlan?.term && <p className="muted">{termLabel(selectedPlan.term)}</p>}
           <div className="suggestions">
-            {selectedPlan && <button type="button" className="secondary" onClick={() => { setConversation(null); openChat(); }}>Ask about this schedule</button>}
+            {selectedPlan && <button type="button" className="secondary" onClick={() => { openChat('What requirements does my saved schedule cover?'); }}>Ask about this schedule</button>}
             <button type="button" className="secondary" disabled={pending} onClick={() => { openChat(); send('Generate a new schedule', { fresh: true }); }}>Generate a new schedule</button>
           </div>
         {savedPlanError && <p role="alert" className="error">{savedPlanError}{' '}
@@ -1048,6 +1117,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         </div>}
         </section>}
         {page === 'evaluations' && <div className="evaluation-view">
+          <ReleaseBenchmark report={comparisonReference?.release} />
           <Benchmark report={comparisonReference?.benchmark} />
           <EvaluationTable entries={comparisonReference?.cases || []} openId={openEvaluation} onOpen={setOpenEvaluation} />
         </div>}

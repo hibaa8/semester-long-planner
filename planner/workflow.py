@@ -35,7 +35,7 @@ def section_excluded(section, profile):
             or any(same_instructor(section.instructor, name) for name in profile.excluded_instructors))
 
 
-def eligible_sections(sections, request):
+def eligible_sections(sections, request, *, calendar_exempt=()):
     profile = request.profile
     completed = {" ".join(code.upper().split()) for code in profile.completed_courses}
     preferred = {" ".join(code.upper().split()) for code in profile.preferred_courses}
@@ -50,7 +50,9 @@ def eligible_sections(sections, request):
         and not needs_college_seminar_permission(section.course_id)
         and (not profile.major.startswith("CC-") or set(CORE_PREREQUISITES.get(section.course_id, ())) <= completed)
         and all(allowed_times(meeting, profile) for meeting in section.meetings)
-        and not any(meeting.overlaps(block) for meeting in section.meetings for block in request.busy_blocks)
+        and (section.id in calendar_exempt or not any(
+            meeting.overlaps(block) for meeting in section.meetings for block in request.busy_blocks
+        ))
     ]
 
 
@@ -60,6 +62,8 @@ def automatic_alternatives(major, requirements):
     if major.endswith(("-CS-BS", "-CS-BA")):
         restrictions = CS_EQUIVALENTS if major == "SEAS-CS-BS" else CS_BA_EQUIVALENTS
         return (*restrictions, *(set(rule.courses) for rule in requirements if "-cs-math-" in rule.source.id))
+    if major == "SEAS-MECE-BS":
+        return tuple(set(rule.courses) for rule in requirements if rule.source.id.startswith("seas-mece-choice-"))
     if major.endswith("-PSYC-BA"):
         return tuple(set(rule.courses) for rule in requirements if rule.source.id.endswith("-stats"))
     return ()
@@ -166,7 +170,7 @@ class PreferencesAgent:
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         assigned = requirement_assignment(snapshot.requirements, completed)
         needed = defaultdict(int)
-        sequence = sequence_courses(request.profile, snapshot.requirements)
+        sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         redundant = set()
         if request.profile.major.endswith(("-CS-BS", "-CS-BA")):
@@ -202,11 +206,17 @@ class PreferencesAgent:
                 and (not s.prerequisites or any(set(group) <= completed for group in s.prerequisites))
                 for s in group
             )
+            enrollment = max(
+                (section.enrolled / section.capacity for section in group
+                 if section.status == "open" and section.enrolled is not None and section.capacity),
+                default=0,
+            ) if course.startswith(("HUMA ", "COCI ", "AH")) else 0
             return (not possible, course in completed, course not in preferred,
                     not (course in sequence and needed[course] >= 3), needed[course] != 4,
                     not teacher, needed[course] < 2, course not in major_courses, -needed[course],
                     course not in unlocks, -match,
-                    (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0, course)
+                    (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0,
+                    -enrollment, course)
 
         return sorted(groups.values(), key=key)
 
@@ -441,7 +451,7 @@ class SchedulingAgent:
 
 
 class Validator:
-    def current_section_errors(self, candidate, request, snapshot):
+    def current_section_errors(self, candidate, request, snapshot, *, calendar_exempt=()):
         current = {section.id: section for section in snapshot.sections}
         sections = []
         for saved in candidate.sections:
@@ -453,9 +463,9 @@ class Validator:
             ):
                 return ["SECTION_CHANGED"]
             sections.append(offered)
-        return self.errors(candidate.model_copy(update={"sections": sections}), request, snapshot)
+        return self.errors(candidate.model_copy(update={"sections": sections}), request, snapshot, calendar_exempt=calendar_exempt)
 
-    def errors(self, candidate: Candidate, request: PlanInput, snapshot: TermSnapshot) -> list[str]:
+    def errors(self, candidate: Candidate, request: PlanInput, snapshot: TermSnapshot, *, calendar_exempt=()) -> list[str]:
         if request.term != snapshot.term:
             return ["SECTION_NOT_OFFERED"]
         canonical = {section.id: section for section in snapshot.sections}
@@ -506,14 +516,15 @@ class Validator:
             codes.add("HARD_CONSTRAINT_VIOLATION")
         if any(a.overlaps(b) for a, b in combinations(intervals, 2)):
             codes.add("SECTION_TIME_CONFLICT")
-        if any(a.overlaps(b) for a in intervals for b in request.busy_blocks):
+        if any(meeting.overlaps(block) for section in candidate.sections if section.id not in calendar_exempt
+               for meeting in section.meetings or [] for block in request.busy_blocks):
             codes.add("CALENDAR_CONFLICT")
         return sorted(codes)
 
-    def filter(self, candidates, request, snapshot):
+    def filter(self, candidates, request, snapshot, *, calendar_exempt=()):
         valid, rejected = [], []
         for candidate in candidates:
-            codes = self.errors(candidate, request, snapshot)
+            codes = self.errors(candidate, request, snapshot, calendar_exempt=calendar_exempt)
             if codes:
                 rejected.append(Rejection(candidate_id=candidate.id, codes=codes, candidate=candidate))
             else:
@@ -701,7 +712,7 @@ class EvaluationAgent:
         old_sections = {s.id for s in previous}
         missing = {candidate.id: len(focus.missing(candidate, contexts[candidate.id])) if focus else 0
                    for candidate in valid}
-        sequence = sequence_courses(request.profile, snapshot.requirements)
+        sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
@@ -797,6 +808,7 @@ class PlanningWorkflow:
                 f"subject preferences and the {request.profile.min_credits:g}–{request.profile.max_credits:g} credit range. "
                 f"Leading course groups were {', '.join(group[0].course_id for group in groups[:5]) or 'unavailable'}."
             )
+        calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("agent", "Scheduling Agent", context={
             "snapshot_id": snapshot.id, "course_groups": len(groups),
             "availability_block_count": len(request.busy_blocks), "repair": bool(previous),
@@ -804,7 +816,7 @@ class PlanningWorkflow:
             if not snapshot.demo:
                 with span("tool", "Find open, eligible sections") as details:
                     original = sum(map(len, groups))
-                    eligible = {section.id for section in eligible_sections(snapshot.sections, request)}
+                    eligible = {section.id for section in eligible_sections(snapshot.sections, request, calendar_exempt=calendar_exempt)}
                     groups = [matching for group in groups if (matching := [section for section in group if section.id in eligible])]
                     details.update(eligible_sections=sum(map(len, groups)), source_sections=original)
             with span("tool", "Generate bounded section combinations") as details:
@@ -821,7 +833,7 @@ class PlanningWorkflow:
             "tool", "Check hard schedule constraints",
             context={"checks": ["prerequisites", "credits", "section status", "linked sections", "overlaps", "availability"]},
         ) as details:
-            valid, rejected = self.validator.filter(candidates, request, snapshot)
+            valid, rejected = self.validator.filter(candidates, request, snapshot, calendar_exempt=calendar_exempt)
             details.update(accepted_ids=[c.id for c in valid],
                            rejected=[item.model_dump(exclude={"candidate"}) for item in rejected])
             issues = dict(Counter(code for item in rejected for code in item.codes))
@@ -858,8 +870,9 @@ class PlanningWorkflow:
         candidates = [candidate for candidate in unique.values()
                       if not focus or (focus.keeps_sections(candidate) and focus.accepts_additions(candidate.sections))]
         previous = current.recommended.candidate.sections
+        calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("validator", "Validator · review existing candidates") as details:
-            valid, rejected = self.validator.filter(candidates, request, snapshot)
+            valid, rejected = self.validator.filter(candidates, request, snapshot, calendar_exempt=calendar_exempt)
             details.update(checked=len(candidates), eligible=len(valid),
                            summary=f"Rechecked {len(candidates)} existing schedules against the updated request. "
                                    f"{len(valid)} passed the updated hard constraints.")
