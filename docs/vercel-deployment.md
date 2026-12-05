@@ -28,6 +28,8 @@ The browser receives only the Supabase URL and publishable key. The backend veri
 4. Set `PLANNER_TOKEN_ENCRYPTION_KEY` to a Fernet key generated with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Keep it stable across redeployments. Changing it means users must reconnect. Redeploy and check `google_services` in `/health`.
 5. In **Connected accounts**, connect the Google permissions you need. For Calendar export, select a verified schedule, preview the class meetings, and approve. For email, review the recipients and draft before approving the send.
 
+Gmail consent and a successful token refresh can both work while the Gmail API is disabled in the OAuth client's Cloud project. A send rejected with Google’s `SERVICE_DISABLED` or `accessNotConfigured` reason leaves the reviewed draft available to retry after the project administrator enables `gmail.googleapis.com`. For ambiguous provider failures, check Sent before retrying.
+
 ## Check the deployment
 
 After deployment, open `/health` and check that it reports `live_catalog: true`. The app URL should open directly to the planner in guest mode. Save a profile, ask for a plan, and refresh to confirm the saved profile remains available. A separate browser session should start with a blank profile.

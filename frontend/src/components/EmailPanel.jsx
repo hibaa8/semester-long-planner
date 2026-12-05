@@ -1,5 +1,20 @@
 import React, { useEffect, useState } from 'react';
 
+const sendErrors = {
+  api_disabled: 'Gmail blocked the send because the Gmail API is disabled for the planner’s Google Cloud project.',
+  permission_denied: 'Gmail denied sending access. Check the connected account and its send permission before retrying.',
+  rate_limited: 'Gmail declined the send because it reached a sending limit. Try again later.',
+  rejected: 'Gmail rejected the message. Review the recipient and text before trying again.',
+};
+
+export function emailSendStatus(draft) {
+  if (draft.status === 'sent') return 'Accepted by Gmail.';
+  if (draft.status === 'delivery_unknown') return 'Gmail acceptance is unknown. Check Sent before creating another draft.';
+  if (draft.send_error) return sendErrors[draft.send_error] || sendErrors.rejected;
+  if (draft.status === 'sending') return 'Gmail is still processing this draft.';
+  return '';
+}
+
 // Draft an email with AI, review the exact text, then approve to send through Gmail.
 export default function EmailPanel({ api, enabled, draftId = null, initialPurpose = '', example = null, context = null, suggestedTo = '', onReview, onSend, sentDraft = null }) {
   const [to, setTo] = useState(suggestedTo);
@@ -43,8 +58,7 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
     try {
       const data = await onSend(draft);
       setDraft(data);
-      setStatus(data.status === 'sent' ? 'Sent.' : data.status === 'delivery_unknown'
-        ? 'Gmail did not confirm delivery. Check your Sent folder before trying again.' : `Status: ${data.status}`);
+      setStatus('');
     } catch (err) { setStatus(err.message); }
     finally { setWorking(false); }
   }
@@ -87,12 +101,13 @@ export default function EmailPanel({ api, enabled, draftId = null, initialPurpos
       <pre>{draft.content.body}</pre>
       {draft.status === 'draft'
         ? <div className="connection-actions">
-            <button className="primary" type="button" disabled={working} onClick={approve}>{working ? 'Sending…' : 'Approve and send'}</button>
+            <button className="primary" type="button" disabled={working} onClick={approve}>{working ? 'Sending…' : draft.send_error ? 'Retry send' : 'Approve and send'}</button>
             <button className="text-button" type="button" disabled={working} onClick={editDraft}>Edit draft</button>
           </div>
         : !draftId && <button className="secondary" type="button" onClick={startOver}>Write another</button>}
       {draft.status === 'draft' && <p className="muted">Review the recipient and text, then choose Approve and send or type “Send this draft” in chat.</p>}
     </div>}
-    {status && <p role="status">{status}</p>}
+    {(status || (draft && !working && emailSendStatus(draft))) &&
+      <p role="status">{status || emailSendStatus(draft)}</p>}
   </section>;
 }

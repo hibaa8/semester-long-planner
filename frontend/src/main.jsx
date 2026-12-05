@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import Login from './components/Login.jsx';
 import { createAuthClient } from './supabaseClient.js';
 import ConnectionsPanel from './components/ConnectionsPanel.jsx';
-import EmailPanel from './components/EmailPanel.jsx';
+import EmailPanel, { emailSendStatus } from './components/EmailPanel.jsx';
 import './styles.css';
 
 let accessToken = null;
@@ -947,9 +947,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       if (/^\s*(?:please )?send (?:it|this (?:draft|email)|the (?:draft|email))[. !]*$/i.test(message)) {
         const data = reviewedDraft ? await approveDraft(reviewedDraft) : null;
         const status = !data ? 'Open an email draft and review the exact recipient and text first.'
-          : data.status === 'sent' ? `Sent to ${data.to.join(', ')}.`
-          : data.status === 'delivery_unknown' ? 'Gmail could not confirm delivery. Check your Sent folder.'
-          : 'Gmail is still processing this draft.';
+          : data.status === 'sent' ? `Gmail accepted the message to ${data.to.join(', ')}.`
+          : emailSendStatus(data) || 'Review the draft before sending.';
         setTurns(previous => previous.map(t => t.id === id ? { ...t, result: { type: 'message', message: status } } : t));
         return;
       }

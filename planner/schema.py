@@ -373,6 +373,7 @@ class EmailDraft(StrictModel):
     approval_digest: str
     status: Literal["draft", "sending", "sent", "delivery_unknown"] = "draft"
     provider_id: str | None = None
+    send_error: Literal["api_disabled", "permission_denied", "rate_limited", "rejected"] | None = None
 
 
 class EmailApproval(StrictModel):

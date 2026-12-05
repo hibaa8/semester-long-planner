@@ -20,6 +20,7 @@ from planner.calendar import (EVENTS_URL, FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKE
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
 from planner.fixture import demo_snapshot
+from planner.mail import SEND_URL, send_approved
 from planner.schema import EmailDraft, Interval, PlanInput
 from planner.sources import BULLETIN, PROGRAM, LivePlanner, bulletin_sections, meetings_for, prerequisites
 from bs4 import BeautifulSoup
@@ -570,6 +571,61 @@ class Google(unittest.TestCase):
         self.assertEqual(ordered[-1][1].isoformat(), "2027-05-04T04:00:00+00:00")
         self.assertTrue(all(first[1] == second[0] for first, second in zip(ordered, ordered[1:])))
         store.close()
+
+    def test_gmail_rejection_keeps_exact_draft_retryable(self):
+        app = create_app(router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        states = iter([
+            (403, {"error": {"details": [{"reason": "SERVICE_DISABLED"}]}}),
+            (200, {"id": "accepted-message"}),
+        ])
+
+        async def send(client, token, draft):
+            def respond(request):
+                self.assertEqual(str(request.url), SEND_URL)
+                raw = urlsafe_b64decode(json.loads(request.content)["raw"])
+                self.assertIn(b"Subject: Mail test", raw)
+                status, content = next(states)
+                return httpx.Response(status, json=content)
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as provider:
+                return await send_approved(provider, token, draft)
+
+        with TestClient(app) as client, patch(
+            "planner.api.GoogleOAuth.access_token", new_callable=AsyncMock, return_value="test-access",
+        ), patch("planner.api.send_approved", side_effect=send) as provider:
+            draft = client.post("/v1/email-drafts", json={
+                "to": ["student@example.com"], "content": {"subject": "Mail test", "body": "Test body"},
+            }).json()
+            route = f"/v1/email-drafts/{draft['id']}/approve"
+            payload = {"approval_digest": draft["approval_digest"]}
+            blocked = client.post(route, json=payload).json()
+            self.assertEqual((blocked["status"], blocked["send_error"]), ("draft", "api_disabled"))
+            self.assertEqual(blocked["content"], draft["content"])
+            sent = client.post(route, json=payload).json()
+            self.assertEqual((sent["status"], sent["send_error"]), ("sent", None))
+            self.assertEqual(client.post(route, json=payload).json(), sent)
+            self.assertEqual(provider.await_count, 2)
+
+    def test_gmail_timeout_requires_sent_folder_check_before_retry(self):
+        app = create_app(router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        with TestClient(app) as client, patch(
+            "planner.api.GoogleOAuth.access_token", new_callable=AsyncMock, return_value="test-access",
+        ), patch("planner.api.send_approved", side_effect=httpx.ReadTimeout("test timeout")) as provider:
+            draft = client.post("/v1/email-drafts", json={
+                "to": ["student@example.com"], "content": {"subject": "Mail test", "body": "Test body"},
+            }).json()
+            route = f"/v1/email-drafts/{draft['id']}/approve"
+            payload = {"approval_digest": draft["approval_digest"]}
+            uncertain = client.post(route, json=payload).json()
+            self.assertEqual((uncertain["status"], uncertain["send_error"]), ("delivery_unknown", None))
+            self.assertEqual(client.post(route, json=payload).json(), uncertain)
+            provider.assert_awaited_once()
 
     def test_only_approved_exact_mail_is_sent_once(self):
         api = create_app(router=ChatRouter(model=""))

@@ -43,7 +43,7 @@ from .preference_evidence import same_instructor
 from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
-from .mail import draft_email, drop_email_example, prepare_draft, send_approved
+from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .schema import (
     Blocked, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
@@ -478,10 +478,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 if draft.approval_digest != body.approval_digest:
                     raise HTTPException(409, "Review and approve the exact current draft.")
                 draft.status = "sending"
+                draft.send_error = None
                 store.put("email_drafts", user, draft.id, draft)
             try:
                 draft.provider_id = await send_approved(client, token, draft)
                 draft.status = "sent"
+            except GmailSendRejected as exc:
+                draft.status = "draft"
+                draft.send_error = exc.reason
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 draft.status = "delivery_unknown"
             finally:

@@ -17,6 +17,30 @@ from .tracing import span
 SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
 
 
+class GmailSendRejected(Exception):
+    """Gmail returned a definitive rejection before accepting the message."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__(reason)
+
+
+def rejection_reason(response):
+    try:
+        error = response.json()["error"]
+        reasons = {entry["reason"] for key in ("errors", "details") for entry in error.get(key, [])
+                   if isinstance(entry, dict) and isinstance(entry.get("reason"), str)}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        reasons = set()
+    if reasons & {"accessNotConfigured", "SERVICE_DISABLED"}:
+        return "api_disabled"
+    if response.status_code == 429 or reasons & {"rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded"}:
+        return "rate_limited"
+    if response.status_code in (401, 403):
+        return "permission_denied"
+    return "rejected"
+
+
 def professor_salutation(context):
     if not context or not context.instructor:
         return None
@@ -84,9 +108,16 @@ def encode_message(draft):
 
 
 async def send_approved(client, token, draft):
-    with span("tool", "Send approved Gmail message") as step:
+    with span("tool", "Send approved Gmail message", draft_id=str(draft.id)) as step:
         response = await client.post(SEND_URL, headers={"Authorization": f"Bearer {token}"},
                                      json={"raw": encode_message(draft)})
         step["http_status"] = response.status_code
+        if response.status_code in {400, 401, 403, 404, 413, 415, 422, 429}:
+            reason = rejection_reason(response)
+            step["rejection"] = reason
+            raise GmailSendRejected(reason)
         response.raise_for_status()
-        return response.json()["id"]
+        provider_id = response.json()["id"]
+        if not isinstance(provider_id, str) or not provider_id:
+            raise ValueError("Gmail did not return a message ID.")
+        return provider_id
