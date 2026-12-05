@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import Login from './components/Login.jsx';
 import { createAuthClient } from './supabaseClient.js';
 import ConnectionsPanel from './components/ConnectionsPanel.jsx';
+import AssistantMarkdown from './components/AssistantMarkdown.jsx';
 import EmailPanel, { emailSendStatus } from './components/EmailPanel.jsx';
 import './styles.css';
 
@@ -1061,7 +1062,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         onRefresh={refreshSavedPlan} onSkip={() => skipSchedule(turn.id, true)}
                         comparable={!uploadConfig.guest_mode && comparisonPlan?.plan_id === turn.result.plan_id} />)
                   : turn.result && <>
-                    {turn.result.message && <p>{turn.result.message}</p>}
+                    <AssistantMarkdown>{turn.result.message}</AssistantMarkdown>
                     {turn.result.show_saved_schedule && <button type="button" className="text-button" onClick={() => setPage('schedule')}>View current schedule</button>}
                     {turn.result.calendar_plan_id && <CalendarExport planId={turn.result.calendar_plan_id}
                       enabled={calendarEnabled} removeCourse={turn.result.calendar_remove_course} />}
@@ -1076,7 +1077,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                         For example, “I completed COMS W1004 and COMS W3134,” or “I haven’t completed any courses.”
                       </p>}
                     </>}
-                    {turn.result.suggested_change && <p>{turn.result.suggested_change}</p>}
+                    <AssistantMarkdown>{turn.result.suggested_change}</AssistantMarkdown>
                     <CourseSuggestions suggestions={turn.result.course_suggestions} onAdd={pending ? null : code => send(`Add ${code}`)} />
                     <SourceLinks sources={turn.result.citations} />
                   </>}
@@ -1084,7 +1085,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                 {isCurrent && turn.followUp?.email_context?.action === 'drop' && selectedPlan.calendar_cleanup &&
                   <CalendarCleanup plan={selectedPlan} onUpdate={setSelectedPlan} />}
                 {turn.followUp && <section className="chat-follow-up" aria-label={turn.followUp.show_email_composer ? 'Email draft' : 'Professor follow-up'}>
-                  <p>{turn.followUp.message}</p>
+                  <AssistantMarkdown>{turn.followUp.message}</AssistantMarkdown>
                   {(turn.followUp.email_draft_id || turn.followUp.show_email_composer) && <EmailPanel api={api}
                     enabled={Boolean(onSignOut)} draftId={turn.followUp.email_draft_id}
                     context={turn.followUp.email_context} example={turn.followUp.email_example} suggestedTo={turn.followUp.email_to || ''}

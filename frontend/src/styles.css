@@ -78,6 +78,20 @@ button:disabled { cursor: default; opacity: .5; }
 }
 .user-message, .answer > p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer > p + p { margin-top: 7px; }
+.assistant-markdown { overflow-wrap: anywhere; overflow-x: auto; }
+.assistant-markdown > * { margin-block: 0; }
+.assistant-markdown > * + *, .answer > .assistant-markdown + .assistant-markdown { margin-top: 9px; }
+.assistant-markdown :is(ul, ol) { padding-inline-start: 24px; }
+.assistant-markdown li + li { margin-top: 3px; }
+.assistant-markdown li > :is(ul, ol) { margin-block: 3px 0; }
+.assistant-markdown :is(h1, h2, h3, h4, h5, h6) { font-size: 1.05em; font-weight: 650; }
+.assistant-markdown blockquote { border-inline-start: 3px solid var(--line); padding-inline-start: 12px; color: var(--muted); }
+.assistant-markdown code { background: var(--surface); padding: 1px 3px; border-radius: 4px; }
+.assistant-markdown pre { overflow-x: auto; padding: 8px 10px; background: var(--surface); border-radius: var(--radius); }
+.assistant-markdown pre code { padding: 0; background: none; }
+.assistant-markdown table { border-collapse: collapse; }
+.assistant-markdown :is(th, td) { border: 1px solid var(--line); padding: 5px 8px; text-align: start; }
+
 .chat-schedule-summary h3 { margin: 0 0 6px; font-size: 14px; }
 .chat-schedule-summary h3 span { font-weight: 400; }
 .chat-schedule-summary p { margin: 6px 0; }
@@ -85,7 +99,6 @@ button:disabled { cursor: default; opacity: .5; }
 .chat-schedule-summary li + li { margin-top: 3px; }
 .schedule-skip { margin-inline-start: 10px; }
 .chat-follow-up { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 9px; }
-.chat-follow-up p { white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer {
   display: flex;
   align-items: center;
