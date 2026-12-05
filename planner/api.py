@@ -23,7 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events,
+from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events, inspect_schedule_events,
                        remove_schedule_events, schedule_event_part, schedule_event_preview, section_events)
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
@@ -45,7 +45,7 @@ from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .schema import (
-    Blocked, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
+    Blocked, CalendarExportApproval, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
@@ -376,13 +376,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         return events, list(removals.values()), digest
 
     @api.get("/v1/plans/{plan_id}/calendar-export")
-    async def preview_calendar(plan_id: UUID, user: Student, remove_course: Annotated[str | None, Query(max_length=30)] = None):
+    async def preview_calendar(plan_id: UUID, user: Student,
+                               remove_course: Annotated[str | None, Query(max_length=30)] = None,
+                               inspect: bool = False):
         events, removals, digest = calendar_preview(user, plan_id, remove_course)
-        return {"events": events, "removals": removals, "approval_digest": digest, "calendar": "primary",
-                "connected": bool(store.get("calendar_connections", user, "calendar_write"))}
+        connected = bool(store.get("calendar_connections", user, "calendar_write"))
+        preview = {"events": events, "removals": removals, "approval_digest": digest, "calendar": "primary",
+                   "connected": connected}
+        if inspect and connected and events:
+            try:
+                states = await inspect_schedule_events(calendar_write, user, events)
+            except (CalendarUnavailable, httpx.HTTPError, TimeoutError, ValueError, KeyError):
+                raise HTTPException(503, "Could not check which planner meetings are already in Google Calendar.") from None
+            preview["missing_event_ids"] = [event["id"] for event in events if event["id"] not in states]
+            preview["already_added"] = sum(value != "cancelled" for value in states.values())
+            preview["kept_removed"] = sum(value == "cancelled" for value in states.values())
+        return preview
 
     @api.post("/v1/plans/{plan_id}/calendar-export")
-    async def export_calendar(plan_id: UUID, body: EmailApproval, user: Student,
+    async def export_calendar(plan_id: UUID, body: CalendarExportApproval, user: Student,
                               remove_course: Annotated[str | None, Query(max_length=30)] = None,
                               part: Annotated[int | None, Query(ge=1, le=2)] = None):
         events, removals, digest = calendar_preview(user, plan_id, remove_course)
@@ -390,19 +402,29 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             raise HTTPException(403, "Calendar writes require normal sign-in.")
         if not compare_digest(body.approval_digest, digest):
             raise HTTPException(409, "The schedule changed. Review the current meeting list.")
-        try:
+        batched = body.event_ids is not None
+        if batched:
+            wanted = set(body.event_ids)
+            to_add = [event for event in events if event["id"] in wanted]
+            if part or len(to_add) != len(body.event_ids):
+                raise HTTPException(422, "Select distinct meetings from the approved Calendar preview.")
+        else:
             to_add = schedule_event_part(events, part) if part else events
-            report = await add_schedule_events(calendar_write, user, to_add) if to_add else {
-                "added": 0, "already_added": 0, "failed": 0,
-            }
-            if removals and part in (None, 2):
+
+        try:
+            report = {"added": 0, "already_added": 0, "failed": 0}
+            if to_add:
+                report = (await add_schedule_events(calendar_write, user, to_add, missing_only=True) if batched
+                          else await add_schedule_events(calendar_write, user, to_add))
+            remove_approved = body.apply_removals if batched else part in (None, 2)
+            if removals and remove_approved and not report["failed"]:
                 results = await remove_schedule_events(calendar_write, user, removals)
                 report.update(removed=list(results.values()).count("removed"),
                               removal_skipped=list(results.values()).count("skipped"),
                               removal_pending=len(removals) - len(results))
             return report
         except (CalendarUnavailable, httpx.HTTPError, TimeoutError, ValueError, KeyError) as exc:
-            raise HTTPException(503, "Calendar export could not finish. Connect Google Calendar or retry the same approval.") from exc
+            raise HTTPException(503, "Calendar export could not finish. Recheck the preview and try the remaining meetings.") from exc
 
     @api.get("/v1/gmail/connect")
     async def connect_gmail(user: Student):

@@ -163,34 +163,45 @@ function CalendarExport({ planId, enabled, removeCourse }) {
     setWorking(true);
     setStatus('');
     try {
-      if (action === 'preview') setPreview((await api(route)).data);
-      else if (action === 'connect') {
+      if (action === 'preview') {
+        const separator = route.includes('?') ? '&' : '?';
+        setPreview((await api(`${route}${separator}inspect=true`)).data);
+      } else if (action === 'connect') {
         const { data } = await api('/v1/calendar/write/connect');
         setAuthorization(data.authorization_url);
       } else {
-        if (removeCourse || preview.events.length === 0) {
-          const { data } = await api(route, { approval_digest: preview.approval_digest });
-          setStatus(`Removed ${data.removed} meetings · kept ${data.removal_skipped} edited meetings · ${data.removal_pending} pending`);
-        } else {
-          const totals = { added: 0, already_added: 0, failed: 0 };
-          let cleanup = '';
-          for (const part of [1, 2]) {
-            setStatus(`Updating class meetings: part ${part} of 2…`);
-            try {
-              const { data } = await api(`${route}${route.includes('?') ? '&' : '?'}part=${part}`, { approval_digest: preview.approval_digest });
-              for (const key of Object.keys(totals)) totals[key] += data[key];
-              if (data.removed != null) cleanup =
-                ` · removed ${data.removed} · kept edited meetings ${data.removal_skipped} · removal pending ${data.removal_pending}`;
-              if (part === 1) {
-                setStatus('First half finished. Waiting briefly before the second half…');
-                await new Promise(resolve => setTimeout(resolve, 10000));
-              }
-            } catch (err) {
-              setStatus(`Part ${part} could not finish. Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}. ${err.message}`);
-              return;
-            }
+        const pending = [...(preview.missing_event_ids || [])];
+        let added = 0;
+        while (pending.length) {
+          const batch = pending.slice(0, 12);
+          setStatus(`Adding missing class meetings… ${pending.length} remaining.`);
+          const { data } = await api(route, { approval_digest: preview.approval_digest, event_ids: batch });
+          const failed = new Set(data.failed_event_ids || []);
+          const finished = new Set(batch.filter(id => !failed.has(id)));
+          added += data.added;
+          setPreview(current => ({
+            ...current,
+            missing_event_ids: current.missing_event_ids.filter(id => !finished.has(id)),
+            already_added: (current.already_added || 0) + data.added + data.already_added,
+            kept_removed: (current.kept_removed || 0) + (data.kept_removed || 0),
+          }));
+          if (data.failed) {
+            const left = pending.length - finished.size;
+            setStatus(data.rate_limited
+              ? `Google Calendar paused the export. Added ${added}. Retry the ${left} remaining meetings after a short wait.`
+              : `Added ${added}. ${left} meetings are still missing. Review and retry.`);
+            return;
           }
-          setStatus(`Added ${totals.added} · already added ${totals.already_added} · failed ${totals.failed}${cleanup}`);
+          pending.splice(0, batch.length);
+        }
+        if (preview.removals?.length) {
+          const { data } = await api(route, {
+            approval_digest: preview.approval_digest, event_ids: [], apply_removals: true,
+          });
+          if (!data.removal_pending) setPreview(current => ({ ...current, removals: [] }));
+          setStatus(`Added ${added} · removed ${data.removed} · kept ${data.removal_skipped} edited meetings · ${data.removal_pending} removals pending.`);
+        } else {
+          setStatus(added ? `Added ${added} class meetings to Google Calendar.` : 'Google Calendar already has the meetings in this preview.');
         }
       }
     } catch (err) { setStatus(err.message); }
@@ -200,16 +211,21 @@ function CalendarExport({ planId, enabled, removeCourse }) {
     <summary>{removeCourse ? `Remove ${removeCourse} from Google Calendar` : 'Update Google Calendar'}</summary>
     <button className="secondary" type="button" disabled={working} onClick={() => request('preview')}>{preview ? 'Refresh preview' : 'Preview class meetings'}</button>
     {preview && <>
-      {!removeCourse && <><p>{preview.events.length} meetings to add or keep in your primary calendar.</p>
-      <details className="notes"><summary>View meetings to add or keep</summary>
-        <ul className="calendar-list">{preview.events.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET{event.description && ` · ${event.description}`}{event.location && ` · ${event.location}`}</li>)}</ul>
+      {!removeCourse && <><p>{preview.missing_event_ids
+        ? `${preview.missing_event_ids.length} missing meetings · ${preview.already_added} already in Google Calendar${preview.kept_removed ? ` · ${preview.kept_removed} previously removed` : ''}`
+        : `${preview.events.length} meetings in this schedule.`}</p>
+      <details className="notes"><summary>{preview.missing_event_ids ? 'View missing meetings' : 'View schedule meetings'}</summary>
+        <ul className="calendar-list">{preview.events.filter(event =>
+          !preview.missing_event_ids || preview.missing_event_ids.includes(event.id)
+        ).map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET{event.description && ` · ${event.description}`}{event.location && ` · ${event.location}`}</li>)}</ul>
       </details></>}
       {!!preview.removals?.length && <details className="notes"><summary>Meetings from dropped courses ({preview.removals.length})</summary>
         <ul className="calendar-list">{preview.removals.map(event => <li key={event.id}>{event.summary} · {new Date(event.start.dateTime).toLocaleString('en-US', { timeZone: 'America/New_York' })} ET</li>)}</ul>
       </details>}
       {enabled && (preview.connected
-        ? <button className="primary" type="button" onClick={() => request('approve')} disabled={working}>
-          {preview.removals?.length ? 'Approve calendar update' : 'Approve and add events'}
+        ? <button className="primary" type="button" onClick={() => request('approve')}
+            disabled={working || (!preview.missing_event_ids?.length && !preview.removals?.length)}>
+          {preview.removals?.length ? 'Approve calendar update' : 'Approve and add missing meetings'}
         </button>
         : <button className="secondary" type="button" onClick={() => request('connect')} disabled={working}>Connect Google Calendar</button>)}
       {!enabled && <p className="muted">Calendar writes require Google consent in the signed-in app.</p>}

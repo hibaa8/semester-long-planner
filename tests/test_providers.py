@@ -240,6 +240,47 @@ class Google(unittest.TestCase):
                          {"added": 0, "already_added": 1, "failed": 0})
         self.assertEqual(calls, ["POST", "POST", "GET", "PATCH"])
 
+    def test_missing_only_export_skips_existing_and_cancelled_and_pauses_on_quota(self):
+        snapshot = demo_snapshot()
+        events = section_events("student", snapshot.sections[:4])
+        existing, cancelled, first_missing, next_missing = (event["id"] for event in events)
+        writes = []
+        paused = True
+
+        def respond(request):
+            if request.method == "GET":
+                self.assertEqual(request.url.params["fields"], "nextPageToken,items(id,status)")
+                self.assertEqual(request.url.params["showDeleted"], "true")
+                return httpx.Response(200, json={"items": [
+                    {"id": existing, "status": "confirmed"},
+                    {"id": cancelled, "status": "cancelled"},
+                    *([{"id": first_missing, "status": "confirmed"}] if not paused else []),
+                ]})
+            writes.append(json.loads(request.content)["id"])
+            if paused:
+                return httpx.Response(403, headers={"Retry-After": "15"},
+                                      json={"error": {"errors": [{"reason": "quotaExceeded"}]}})
+            return httpx.Response(200, json={})
+
+        class Service:
+            transport = httpx.MockTransport(respond)
+
+            async def access_token(self, client, user):
+                return "token"
+
+        first = asyncio.run(add_schedule_events(Service(), "student", events, missing_only=True))
+        self.assertEqual(writes, [first_missing])
+        self.assertTrue(first["rate_limited"])
+        self.assertEqual(first["failed_event_ids"], [first_missing, next_missing])
+        self.assertEqual(first["kept_removed"], 1)
+        paused = False
+        final = asyncio.run(add_schedule_events(Service(), "student", events, missing_only=True))
+        self.assertEqual(writes, [first_missing, next_missing])
+        self.assertEqual(final["added"], 1)
+        self.assertEqual(final["already_added"], 2)
+        self.assertEqual(final["kept_removed"], 1)
+        self.assertEqual(final["failed_event_ids"], [])
+
     def test_shared_web_client_uses_distinct_scopes_and_one_time_callback_states(self):
         env = {"GOOGLE_CALENDAR_CLIENT_ID": "test-id", "GOOGLE_CALENDAR_CLIENT_SECRET": "test-secret",
                "GOOGLE_CALENDAR_REDIRECT_URI": "https://planner.test/v1/calendar/callback",
@@ -303,6 +344,23 @@ class Google(unittest.TestCase):
             self.assertEqual(write.await_count, 2)
             self.assertFalse({event["id"] for event in write.await_args_list[0].args[2]} &
                              {event["id"] for event in write.await_args_list[1].args[2]})
+            event_id = preview["events"][0]["id"]
+            payload = {"approval_digest": preview["approval_digest"], "event_ids": [event_id]}
+            bad_ids = {"approval_digest": preview["approval_digest"], "event_ids": ["a" * 64]}
+            self.assertEqual(client.post(path, json=bad_ids).status_code, 422)
+            self.assertEqual(client.post(path, json={**payload, "event_ids": [event_id] * 2}).status_code, 422)
+            self.assertEqual(client.post(path, json=payload).status_code, 200)
+            self.assertEqual(write.await_count, 3)
+            self.assertEqual([event["id"] for event in write.await_args.args[2]], [event_id])
+            self.assertTrue(write.await_args.kwargs["missing_only"])
+            app.state.store.put("calendar_connections", owner, "calendar_write", {"refresh_token": "test"})
+            with patch("planner.api.inspect_schedule_events", new_callable=AsyncMock,
+                       return_value={event_id: "cancelled"}):
+                inspected = client.get(path + "?inspect=true").json()
+                self.assertEqual(inspected["kept_removed"], 1)
+                self.assertNotIn(event_id, inspected["missing_event_ids"])
+                self.assertEqual(inspected["approval_digest"], payload["approval_digest"])
+                self.assertEqual(write.await_count, 3)
 
     def test_chat_planning_uses_calendar_when_available_and_continues_without_it(self):
         snapshot = demo_snapshot()

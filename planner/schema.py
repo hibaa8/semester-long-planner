@@ -378,3 +378,8 @@ class EmailDraft(StrictModel):
 
 class EmailApproval(StrictModel):
     approval_digest: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class CalendarExportApproval(EmailApproval):
+    event_ids: list[Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]] | None = Field(default=None, max_length=12)
+    apply_removals: bool = False

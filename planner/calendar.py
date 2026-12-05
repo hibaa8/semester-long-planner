@@ -2,6 +2,7 @@
 
 import asyncio
 from base64 import urlsafe_b64encode
+from collections import Counter
 from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
@@ -240,11 +241,66 @@ def schedule_event_part(events, part):
     return events[:midpoint] if part == 1 else events[midpoint:]
 
 
-async def add_schedule_events(service, user, events):
+async def matched_calendar_events(client, token, events):
+    """Look up planner meeting IDs without reading titles or descriptions."""
+    if not events:
+        return {}
+    wanted = {event["id"] for event in events}
+    matches = {}
+    start = min(datetime.fromisoformat(event["start"]["dateTime"]) for event in events)
+    end = max(datetime.fromisoformat(event["end"]["dateTime"]) for event in events)
+    params = {
+        "timeMin": start.astimezone(timezone.utc).isoformat(),
+        "timeMax": end.astimezone(timezone.utc).isoformat(),
+        "fields": "nextPageToken,items(id,status)", "showDeleted": "true", "maxResults": 2500,
+    }
+    seen_pages = set()
+    while True:
+        response = await client.get(EVENTS_URL, params=params, headers={"Authorization": f"Bearer {token}"})
+        response.raise_for_status()
+        page = response.json()
+        matches.update((event["id"], event.get("status", "confirmed"))
+                       for event in page.get("items", []) if event.get("id") in wanted)
+        next_page = page.get("nextPageToken")
+        if not next_page or wanted <= matches.keys():
+            return matches
+        if next_page in seen_pages:
+            raise CalendarUnavailable("Google Calendar returned a repeated page.")
+        seen_pages.add(next_page)
+        params["pageToken"] = next_page
+
+
+async def inspect_schedule_events(service, user, events):
+    async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(15):
+        token = await service.access_token(client, user)
+        return await matched_calendar_events(client, token, events)
+
+
+RATE_LIMIT_REASONS = {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "calendarUsageLimitsExceeded"}
+
+
+def calendar_rate_limited(reply):
+    if reply is None:
+        return False
+    if reply.status_code == 429:
+        return True
+    if reply.status_code != 403:
+        return False
+    try:
+        errors = reply.json()["error"]["errors"]
+        return any(item.get("reason") in RATE_LIMIT_REASONS for item in errors)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+async def add_schedule_events(service, user, events, *, missing_only=False):
     async with httpx.AsyncClient(timeout=8, transport=service.transport) as client, asyncio.timeout(100):
         token = await service.access_token(client, user)
-        slots = asyncio.Semaphore(2)
+        known = await matched_calendar_events(client, token, events) if missing_only else {}
+        slots = asyncio.Semaphore(1 if missing_only else 2)
         pace = asyncio.Lock()
+        throttled = False
+        failure_reasons = Counter()
         next_request = 0.0
 
         async def send(method, url, **kwargs):
@@ -253,34 +309,44 @@ async def add_schedule_events(service, user, events):
                 async with pace:
                     current = asyncio.get_running_loop().time()
                     await asyncio.sleep(max(0, next_request - current))
-                    next_request = asyncio.get_running_loop().time() + 0.2
+                    next_request = asyncio.get_running_loop().time() + (1.25 if missing_only else 0.2)
                 try:
                     reply = await client.request(method, url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
                 except httpx.HTTPError:
                     if attempt == 3:
                         return None
                 else:
-                    reason = ""
-                    if reply.status_code == 403:
-                        try:
-                            reason = reply.json()["error"]["errors"][0]["reason"]
-                        except (ValueError, KeyError, IndexError, TypeError):
-                            pass
-                    if reply.status_code not in {429, 500, 502, 503, 504} and reason not in {
-                        "rateLimitExceeded", "userRateLimitExceeded"
-                    }:
+                    retryable = calendar_rate_limited(reply) or reply.status_code in {500, 502, 503, 504}
+                    if not retryable or attempt == 3:
                         return reply
-                    if attempt == 3:
+                    retry_after = reply.headers.get("Retry-After", "")
+                    if retry_after.isdigit() and int(retry_after) > 8:
                         return reply
+                    if retry_after.isdigit():
+                        await asyncio.sleep(max(int(retry_after), 2 ** attempt))
+                        continue
                 await asyncio.sleep(2 ** attempt)
 
+        def failed(reply):
+            nonlocal throttled
+            if calendar_rate_limited(reply):
+                throttled = True
+                failure_reasons["rate_limit"] += 1
+            else:
+                failure_reasons[f"http_{reply.status_code}" if reply is not None else "network"] += 1
+            return "failed"
+
         async def update_existing(event):
-            if not (event.get("description") or event.get("location")):
+            if not missing_only and not (event.get("description") or event.get("location")):
                 return "already_added"
             current = await send("GET", f"{EVENTS_URL}/{event['id']}")
             if current is None or not current.is_success:
-                return "failed"
+                return failed(current)
             existing = current.json()
+            if existing.get("status") == "cancelled":
+                return "kept_removed"
+            if missing_only:
+                return "already_added"
             changes = {}
             instructor = event.get("description")
             description = existing.get("description") or ""
@@ -292,22 +358,33 @@ async def add_schedule_events(service, user, events):
                 reply = await send("PATCH", f"{EVENTS_URL}/{event['id']}", json=changes,
                                    params={"sendUpdates": "none"})
                 if reply is None or not reply.is_success:
-                    return "failed"
+                    return failed(reply)
             return "already_added"
 
         async def insert(event):
             async with slots:
-                reply = await send("POST", EVENTS_URL, json=event, params={"sendUpdates": "none"})
-                if reply is None:
+                state = known.get(event["id"])
+                if state == "cancelled":
+                    return "kept_removed"
+                if state is not None:
+                    return "already_added"
+                if missing_only and throttled:
                     return "failed"
-                if reply.status_code == 409:
+                # Planner meetings have no guests or external invitations.
+                reply = await send("POST", EVENTS_URL, json=event)
+                if reply is not None and reply.status_code == 409:
                     return await update_existing(event)
-                return "added" if reply.is_success else "failed"
+                return "added" if reply is not None and reply.is_success else failed(reply)
 
         with span("tool", "Insert approved Google Calendar events", event_count=len(events)) as details:
             statuses = await asyncio.gather(*(insert(event) for event in events))
             report = {status: statuses.count(status) for status in ("added", "already_added", "failed")}
-            details.update(report)
+            if "kept_removed" in statuses:
+                report["kept_removed"] = statuses.count("kept_removed")
+            details.update(report, failure_reasons=dict(failure_reasons))
+            if missing_only:
+                report.update(failed_event_ids=[event["id"] for event, status in zip(events, statuses) if status == "failed"],
+                              rate_limited=throttled)
             return report
 
 
