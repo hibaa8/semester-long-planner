@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from collections import defaultdict
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ from .tracing import span
 
 DIRECTORY_URL = "https://academic.cuit.columbia.edu/opendataservice/doc/json"
 DEFAULT_BACKUP = ".planner/course-directory-backup.json"
+DIRECTORY_COURSE = re.compile(r"([A-Z]{2,5})([0-9]{4})([A-Z]{1,2})([A-Z0-9]{3})")
 DAY_PATTERN = re.compile(r"^\s*([MTWRFSU ]+?)\s+(\d{1,2}:\d{2}[AP])\s*-\s*(\d{1,2}:\d{2}[AP])", re.ASCII)
 
 
@@ -73,23 +75,32 @@ async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stor
         return (rows, "local_backup", as_of) if rows else ([], "bulletin", None)
 
 
+@lru_cache(maxsize=1)
+def bulletin_index():
+    path = Path(__file__).with_name("resources") / "columbia-bulletin-index.json"
+    if not path.is_file():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))["courses"]
+
+
 def merge_directory(sections, rows, term, expand_meetings, *, templates=None, live=True):
     """Enrich or add sections using term and call number plus a verified course rule."""
     result = {section.id: section for section in sections}
     by_course = {**(templates or {}), **{section.course_id: section for section in result.values()}}
+    course_evidence = bulletin_index()
     by_number = defaultdict(list)
-    for code in by_course:
+    for code in by_course.keys() | course_evidence.keys():
         subject, number = code.split()
         by_number[subject, number[-4:]].append(code)
     for row in matching_rows(rows, term):
-        course = re.fullmatch(r"([A-Z]{4})(\d{4})([A-Z])(\d{3})", str(row.get("Course", "")))
+        course = DIRECTORY_COURSE.fullmatch(str(row.get("Course", "")))
         call = str(row.get("CallNumber", ""))
         if not course or not re.fullmatch(r"\d{5}", call):
             continue
         id_ = f"{term}:{call}"
         previous = result.get(id_)
         code = previous.course_id if previous else f"{course[1]} {course[3]}{course[2]}"
-        if not previous and code not in by_course:
+        if not previous and code not in by_course and code not in course_evidence:
             options = by_number[course[1], course[2]]
             division = row.get("DivisionCode")
             if division in {"CC", "GS", "BC"}:
@@ -99,6 +110,13 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
             if len(options) == 1:
                 code = options[0]
         template = previous or by_course.get(code)
+        if not template and code in course_evidence:
+            url, credits, prerequisites = course_evidence[code]
+            template = Section(
+                id=code, course_id=code, title=str(row.get("CourseTitle") or code).strip(),
+                credits=credits, status="unknown", meetings=None, prerequisites=prerequisites,
+                source=Citation(id=code, kind="section", title=code, url=url),
+            )
         if not template:
             continue
         status = {"O": "open", "F": "closed", "C": "closed", "B": "closed"}.get(

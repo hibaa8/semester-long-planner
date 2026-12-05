@@ -8,6 +8,9 @@ from fastapi.testclient import TestClient
 from planner.api import create_app, identity
 from planner.catalog import filter_rows, section_payload
 from planner.chat import ChatRouter
+from planner.directory import merge_directory
+from planner.sources import meetings_for, prerequisites
+from bs4 import BeautifulSoup
 
 
 EXAMPLE = {
@@ -36,6 +39,30 @@ class Catalog(unittest.TestCase):
         self.assertEqual(row[16], 3)
         self.assertEqual(sorted(row[20]), ["1", "3"])
         self.assertEqual(filter_rows([EXAMPLE], "COMS W3134", 1, 0)[0], 1)
+
+    def test_directory_can_use_verified_courses_outside_the_major_pages(self):
+        row = dict(EXAMPLE, Course="PHIL3001UN001", DepartmentCode="PHIL", CourseTitle="Philosophy",
+                   TypeCode="LC", DivisionCode="UN")
+        url = "https://bulletin.columbia.edu/columbia-college/departments-instruction/philosophy/"
+        with patch("planner.directory.bulletin_index", return_value={"PHIL UN3001": [url, 3, []]}):
+            sections = merge_directory([], [row, dict(row, CallNumber="12345")], "2027-spring", meetings_for)
+            self.assertEqual([(item.course_id, item.status, item.prerequisites) for item in sections],
+                             [("PHIL UN3001", "open", [])] * 2)
+            self.assertTrue(sections[0].meetings)
+        with patch("planner.directory.bulletin_index", return_value={}):
+            self.assertEqual(merge_directory([], [row], "2027-spring", meetings_for), [])
+
+    def test_prerequisites_resolve_course_paths_without_granting_permission(self):
+        def parse(text):
+            block = BeautifulSoup(f'<div><span class="prereq">{text}</span></div>', "html.parser")
+            return prerequisites(block, "COMS W4172")
+
+        self.assertEqual(parse("Prerequisites: (COMS W4160) or (COMS W4170); Or instructor's permission"),
+                         [["COMS W4160"], ["COMS W4170"]])
+        self.assertEqual(parse("Prerequisites: (COMS W3134 or COMS W3137) and (COMS W3203)"),
+                         [["COMS W3134", "COMS W3203"], ["COMS W3137", "COMS W3203"]])
+        self.assertIsNone(parse("Prerequisites: COMS W4170 and permission of the instructor."))
+        self.assertIsNone(parse("Prerequisites: COMS W4170 or COMS W4160 and COMS W3134."))
 
     def test_manual_course_query_reports_provenance_and_operator_gate(self):
         with patch("planner.api.directory_rows", new_callable=AsyncMock,

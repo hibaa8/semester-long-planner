@@ -18,6 +18,22 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
+QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
+CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
+
+
+def major_adjacent(code):
+    subject = code.split()[0]
+    return subject in CS_RELATED_DEPARTMENTS or computer_science_subject(subject)
+
+
+def is_unrequested_quantitative(section, profile):
+    return (
+        section.course_id.split()[0] in QUANTITATIVE_DEPARTMENTS
+        and section.course_id.replace(" ", "") not in {code.upper().replace(" ", "") for code in profile.preferred_courses}
+        and not any(matches_interest(section, interest) for interest in profile.interests)
+    )
+
 
 
 def allowed_times(interval, profile):
@@ -192,6 +208,7 @@ class PreferencesAgent:
             for option in (section.prerequisites or [])
             if len(missing := set(option) - completed) == 1
         }
+        senior_cs = request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4
         groups = defaultdict(list)
         for section in snapshot.sections:
             groups[section.course_id].append(section)
@@ -215,6 +232,7 @@ class PreferencesAgent:
                     not (course in sequence and needed[course] >= 3), needed[course] != 4,
                     not teacher, needed[course] < 2, course not in major_courses, -needed[course],
                     course not in unlocks, -match,
+                    senior_cs and not major_adjacent(course) and needed[course] == 1,
                     (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0,
                     -enrollment, course)
 
@@ -417,7 +435,7 @@ class SchedulingAgent:
                         break
                 preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
                 major_target = min(sum(in_major[i] for i in all_indices), preferred_load or 4)
-                for minimum_major in range(major_target, 1, -1):
+                for minimum_major in range(major_target, 0, -1):
                     phase = (examined + 1_000, monotonic() + .025)
                     for candidate in proposals(preferred_load, all_indices, phase, minimum_major):
                         candidates.setdefault(candidate.id, candidate)
@@ -425,6 +443,19 @@ class SchedulingAgent:
                             break
                     if len(candidates) >= (limit + 1) // 2:
                         break
+
+            if request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4:
+                # Explore schedules with a wider elective mix even when the
+                # first viable combinations cluster in math and statistics.
+                diverse_indices = tuple(i for i in all_indices
+                                        if not is_unrequested_quantitative(groups[i][0], request.profile))
+                if diverse_indices != all_indices:
+                    initial_count = len(candidates)
+                    phase = (examined + 2_000, monotonic() + .06)
+                    for candidate in proposals(target, diverse_indices, phase):
+                        candidates.setdefault(candidate.id, candidate)
+                        if len(candidates) >= min(limit, initial_count + 2):
+                            break
 
         if target:
             active = [proposals(target, all_indices)]
@@ -729,10 +760,23 @@ class EvaluationAgent:
                 any(same_instructor(s.instructor, name) for s in candidate.sections)
                 for name in request.profile.preferred_instructors
             )
+            concentration = 0
+            related_electives = 0
+            if request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4:
+                related_electives = sum(
+                    1 for section in candidate.sections if section.credits and credited.get(section.course_id) == 1
+                    and (major_adjacent(section.course_id)
+                         or any(matches_interest(section, interest) for interest in request.profile.interests))
+                )
+                concentration = max(0, sum(
+                    1 for section in candidate.sections if section.credits
+                    and credited.get(section.course_id, 0) < 2
+                    and is_unrequested_quantitative(section, request.profile)
+                ) - 2)
             progress_tier = (
                 -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
                 -levels[4], -len(courses & preferred), -professors, -levels[3], -levels[2],
-                -len(courses & major_courses), -levels[1],
+                -len(courses & major_courses), -levels[1], concentration, -related_electives,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
                                     if credited.get(course, 0) <= 1}
@@ -966,7 +1010,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v8", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v9", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None)

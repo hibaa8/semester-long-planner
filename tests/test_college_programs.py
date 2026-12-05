@@ -87,6 +87,31 @@ class CollegePrograms(unittest.TestCase):
         matched = requirement_assignment(rules, {"STAT GU4001"}, ["STAT UN1201"])
         self.assertNotIn("STAT UN1201", matched.values())
 
+    def test_senior_cs_search_covers_remaining_electives_without_clustering(self):
+        snapshot = demo_snapshot()
+        codes = ("STAT GU4221", "STAT GU4234", "STAT GU4261", "IEOR E4012",
+                 "BIOL GU4305", "COMS W4460", "HIST UN3001")
+        sections = [snapshot.sections[0].model_copy(update={
+            "id": code, "course_id": code, "credits": 3, "status": "open", "prerequisites": [],
+            "meetings": meetings_for([f"{day} 9:00am - 9:50am"], snapshot.term),
+        }) for code, day in zip(codes, ("M", "T", "W", "Th", "F", "Sa", "Su"))]
+        rules = [
+            program_rule("cs-electives", "CS Electives", ["COMS W4111", "COMS W4460"]),
+            program_rule("technical-electives", "Technical Electives", list(codes[:5]), 3),
+        ]
+        snapshot = snapshot.model_copy(update={"sections": sections, "requirements": rules, "reviews": [], "demo": False})
+        inputs = ProfileSettings(school="SEAS", major="Computer Science", term=snapshot.term,
+                                 graduation_term=snapshot.term, year=4, max_credits=15,
+                                 completed_course_codes=["COMS W4111"]).to_plan_input()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        candidate = result.recommended.candidate
+        chosen = {section.course_id for section in candidate.sections}
+        self.assertIn("COMS W4460", chosen)
+        self.assertIn("IEOR E4012", chosen)
+        self.assertLessEqual(sum(code.startswith("STAT ") for code in chosen), 2)
+        self.assertEqual(workflow.validator.errors(candidate, inputs, snapshot), [])
+
     def test_cs_electives_stay_in_major_after_elective_slots_are_filled(self):
         snapshot = demo_snapshot()
         courses = {

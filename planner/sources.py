@@ -4,6 +4,7 @@ import asyncio
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
+from itertools import product
 import re
 from time import monotonic
 from urllib.parse import quote
@@ -93,14 +94,28 @@ def prerequisites(block, code):
         "COMS W3134", "COMS W3136", "COMS W3137"
     }:
         return [[value] for value in values]
-    residual = COURSE.sub(" COURSE ", sentence.upper())
-    residual = re.sub(r"^PREREQUISITES?:", "", residual)
-    residual = re.sub(r"[\s().]+", " ", residual).strip()
-    if values and re.fullmatch(r"COURSE(?: (?:AND|OR) COURSE)*", residual):
-        if " AND " in residual and " OR " in residual:
+    if code in {"CSOR W4231", "CSOR E4231"} and "COMS W3136COMS W3137" in " ".join(sentence.split()):
+        # The printed alternative has two course codes run together. Use the
+        # clear Data Structures and Discrete Math path through the requirement.
+        return [["COMS W3134", "COMS W3203"]]
+    expression = re.sub(r"^prerequisites?:\s*", "", sentence, flags=re.I)
+    expression = re.sub(r"[;., ]+or instructor['’]s permission[. ]*$", "", expression, flags=re.I).strip(" .")
+    # Only accept unambiguous OR lists or ANDs of parenthesized OR lists.
+    groups = re.split(r"(?<=\))\s+and\s+(?=\()", expression, flags=re.I)
+    options = []
+    for group in groups:
+        group = group.strip().removeprefix("(").removesuffix(")").strip()
+        # Parentheses between alternatives are display wrappers, not precedence
+        # when the only operator in the group is OR.
+        residual = " ".join(COURSE.sub(" COURSE ", group.upper()).replace("(", " ").replace(")", " ").split())
+        codes = [f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(group.upper())]
+        if re.fullmatch(r"COURSE(?: OR COURSE)*", residual):
+            options.append([(value,) for value in dict.fromkeys(codes)])
+        elif len(groups) == 1 and re.fullmatch(r"COURSE(?: AND COURSE)+", residual):
+            return [list(dict.fromkeys(codes))]
+        else:
             return None
-        return [[value] for value in values] if " OR " in residual else [values]
-    return None
+    return [list(dict.fromkeys(course for choice in path for course in choice)) for path in product(*options)]
 
 
 def meetings_for(texts, term):
@@ -130,7 +145,7 @@ def meetings_for(texts, term):
     return results or None
 
 
-def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
+def bulletin_sections(html: str, url: str, term: str, *, course_templates=None, with_sections=True):
     term_label = " ".join(reversed(term.split("-"))).title()
     for block in BeautifulSoup(html, "html.parser").select(".courseblock"):
         title_tag = block.select_one(".courseblocktitle")
@@ -159,6 +174,8 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None):
         )
         if course_templates is not None:
             course_templates.setdefault(code, template)
+        if not with_sections:
+            continue
         for table in block.select("table.scheduletbl"):
             current = False
             for row in table.select("tr"):
@@ -413,6 +430,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     section_records = [section for section in section_records if section.course_id.split()[1][:2] not in other_school]
     if not section_records:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
+    coverage = (f"Checked all {len(rows):,} Directory listings. Matched {len(section_records):,} section records "
+                "to published course information for this school before checking eligibility.") if rows else None
     if major.endswith(("-CS-BS", "-CS-BA")):
         requirements.extend(elective_rules([*templates.values(), *section_records], major))
     elif major == "SEAS-EEE-BS":
@@ -437,6 +456,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                         policies=[policy for policy in policies if policy.source.url],
                         warnings=[
                             directory_warning,
+                            *([coverage] if coverage else []),
                             "Published enrollment and capacity may change before you register.",
                             "Degree progress estimates use the catalog rules and course credits available in this snapshot. Transfer, grading, exceptions and other school requirements still need confirmation.",
                             *(
