@@ -1,6 +1,6 @@
 import asyncio
 from base64 import urlsafe_b64decode
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from pathlib import Path
@@ -524,6 +524,7 @@ class Google(unittest.TestCase):
     def test_calendar_consent_encrypts_refresh_and_only_fetches_busy_intervals(self):
         store = SQLiteStore(":memory:")
         token_calls = []
+        windows = []
 
         def respond(request):
             if str(request.url) == TOKEN_URL:
@@ -536,8 +537,11 @@ class Google(unittest.TestCase):
             self.assertEqual(request.headers["Authorization"], "Bearer fake-access")
             payload = json.loads(request.content)
             self.assertEqual(payload["items"], [{"id": "primary"}])
-            self.assertEqual(payload["timeMin"], "2027-01-19T00:00:00-05:00")
-            self.assertEqual(payload["timeMax"], "2027-05-04T00:00:00-04:00")
+            start = datetime.fromisoformat(payload["timeMin"])
+            end = datetime.fromisoformat(payload["timeMax"])
+            if end - start > timedelta(days=29):
+                return httpx.Response(400)
+            windows.append((start, end))
             return httpx.Response(200, json={"calendars": {"primary": {"busy": [
                 {"start": "2027-01-19T09:00:00-05:00", "end": "2027-01-19T10:00:00-05:00"},
             ]}}})
@@ -559,6 +563,12 @@ class Google(unittest.TestCase):
         self.assertEqual(len(asyncio.run(calendar.busy(owner, "2027-spring", ["primary"]))), 1)
         self.assertEqual(token_calls[0]["grant_type"], ["authorization_code"])
         self.assertEqual(token_calls[1]["grant_type"], ["refresh_token"])
+        self.assertEqual(len(token_calls), 2)
+        ordered = sorted(windows)
+        self.assertEqual(len(ordered), 4)
+        self.assertEqual(ordered[0][0].isoformat(), "2027-01-19T05:00:00+00:00")
+        self.assertEqual(ordered[-1][1].isoformat(), "2027-05-04T04:00:00+00:00")
+        self.assertTrue(all(first[1] == second[0] for first, second in zip(ordered, ordered[1:])))
         store.close()
 
     def test_only_approved_exact_mail_is_sent_once(self):

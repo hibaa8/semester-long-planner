@@ -1055,10 +1055,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return Message(message="Some saved classes have unpublished meeting times. I can check additions once their times are available.")
         if calendar_connected(user) and not inputs.google_calendar_ids:
             inputs = inputs.model_copy(update={"google_calendar_ids": ["primary"]})
-        try:
-            inputs = await inputs_with_availability(user, inputs)
-        except CalendarUnavailable:
-            return Message(message="I couldn’t read your connected Google Calendar, so I can’t confirm which additions fit. Try again after reconnecting.")
+        inputs, calendar_unavailable = await optional_calendar_availability(user, inputs)
         try:
             async with asyncio.timeout(10):
                 source = await live_planner.load_snapshot(inputs) if live_planner else record.snapshot if record else snapshot
@@ -1091,10 +1088,12 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     cards = [suggestion_card(sections, [*source.reviews, *reviews]) for sections in options]
             except (TimeoutError, httpx.HTTPError):
                 pass
-        checks = "your current classes and connected calendars" if inputs.google_calendar_ids else (
+        calendar_checked = bool(inputs.google_calendar_ids and not calendar_unavailable)
+        checks = "your current classes and connected calendar" if calendar_checked else (
             "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
         )
-        coverage = "" if inputs.google_calendar_ids else " Google Calendar was not checked."
+        coverage = (" Google Calendar availability could not be verified." if calendar_unavailable else
+                    "" if calendar_checked else " Google Calendar was not checked.")
         for card in cards:
             card.fit_reason = addition_reason(card.sections[0], inputs, source, schedule)
         return Message(message=f"These open sections fit around {checks}.{coverage} Each is a separate option.",

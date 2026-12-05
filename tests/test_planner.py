@@ -372,7 +372,7 @@ class Api(unittest.TestCase):
             calendar.assert_awaited_once_with(self.user, inputs.term, ["primary"])
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()["result"]
-        self.assertIn("connected calendars", result["message"])
+        self.assertIn("connected calendar", result["message"])
         self.assertEqual([card["sections"][0]["id"] for card in result["course_suggestions"]], ["fits"])
         card = result["course_suggestions"][0]
         self.assertEqual(card["sections"][0]["description"], fitting.description)

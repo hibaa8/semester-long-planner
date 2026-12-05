@@ -2,7 +2,7 @@
 
 import asyncio
 from base64 import urlsafe_b64encode
-from datetime import datetime, time, timedelta
+from datetime import datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import os
@@ -162,25 +162,41 @@ class GoogleCalendar(GoogleOAuth):
         try:
             async with httpx.AsyncClient(timeout=6, transport=self.transport) as client:
                 token = await self.access_token(client, user)
-                with span("tool", "Google Calendar FreeBusy", calendars=len(calendars)) as details:
-                    response = await client.post(FREEBUSY_URL, headers={
-                        "Authorization": f"Bearer {token}",
-                    }, json={
-                        "timeMin": window_start.isoformat(), "timeMax": window_end.isoformat(),
-                        "timeZone": str(window_start.tzinfo), "items": [{"id": value} for value in calendars],
-                    })
-                    details["http_status"] = response.status_code
-                    response.raise_for_status()
-                    results = response.json()["calendars"]
-                    if not isinstance(results, dict) or any(
-                        not isinstance(results.get(value), dict) or results[value].get("errors")
-                        or not isinstance(results[value].get("busy"), list)
-                        for value in calendars
-                    ):
-                        raise CalendarUnavailable("Google Calendar returned incomplete availability. Try again or reconnect Calendar availability.")
-                    blocks = [Interval.model_validate(entry) for value in calendars for entry in results[value]["busy"]]
-                    details["busy_blocks"] = len(blocks)
-                    return blocks
+                windows = []
+                cursor = window_start
+                # Bound each query and use UTC across DST transitions.
+                while cursor < window_end:
+                    end = min(cursor + timedelta(days=28), window_end)
+                    windows.append((cursor, end))
+                    cursor = end
+
+                async def fetch_window(start, end):
+                    with span("tool", "Google Calendar FreeBusy", calendars=len(calendars)) as details:
+                        response = await client.post(FREEBUSY_URL, headers={"Authorization": f"Bearer {token}"}, json={
+                            "timeMin": start.astimezone(timezone.utc).isoformat(),
+                            "timeMax": end.astimezone(timezone.utc).isoformat(),
+                            "timeZone": str(window_start.tzinfo), "items": [{"id": value} for value in calendars],
+                        })
+                        details["http_status"] = response.status_code
+                        response.raise_for_status()
+                        results = response.json()["calendars"]
+                        if not isinstance(results, dict) or any(
+                            not isinstance(results.get(value), dict) or results[value].get("errors")
+                            or not isinstance(results[value].get("busy"), list)
+                            for value in calendars
+                        ):
+                            raise CalendarUnavailable("Google Calendar returned incomplete availability. Try again or reconnect Calendar availability.")
+                        blocks = [Interval.model_validate(entry) for value in calendars for entry in results[value]["busy"]]
+                        details["busy_blocks"] = len(blocks)
+                        return blocks
+
+                blocks = []
+                for layer in await asyncio.gather(*(fetch_window(*window) for window in windows), return_exceptions=True):
+                    if isinstance(layer, BaseException):
+                        raise layer
+                    blocks.extend(layer)
+                unique = {(block.start, block.end): block for block in blocks}
+                return sorted(unique.values(), key=lambda block: (block.start, block.end))
         except (httpx.HTTPError, ValueError, TypeError, KeyError, InvalidToken):
             raise CalendarUnavailable("Google Calendar availability could not be checked. Try again or reconnect Calendar availability.") from None
 
