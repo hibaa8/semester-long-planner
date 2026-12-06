@@ -8,8 +8,9 @@ from zoneinfo import ZoneInfo
 
 from .tracing import span
 from .course_load import count_courses, load_guidance
-from .coursework import COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit
-from .preference_evidence import matches_interest, review_supports_style, same_instructor
+from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
+                         peak_weekly_class_hours, published_coursework, reported_weekly_hours)
+from .preference_evidence import interest_evidence, matches_interest, review_supports_style, same_instructor
 from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, major_course_codes,
                        computer_science_subject, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
@@ -18,7 +19,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v13"
+SCORING_VERSION = "columbia-rubric-v14"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -132,8 +133,23 @@ class RevisionFocus:
         ]
 
 
+CC_DISTRIBUTION = {"cc-core-global", "cc-core-science-b", "cc-core-science-c"}
+
+
 def requirement_assignment(requirements, completed, planned=()):
-    """Assign a course to one requirement slot, rematching overlapping choices as needed."""
+    """Allow published College distribution overlaps while keeping other slots distinct."""
+    core = [index for index, rule in enumerate(requirements) if rule.source.id in CC_DISTRIBUTION]
+    if not core:
+        return _assign_requirements(requirements, completed, planned)
+    core_indices = set(core)
+    major = [index for index in range(len(requirements)) if index not in core_indices]
+    planned = tuple(planned)
+    return {(indices[index], slot): course for indices in (major, core)
+            for (index, slot), course in _assign_requirements(
+                [requirements[i] for i in indices], completed, planned).items()}
+
+
+def _assign_requirements(requirements, completed, planned):
     choices = defaultdict(list)
     for rule_index, rule in enumerate(requirements):
         for slot in range(rule.count):
@@ -163,7 +179,10 @@ def requirement_assignment(requirements, completed, planned=()):
                 return True
         return False
 
-    for course in [*sorted(completed, key=lambda value: (value != "MATH UN2015", len(choices[value]), value)), *planned]:
+    prior = set(completed)
+    order = sorted(prior, key=lambda value: (value != "MATH UN2015", len(choices[value]), value))
+    order.extend(dict.fromkeys(course for course in planned if course not in prior))
+    for course in order:
         groups = {index for index, codes in enumerate(restrictions) if course in codes}
         if groups & equivalents:
             continue
@@ -181,11 +200,11 @@ def requirement_assignment(requirements, completed, planned=()):
 
 
 def course_requirement_priorities(requirements, completed, courses):
-    return {
-        course: requirement_priority(requirements[index])
-        for (index, _), course in requirement_assignment(requirements, completed, sorted(courses)).items()
-        if course in courses
-    }
+    priorities = {}
+    for (index, _), course in requirement_assignment(requirements, completed, sorted(courses)).items():
+        if course in courses:
+            priorities[course] = max(priorities.get(course, 0), requirement_priority(requirements[index]))
+    return priorities
 
 
 class PreferencesAgent:
@@ -684,6 +703,9 @@ class EvaluationAgent:
         })
         if matches:
             rationale.append("Matches your stated preferences: " + ", ".join(matches) + ".")
+        for interest in sorted(interests):
+            if not any(matches_interest(section, interest) for section in candidate.sections):
+                rationale.append(f"This schedule leaves your interest in {interest} open.")
         new_prerequisites = {}
         for section in snapshot.sections:
             if (section.course_id in courses or section.course_id in completed
@@ -709,6 +731,9 @@ class EvaluationAgent:
         workload, fit_notes = assess_workload(
             candidate, evidence, request.profile.preferred_workload, request.workload_target,
         )
+        if class_hours := peak_weekly_class_hours(candidate.sections):
+            rationale.append(f"The busiest published week has {class_hours:g} scheduled class hours. "
+                             "Allow additional time for coursework outside class.")
         rationale.extend(fit_notes)
         if workload is None:
             workload, estimate_notes = estimated_workload_fit(candidate, evidence, request.profile.preferred_workload)
@@ -723,9 +748,12 @@ class EvaluationAgent:
             for interest in interests
         )
         for interest in sorted(interests):
-            catalog_matches = sorted({s.course_id for s in candidate.sections if matches_interest(s, interest) == 1})
+            catalog_matches = sorted({s.course_id for s in candidate.sections if interest_evidence(s, interest) == "catalog topics"})
             if catalog_matches:
-                rationale.append(f"Catalog description mentions {interest}: {', '.join(catalog_matches)}.")
+                rationale.append(f"Catalog topics related to {interest}: {', '.join(catalog_matches)}.")
+            subject_matches = sorted({s.course_id for s in candidate.sections if interest_evidence(s, interest) == "subject area"})
+            if subject_matches:
+                rationale.append(f"Courses in the subject area for {interest}: {', '.join(subject_matches)}.")
         instructor_signals = []
         if request.profile.preferred_instructors:
             preferred_names = request.profile.preferred_instructors
@@ -776,6 +804,17 @@ class EvaluationAgent:
                                       f"{section.course_id} has no reliable workload rating in the matched reviews."))
             if section.catalog_expectations:
                 rationale.append(f"{section.course_id} · Bulletin describes {', '.join(section.catalog_expectations)}.")
+            if published := published_coursework(section):
+                label, assignments, source = published
+                citations[source.id] = source
+                rationale.append(f"{section.course_id} · {label} describes {', '.join(assignments)}.")
+            hours = [values for review in item.reviews if (values := reported_weekly_hours(review))]
+            if hours:
+                low = min(bounds[0] for bounds in hours)
+                high = max(bounds[1] for bounds in hours)
+                time = f"{low:g}–{high:g}" if low != high else f"{low:g}"
+                rationale.append(f"{section.course_id} · {len(hours)} matched student reviews report {time} hours per week."
+                                 " The reviews may count class time differently.")
 
         weights = score_rubric(request.profile)
         # Unavailable evidence remains null. Its weight contributes to neither side of the average.

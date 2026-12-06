@@ -48,3 +48,30 @@ def elective_profiles(term):
             latest_end=time(18) if index in {1, 3, 10} else None,
             avoid_weekdays=[5, 6],
         ))
+
+
+def student_needs_profiles(term):
+    """Profiles with commitments and preferences absent from the 12-case replay."""
+    cases = (
+        ("SEAS-CS-BS", 3, CS, ("computational linguistics", "human computer interaction"),
+         {"preferred_instructors": ["Lydia Chilton"], "avoid_weekdays": [4], "course_count": 4}),
+        ("CC-PSYC-BA", 4, PSYC + " " + CC_CORE, ("health equity", "migration"),
+         {"preferred_teaching_styles": ["discussion based"], "earliest_start": time(10), "course_count": 4}),
+        ("GS-CS-BA", 3, "COMS W1004 COMS W3134 COMS W3203 MATH UN1101 MATH UN2015 ENGL GS1010",
+         ("speech recognition", "public policy"), {"latest_end": time(17, 30), "course_count": 4}),
+        ("CC-POLS-BA", 3, POLS + " " + CC_CORE, ("human rights", "transportation planning"),
+         {"preferred_teaching_styles": ["hands on"], "avoid_weekdays": [1], "course_count": 4}),
+        ("SEAS-MECE-BS", 4, MECE + " MECE E3408", ("manufacturing", "energy conversion"),
+         {"preferred_courses": ["MECE E3430"], "course_count": 4}),
+        ("SEAS-EEE-BS", 4, EEE + " EACE E3255 EESC UN2100", ("water treatment", "environmental justice"),
+         {"excluded_courses": ["SDEV UN2300"], "course_count": 5, "latest_end": time(19)}),
+    )
+    for index, (major, year, history, interests, preferences) in enumerate(cases):
+        courses = history.split()
+        start = datetime(2027, 2, 15 + index % 5, 12, tzinfo=ZoneInfo("America/New_York"))
+        yield PlanInput(term=term, busy_blocks=[Interval(start=start, end=start.replace(hour=13, minute=30))], profile=Profile(
+            major=major, year=year, graduation_term=f"{2031 - year}-spring",
+            completed_courses=[f"{subject} {code}" for subject, code in zip(courses[::2], courses[1::2], strict=True)],
+            interests=list(interests), preferred_workload="light" if index % 2 else "balanced",
+            min_credits=12, max_credits=18, **preferences,
+        ))

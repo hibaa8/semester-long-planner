@@ -14,6 +14,8 @@ from planner.chat import ChatIntent, ChatRouter
 from planner.fixture import demo_snapshot
 from planner.schema import Candidate, Citation, EmailContent, EmailContext, EmailRequest, PlanInput, Requirement, Review, ScheduleResult
 from planner.mail import draft_email
+from planner.preference_evidence import interest_evidence
+from planner.programs import expand_college_science
 from planner.workflow import EvaluationAgent, PlanningWorkflow, TeacherAgent, requirement_assignment
 from planner.review_summary import summarize_reviews
 
@@ -45,6 +47,28 @@ class ScheduleRanking(unittest.TestCase):
                  rule("statistics", ["STAT UN1101", "STAT UN1201"])]
         result = requirement_assignment(rules, {"PSYC UN3220"}, ["PSYC UN2235", "STAT UN1101", "STAT UN1201"])
         self.assertEqual(result, {(0, 0): "PSYC UN2235", (1, 0): "PSYC UN3220", (2, 0): "STAT UN1101"})
+
+    def test_columbia_science_counts_toward_major_and_uses_distinct_science_courses(self):
+        def rule(id_, courses):
+            return Requirement(source=Citation(id=id_, kind="requirement", title=id_), courses=courses, count=1)
+
+        requirements = [rule("cc-psyc-ba-group1", ["PSYC UN2235"]), rule("cc-psyc-ba-group2", ["PSYC UN2450"]),
+                        rule("cc-core-science-b", ["PSYC UN1001"]), rule("cc-core-science-c", ["PSYC UN1001"])]
+        rules = expand_college_science(requirements, [])
+        once = requirement_assignment(rules, {"PSYC UN2235", "PSYC BC2129"}, ["PSYC UN2235"])
+        self.assertEqual(once, {(0, 0): "PSYC UN2235", (2, 0): "PSYC UN2235"})
+        twice = requirement_assignment(rules, {"PSYC UN2235", "PSYC UN2450"})
+        self.assertEqual(twice, {(0, 0): "PSYC UN2235", (1, 0): "PSYC UN2450",
+                                 (2, 0): "PSYC UN2235", (3, 0): "PSYC UN2450"})
+
+    def test_subject_breadth_preserves_evidence_for_narrower_interests(self):
+        section = demo_snapshot().sections[0].model_copy(update={
+            "course_id": "LING GU4022", "title": "Word and Grammar", "description": "", "topics": [],
+        })
+        self.assertEqual(interest_evidence(section, "linguistics"), "subject area")
+        self.assertIsNone(interest_evidence(section, "natural language processing"))
+        exact = section.model_copy(update={"title": "Computational Linguistics"})
+        self.assertEqual(interest_evidence(exact, "NLP"), "course title")
 
     def test_catalog_description_and_verified_professor_preferences_affect_ranking(self):
         source = demo_snapshot().sections[0]

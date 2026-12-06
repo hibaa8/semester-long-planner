@@ -20,7 +20,7 @@ from .preference_evidence import TEACHING_STYLES, catalog_search_terms, normaliz
 from .programs import (ENGINEERING_CORE, mechanical_engineering_rules, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
                        ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
                        college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
-                       gs_core_rules)
+                       expand_college_science, gs_core_rules)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -496,6 +496,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         requirements.extend(college_rules(major, [*templates.values(), *section_records],
                                           special_electives=special_electives))
     requirements.extend(core_rules)
+    requirements = expand_college_science(requirements, [*templates.values(), *section_records])
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",
         "postgres_snapshot": f"Using the most recent stored Directory snapshot, dated {directory_date.date() if directory_date else 'unknown'}. Verify current availability in Vergil.",

@@ -144,6 +144,21 @@ def college_core_rules():
     ]
 
 
+def expand_college_science(requirements, sections):
+    """Include catalog-verified Psychology courses approved by number range."""
+    science_ids = {"cc-core-science-b", "cc-core-science-c"}
+    if not any(rule.source.id in science_ids for rule in requirements):
+        return requirements
+    # The Science tables explicitly allow Columbia Psychology's 2200 and 2400 series.
+    # Barnard, transfer credit and courses needing individual approval have separate rules.
+    approved = {s.course_id for s in sections if s.credits >= 3
+                and s.course_id.startswith(("PSYC UN22", "PSYC UN24"))}
+    approved.update(course for rule in requirements for course in rule.courses
+                    if rule.source.id.startswith("cc-psyc-ba-group") and course.startswith(("PSYC UN22", "PSYC UN24")))
+    return [rule.model_copy(update={"courses": sorted(set(rule.courses) | approved)})
+            if rule.source.id in science_ids else rule for rule in requirements]
+
+
 def gs_core_rules():
     # Fixed course options only. GS applies transfer and distribution rules separately.
     return [

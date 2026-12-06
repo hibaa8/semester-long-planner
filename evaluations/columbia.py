@@ -19,13 +19,14 @@ from planner.catalog import CatalogDatabase
 from planner.comparison import (ONE_SHOT_PROMPT, ONE_SHOT_VERSION, OneShotResult, community_evidence, generate_one_shot,
                                 judge_schedules, public_section)
 from planner.config import DEFAULT_MODEL, load_settings
+from planner.programs import expand_college_science
 from planner.registration import POLICY_RECORDS
 from planner.schema import Blocked, Candidate, Interval, PlanInput, Profile, TermSnapshot
 from planner.sources import REVIEW_PAIR_LIMIT, fetch_reviews, fetch_snapshot, plan_review_sections
 from planner.tracing import active_trace, RunTrace, write_trace
 from planner.workflow import SCORING_VERSION, PlanningWorkflow
 from evaluations.advisor_review import advisor_review
-from evaluations.elective_profiles import elective_profiles
+from evaluations.elective_profiles import elective_profiles, student_needs_profiles
 
 TERM = "2027-spring"
 PROGRAMS = ("SEAS-CS-BS", "CC-PSYC-BA", "CC-POLS-BA")
@@ -81,36 +82,68 @@ def profile_for(index, spec):
     ))
 
 
-async def benchmark(output, *, electives=False, review_model=None):
+async def benchmark(output, *, electives=False, student_needs=False, review_model=None, prior_run=None, frozen_run=None):
     load_settings()
     baseline_model = os.getenv("PLANNER_ONE_SHOT_MODEL", "gpt-6-sol")
     judge_model = os.getenv("PLANNER_EVALUATION_MODEL") or os.getenv("PLANNER_OPENAI_MODEL") or DEFAULT_MODEL
-    catalog = CatalogDatabase(os.environ["PLANNER_CATALOG_DATABASE_URL"])
-    rows, date = await asyncio.to_thread(catalog.latest_rows, TERM)
-    if not rows:
-        raise RuntimeError("A hosted Spring 2027 catalog is required.")
-    print(f"Supabase {TERM}: {len(rows):,} Directory sections", flush=True)
-    profiles = list(elective_profiles(TERM)) if electives else [profile_for(i, case) for i, case in enumerate(CASES)]
+    profiles = (list(student_needs_profiles(TERM)) if student_needs else
+                list(elective_profiles(TERM)) if electives else [profile_for(i, case) for i, case in enumerate(CASES)])
     programs = tuple(dict.fromkeys(inputs.profile.major for inputs in profiles))
+    source_run = prior_run or frozen_run
+    frozen = json.loads(source_run.read_text()) if source_run else None
+    prior = frozen if prior_run else None
+    if prior and [case["request"] for case in prior["cases"]] != [p.model_dump(mode="json") for p in profiles]:
+        raise ValueError("The previous results must use the same benchmark profiles in the same order.")
+    if frozen:
+        rows = []
+        date = datetime.fromisoformat(frozen["cases"][0]["catalog_observed_at"])
+        row_count = frozen["metadata"]["directory_rows"]
+        print(f"Replaying frozen Supabase catalog: {row_count:,} Directory sections", flush=True)
+    else:
+        catalog = CatalogDatabase(os.environ["PLANNER_CATALOG_DATABASE_URL"])
+        rows, date = await asyncio.to_thread(catalog.latest_rows, TERM)
+        if not rows:
+            raise RuntimeError("A hosted Spring 2027 catalog is required.")
+        row_count = len(rows)
+        print(f"Supabase {TERM}: {row_count:,} Directory sections", flush=True)
 
     async def stored(term):
         return (rows, date) if term == TERM else ([], None)
 
     async with httpx.AsyncClient(timeout=12, follow_redirects=True) as client:
         output.parent.mkdir(parents=True, exist_ok=True)
-        snapshots_file = output.with_name("snapshots.json")
+        snapshots_file = (source_run or output).with_name("snapshots.json")
         if snapshots_file.exists():
             snapshots = {major: TermSnapshot.model_validate(data)
                          for major, data in json.loads(snapshots_file.read_text()).items()}
         else:
             snapshots = {}
         missing = [major for major in programs if major not in snapshots]
+        if missing and frozen:
+            raise ValueError("The source run requires frozen snapshots for each program.")
         if missing:
             loaded = await asyncio.gather(*(fetch_snapshot(client, TERM, major, POLICY_RECORDS, stored=stored)
                                             for major in missing))
             snapshots.update(zip(missing, loaded, strict=True))
             snapshots_file.write_text(json.dumps({major: s.model_dump(mode="json") for major, s in snapshots.items()}))
         workflow = PlanningWorkflow()
+        previous_plans = []
+        if prior:
+            for case, inputs in zip(prior["cases"], profiles, strict=True):
+                snapshot = snapshots[inputs.profile.major]
+                if snapshot.id != case["snapshot"]:
+                    raise ValueError("The prior results do not match the frozen catalog.")
+                by_id = {section.id: section for section in snapshot.sections}
+                sections = [by_id[item["id"]] for item in case["primary"]]
+                candidate = Candidate(id=f"prior-{case['case']}", sections=sections, credits=sum(s.credits for s in sections))
+                previous_plans.append(OneShotResult(candidate=candidate, rationale="", validation_errors=[]))
+        if frozen:
+            snapshots = {major: snapshot.model_copy(update={
+                "requirements": expand_college_science(snapshot.requirements, snapshot.sections),
+            }) for major, snapshot in snapshots.items()}
+            frozen_copy = output.with_name("snapshots.json")
+            if frozen_copy != snapshots_file and not frozen_copy.exists():
+                frozen_copy.write_text(json.dumps({major: s.model_dump(mode="json") for major, s in snapshots.items()}))
         rule_hashes = {
             major: sha256(json.dumps([r.model_dump(mode="json") for r in snapshot.requirements],
                                      sort_keys=True).encode()).hexdigest()
@@ -153,8 +186,10 @@ async def benchmark(output, *, electives=False, review_model=None):
 
         batches = await asyncio.gather(*(prepare(i, inputs) for i, inputs in enumerate(profiles)))
         instructor_sections = {}
-        for _, _, _, prepared, baseline in batches:
+        for index, (_, _, _, prepared, baseline) in enumerate(batches):
             relevant = list(baseline.candidate.sections)
+            if previous_plans:
+                relevant.extend(previous_plans[index].candidate.sections)
             if not isinstance(prepared, Blocked):
                 relevant.extend(s for candidate in prepared[1] for s in candidate.sections)
             for section in relevant:
@@ -191,9 +226,20 @@ async def benchmark(output, *, electives=False, review_model=None):
                                            focused, community_evidence(sections), primary_first=index % 2 == 0)
                 reverse = None
                 advisor = None
-                if electives:
+                prior_checks = []
+                if electives or student_needs:
                     reverse = await model_call(judge_schedules, judge_model, candidate, baseline, inputs, enriched, workflow,
                                                focused, community_evidence(sections), primary_first=index % 2 != 0)
+                if previous_plans:
+                    old = previous_plans[index]
+                    shared_sections = [*candidate.sections, *old.candidate.sections]
+                    shared_ids = {s.id for s in shared_sections}
+                    previous_reviews = [r for r in reviews if r.section_id in shared_ids]
+                    prior_checks = await asyncio.gather(*(
+                        model_call(judge_schedules, judge_model, candidate, old, inputs, enriched, workflow,
+                                   previous_reviews, community_evidence(shared_sections), primary_first=first)
+                        for first in (True, False)
+                    ))
                 if review_model and not isinstance(primary, Blocked):
                     selected, advisor = await model_call(advisor_review, review_model, primary, inputs, enriched, live_reviews)
                     if selected.id != candidate.id:
@@ -219,6 +265,7 @@ async def benchmark(output, *, electives=False, review_model=None):
                     "baseline_rationale": baseline.rationale, "judge": verdict.model_dump(mode="json"),
                     **({"judge_reversed": reverse.model_dump(mode="json")} if reverse else {}),
                     **({"advisor": advisor} if advisor else {}),
+                    **({"prior_planner": [check.model_dump(mode="json") for check in prior_checks]} if prior_checks else {}),
                     "instructor_sections_matched": len({r.section_id for r in focused}),
                     "trace_id": path.stem,
                 }
@@ -227,18 +274,20 @@ async def benchmark(output, *, electives=False, review_model=None):
 
         output.parent.mkdir(parents=True, exist_ok=True)
         metadata = {"term": TERM, "model": judge_model, "baseline_model": baseline_model, "baseline_version": ONE_SHOT_VERSION,
-                    "planner_scoring_version": SCORING_VERSION, "judge_evidence_version": "verified-coursework-v2",
+                    "planner_scoring_version": SCORING_VERSION, "judge_evidence_version": "verified-coursework-v3",
                     "baseline_effort": "medium" if baseline_model.startswith("gpt-6") else None,
                     "catalog": "Supabase planner schema",
-                    "directory_rows": len(rows), "profiles": len(profiles),
-                    "suite": "elective-profiles-v1" if electives else "shared",
+                    "directory_rows": row_count, "profiles": len(profiles),
+                    "suite": "student-needs-v1" if student_needs else "elective-profiles-v1" if electives else "shared",
+                    "prior_run": sha256(prior_run.read_bytes()).hexdigest() if prior_run else None,
                     "review_model": review_model,
                     "as_of": datetime.now(timezone.utc).isoformat(),
                     "review_pairs": len(pairs), "review_warnings": sorted(set(review_warnings))}
         previous = json.loads(output.read_text()) if output.exists() else {}
         existing = previous.get("cases", []) if all(
             previous.get("metadata", {}).get(field) == metadata[field]
-            for field in ("baseline_model", "model", "baseline_version", "planner_scoring_version", "judge_evidence_version", "suite", "review_model")
+            for field in ("baseline_model", "model", "baseline_version", "planner_scoring_version",
+                          "judge_evidence_version", "suite", "review_model", "prior_run")
         ) else []
         outcomes = {item["case"]: item for item in existing
                     if 1 <= item["case"] <= len(batches)
@@ -257,7 +306,13 @@ async def benchmark(output, *, electives=False, review_model=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(".planner/evaluation/columbia-results.json"))
-    parser.add_argument("--electives", action="store_true", help="Evaluate the held-out elective profiles in both judge orders.")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--electives", action="store_true", help="Evaluate the elective profiles in both judge orders.")
+    suite.add_argument("--student-needs", action="store_true", help="Evaluate new profiles with specific instructors and time limits.")
     parser.add_argument("--review-model", help="Also evaluate a single advisor review of validated alternatives.")
+    catalog = parser.add_mutually_exclusive_group()
+    catalog.add_argument("--prior-run", type=Path, help="Rejudge the previous Planner on this run's profiles and frozen snapshots.")
+    catalog.add_argument("--frozen-run", type=Path, help="Use a prior run's frozen catalog with a new suite of profiles.")
     args = parser.parse_args()
-    asyncio.run(benchmark(args.output, electives=args.electives, review_model=args.review_model))
+    asyncio.run(benchmark(args.output, electives=args.electives, student_needs=args.student_needs,
+                          review_model=args.review_model, prior_run=args.prior_run, frozen_run=args.frozen_run))

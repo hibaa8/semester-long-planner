@@ -1,7 +1,7 @@
 from statistics import mean
 
 from .course_load import load_guidance
-from .preference_evidence import matches_interest, same_instructor
+from .preference_evidence import interest_evidence, matches_interest, same_instructor
 from .programs import computer_science_subject, major_course_codes
 from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
@@ -30,11 +30,15 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
     suggestions = []
+    interest_option = None
     for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing), section_pool=eligible):
         code = group[0].course_id
         if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
             continue
         if code in existing or code in redundant or (cs_only and not computer_science_subject(code.split()[0])):
+            continue
+        if len(suggestions) == 3 and not any(matches_interest(section, interest)
+                                              for section in group for interest in profile.interests):
             continue
         by_id = {section.id: section for section in group}
         for section in sorted(group, key=lambda row: not any(
@@ -47,10 +51,15 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
                 continue
             candidate = Candidate(id=section.id, sections=sections, credits=sum(item.credits for item in sections))
             if not workflow.validator.errors(candidate, request, snapshot.model_copy(update={"sections": sections})):
-                suggestions.append(sections)
+                if len(suggestions) < 3:
+                    suggestions.append(sections)
+                if interest_option is None and any(matches_interest(section, interest) for interest in profile.interests):
+                    interest_option = sections
                 break
-        if len(suggestions) == 3:
+        if len(suggestions) == 3 and (interest_option or not profile.interests):
             break
+    if interest_option and interest_option not in suggestions:
+        suggestions[-1] = interest_option
     return suggestions
 
 
@@ -95,8 +104,12 @@ def addition_reason(section, inputs, snapshot, schedule):
         reasons.append("In your major’s subject area. Confirm elective credit in Stellic.")
     interest = next((item for item in inputs.profile.interests if matches_interest(section, item)), None)
     if interest:
-        evidence = "Course title" if matches_interest(section, interest) == 2 else "Catalog description"
-        reasons.append(f"{evidence} supports your interest in {interest}.")
+        evidence = interest_evidence(section, interest)
+        reasons.append({
+            "course title": f"The course title matches your interest in {interest}.",
+            "catalog topics": f"The catalog covers topics related to {interest}.",
+            "subject area": f"This course is in the subject area for {interest}.",
+        }[evidence])
     if section.enrolled is not None and section.capacity:
         reasons.append(f"Published enrollment was {section.enrolled} of {section.capacity}.")
     return " ".join(reasons) or "Fits your current timetable and credit limit."

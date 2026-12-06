@@ -38,23 +38,39 @@ INTERESTS = (
     ("research methods", "research design", "research methodology", "empirical methods", "applied statistics"),
     ("comparative politics", "comparative government", "comparative political economy", "political systems"),
     ("international politics", "international relations"),
-    ("design", "interaction design", "user interface design", "human computer interaction"),
+    ("interface design", "interaction design", "user interface design", "human computer interaction", "hci"),
     ("mental health", "psychopathology", "clinical psychology", "psychiatry", "psychological disorders"),
-    ("public health", "population health", "health policy", "epidemiology"),
+    ("public health", "population health", "global health", "community health", "epidemiology"),
+    ("health policy", "health systems", "health equity", "health care policy", "healthcare policy"),
     ("environmental justice", "climate justice", "environmental inequality"),
     ("climate policy", "climate governance", "climate change policy", "environmental policy"),
     ("urban planning", "city planning", "urban design", "urban policy"),
     ("robotics", "robot", "robots", "robotic systems", "autonomous systems"),
-    ("computer security", "cybersecurity", "cyber security", "information security", "network security"),
+    ("computer security", "cybersecurity", "cyber security", "information security", "network security", "applied cryptography"),
     ("public policy", "policy analysis", "policy evaluation", "policy design"),
     ("biomaterials", "biological materials", "biomedical materials"),
+    ("natural language processing", "nlp", "computational linguistics", "language technologies"),
+    ("migration", "migrations", "immigration", "emigration", "diaspora", "diasporas", "refugees"),
+    ("energy systems", "energy infrastructure", "energy conversion", "energy resources"),
 )
+
+RELATED_TOPICS = {
+    "linguistics": ("syntax", "phonetics", "phonology", "morphology", "sociolinguistics", "language acquisition"),
+    "natural language processing": ("speech recognition", "machine translation", "language modeling", "language models"),
+    "cognition": ("psycholinguistics", "language acquisition", "cognitive neuroscience"),
+    "urban planning": ("urban infrastructure", "land use", "housing policy", "transportation planning"),
+    "public health": ("health policy", "health systems", "health equity"),
+    "health policy": ("public health", "global health", "population health"),
+    "biomaterials": ("tissue engineering", "biocompatibility", "regenerative medicine"),
+}
+SUBJECT_TOPICS = {"LING": {"linguistics"}, "COGS": {"cognition"}, "PUBH": {"public health"},
+                  "URBS": {"urban studies"}, "HRTS": {"human rights"}}
 
 COMMON_WORDS = frozenset("the and for with this that will from are not their all which into how have has may "
                         "course courses students study studies topics introduction through including class "
                         "such also other work based about using use than over these each different both its "
                         "was been they them can what when where course lectures semester major department".split())
-INTEREST_TERMS = tuple(dict.fromkeys(term for group in INTERESTS for term in group))
+INTEREST_TERMS = tuple(dict.fromkeys(term for group in (*INTERESTS, *RELATED_TOPICS.values()) for term in group))
 
 
 def catalog_search_terms(description):
@@ -77,6 +93,9 @@ def interest_strength(title, description, topics, interest, catalog_terms=()):
     body = f" {phrase(description)} "
     if any(f" {alias} " in body or alias in catalog_terms for alias in aliases):
         return 1
+    related = RELATED_TOPICS.get(aliases[0], ())
+    if any(f" {topic} " in primary or f" {topic} " in body or topic in catalog_terms for topic in related):
+        return 1
     # For interests without a predefined synonym, match both meaningful words
     # in the catalog. Require more than a lone generic token.
     words = set(wanted.split()) - COMMON_WORDS
@@ -84,7 +103,21 @@ def interest_strength(title, description, topics, interest, catalog_terms=()):
 
 
 def matches_interest(section, interest):
-    return interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
+    strength = interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
+    return strength or int(subject_matches_interest(section, interest))
+
+
+def subject_matches_interest(section, interest):
+    wanted = phrase(interest)
+    family = next((group[0] for group in INTERESTS if wanted in group), wanted)
+    return family in SUBJECT_TOPICS.get(section.course_id.split()[0], ())
+
+
+def interest_evidence(section, interest):
+    strength = interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
+    if strength:
+        return "course title" if strength == 2 else "catalog topics"
+    return "subject area" if subject_matches_interest(section, interest) else None
 
 
 TEACHING_STYLES = (

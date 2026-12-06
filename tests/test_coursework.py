@@ -4,7 +4,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from planner.api import create_app, identity
-from planner.coursework import assess_workload, community_evidence, estimated_workload_fit
+from planner.coursework import assess_workload, community_evidence, estimated_workload_fit, published_coursework, reported_weekly_hours
 from planner.fixture import demo_snapshot
 from planner.schema import Candidate, Citation, PlanInput, ProfileSettings, Review, ReviewContext
 from planner.sources import program_rule
@@ -17,6 +17,21 @@ def profile(**fields):
 
 
 class WorkloadPreferences(unittest.TestCase):
+    def test_public_syllabus_is_tied_to_its_instructor_and_offering(self):
+        section = demo_snapshot().sections[0].model_copy(update={"course_id": "COMS W4170", "instructor": "CHILTON, LYDIA"})
+        label, details, citation = published_coursework(section)
+        self.assertIn("Spring 2025", label)
+        self.assertIn("weekly assignments", details)
+        self.assertIn("columbia.edu", citation.url)
+        self.assertIsNone(published_coursework(section.model_copy(update={"instructor": "Other Instructor"})))
+
+    def test_parse_reported_range_from_matched_review_workload(self):
+        review = Review(source=Citation(id="review", kind="review", title="Student review"), section_id="class",
+                        summary="", workload="Usually 4–6 hrs/week for assignments.")
+        self.assertEqual(reported_weekly_hours(review), (4, 6))
+        self.assertIsNone(reported_weekly_hours(review.model_copy(update={"workload": "Up to 6 hours per week."})))
+        self.assertIsNone(reported_weekly_hours(review.model_copy(update={"workload": "3 hours for each assignment."})))
+
     def test_course_levels_estimate_workload_without_displacing_a_requirement(self):
         snapshot = demo_snapshot()
         light = profile(preferred_workload="light").to_plan_input()

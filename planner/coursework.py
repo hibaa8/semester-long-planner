@@ -1,11 +1,15 @@
 """Course workload evidence from matched reviews and public discussion."""
 
+from collections import defaultdict
 import re
+from zoneinfo import ZoneInfo
 
 from .preference_evidence import same_instructor
+from .schema import Citation
 
 COURSE_LEVEL_GUIDE = "https://bulletin.columbia.edu/general-studies/courses/key-to-course-listings/"
 LEVEL_INTENSITY = (.12, .24, .38, .55, .69, .81, .88, .93, .97)
+NEW_YORK = ZoneInfo("America/New_York")
 
 CATALOG_EXPECTATIONS = (
     ("weekly problem sets", r"weekly (?:graded )?(?:problem sets|homework assignments)"),
@@ -13,6 +17,8 @@ CATALOG_EXPECTATIONS = (
     ("weekly lab work", r"weekly (?:scheduled )?(?:lab sessions|lab work|laboratory sessions|laboratory work)"),
     ("hands-on projects", r"hands[- ]on (?:design )?projects"),
     ("group project", r"(?:team|group)[- ](?:design )?projects?"),
+    ("lab reports", r"(?:lab|laboratory) reports"),
+    ("scheduled lab", r"lect\s*:\s*[\d.]+\s*\.\s*lab\s*:\s*[1-9]"),
     ("research paper", r"(?:final|original|independent|a) research paper"),
     ("research project", r"(?:semester[- ]long|final|original|independent|a) research project"),
     ("final project", r"final (?:design |course )?project"),
@@ -25,6 +31,65 @@ def catalog_expectations(description):
     """Extract explicit descriptions of course work and assessment format."""
     return [label for label, pattern in CATALOG_EXPECTATIONS
             if re.search(rf"\b{pattern}\b", description, re.I)]
+
+
+# Public instructor and department pages. Historical material documents the
+# listed offering only, and is never treated as a current workload rating.
+PUBLISHED_COURSEWORK = {
+    "COMS W3157": ("Jae Woo Lee", "Spring 2022", "https://www.cs.columbia.edu/~jae/3157/",
+                   ("programming labs", "two midterms", "final exam")),
+    "COMS W4170": ("Lydia Chilton", "Spring 2025", "https://coms4170.cs.columbia.edu/2025-spring/",
+                   ("weekly assignments", "design feedback sections", "midterm and group final projects")),
+    "COMS W4172": ("Steven Feiner", "Spring 2024", "https://graphics.cs.columbia.edu/courses/csw4172/syllabus-4172-24s.pdf",
+                   ("programming assignments", "final project")),
+    "MECE E3408": ("Sinisa Vukelic", "2025–26 syllabus booklet",
+                   "https://www.me.columbia.edu/files/seas/content/2025-2026_mechanical_engineering_courses_syllabi.docx-compressed_1_1.pdf#page=28",
+                   ("SolidWorks lab assignments", "homework")),
+    "MECE E3420": (None, None, "https://www.me.columbia.edu/academics/undergraduate/senior-design",
+                   ("team prototype design and fabrication",)),
+    "MECE E3430": (None, None, "https://www.me.columbia.edu/academics/undergraduate/senior-design",
+                   ("team prototype design and fabrication",)),
+}
+
+
+def published_coursework(section):
+    record = PUBLISHED_COURSEWORK.get(section.course_id)
+    if not record:
+        return None
+    instructor, offering, url, assignments = record
+    if instructor and not same_instructor(section.instructor, instructor):
+        return None
+    label = f"{offering} public syllabus" if offering else "Department’s published course format"
+    citation = Citation(id=f"coursework:{section.course_id}", kind="section", title=f"{section.course_id} · {label}", url=url)
+    return label, assignments, citation
+
+
+WEEKLY_HOURS = re.compile(
+    r"\b(\d{1,2}(?:\.\d+)?)\s*(?:[–—-]\s*(\d{1,2}(?:\.\d+)?)\s*)?"
+    r"(?:hours?|hrs?)\s*(?:/|per\s+|a\s+)(?:week|wk)\b", re.I,
+)
+
+
+def reported_weekly_hours(review):
+    if not review.workload:
+        return None
+    matches = list(WEEKLY_HOURS.finditer(review.workload))
+    if len(matches) != 1 or re.search(r"\b(?:up to|at least|less than|more than|maximum|minimum|peak)\b", review.workload, re.I):
+        return None
+    lo, hi = matches[0].groups()
+    low, high = float(lo), float(hi or lo)
+    return (low, high) if 0 < low <= high <= 60 else None
+
+
+def peak_weekly_class_hours(sections):
+    if not sections or any(not section.meetings for section in sections):
+        return None
+    weeks = defaultdict(float)
+    for section in sections:
+        for meeting in section.meetings:
+            week = meeting.start.astimezone(NEW_YORK).isocalendar()[:2]
+            weeks[week] += (meeting.end - meeting.start).total_seconds() / 3600
+    return max(weeks.values())
 
 COMMUNITY = {
     "COMS W3157": [
