@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { ChevronDown, Link2 } from 'lucide-react';
 
 const SERVICES = [
   { id: 'calendar', name: 'Calendar availability', note: 'Checks busy times on your primary Google Calendar before proposing a schedule.' },
@@ -52,13 +53,14 @@ export default function ConnectionsPanel({ api, enabled, services }) {
     finally { setWorking(''); }
   }
 
-  return <details className="panel">
-    <summary>Connected accounts</summary>
+  return <details className="panel connections-panel">
+    <summary><Link2 size={18} aria-hidden="true" />Connected accounts<ChevronDown size={16} aria-hidden="true" /></summary>
     {!enabled && <p className="muted">Sign in to connect Google accounts. The local test server turns Google features off.</p>}
     {SERVICES.map(s => <div className="connection" key={s.id}>
       <div><strong>{s.name}</strong><p className="muted">{s.note}</p>
         {enabled && s.id in connections &&
-          <p>{connections[s.id] ? 'Connected' : 'Not connected'}</p>}
+          <p className={`connection-status${connections[s.id] ? ' is-connected' : ''}`}>
+            {connections[s.id] ? 'Connected' : 'Not connected'}</p>}
       </div>
       <div className="connection-actions">
         {enabled && services[s.id] === false && <p className="muted">OAuth setup required on the server.</p>}

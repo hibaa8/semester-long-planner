@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { ArrowUp, CalendarDays, Clock3, Sparkles, UserRound, GitCompareArrows } from 'lucide-react';
+import '@fontsource-variable/instrument-sans';
 import Login from './components/Login.jsx';
 import { createAuthClient } from './supabaseClient.js';
 import ConnectionsPanel from './components/ConnectionsPanel.jsx';
 import AssistantMarkdown from './components/AssistantMarkdown.jsx';
 import EmailPanel, { emailSendStatus } from './components/EmailPanel.jsx';
+import { ChatPrompts, WorkspaceNav } from './components/Workspace.jsx';
+import WeeklyMeetings from './components/WeeklyMeetings.jsx';
 import './styles.css';
 
 let accessToken = null;
@@ -285,16 +289,18 @@ function Schedule({ result, calendarEnabled, onSelect, onSkip, comparable, selec
     finally { setSaving(false); }
   }
   const displayTime = new Intl.DateTimeFormat('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' });
-  return <>
-    <div className="result-heading"><h3>{repair ? 'Proposed schedule change' : selected ? 'Saved schedule' : 'Recommended schedule'}</h3>
+  return <section className="schedule-card" aria-label={repair ? 'Proposed schedule change' : selected ? 'Saved schedule' : 'Recommended schedule'}>
+    <div className="result-heading"><h3><CalendarDays size={18} aria-hidden="true" />
+      {repair ? 'Proposed schedule change' : selected ? 'Saved schedule' : 'Recommended schedule'}</h3>
       {result.demo && <span className="mode">Demo data</span>}</div>
     {result.revision_note && <p>{result.revision_note}</p>}
-    {result.major_fit_note && <p>{result.major_fit_note}</p>}
+    {result.major_fit_note && <p className="major-fit"><Sparkles size={15} aria-hidden="true" />{result.major_fit_note}</p>}
     <Metrics entries={[[ 'Courses', courseCount ], [ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', `${(score * 10).toFixed(2)} / 10` ]]} />
     <ul className="courses">{candidate.sections.map(section => {
       const meetings = [...new Set((section.meetings || []).map(m => displayTime.format(new Date(m.start))))];
       return <li key={section.id}><div><span className="course-code">{section.course_id}</span><strong>{section.title}</strong>
-        <p>{section.instructor || 'Instructor pending'}</p><p>{meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span>{section.credits} cr</span></li>;
+        <p>{section.instructor || 'Instructor pending'}</p><p className="course-meetings"><Clock3 size={13} aria-hidden="true" />
+          {meetings.join(' · ') || 'Meeting time unavailable'}</p></div><span className="course-credits">{section.credits} cr</span></li>;
     })}</ul>
     {result.load_guidance && <p className="muted">{result.load_guidance}</p>}
     <PlannerRubric key={candidate.id} result={result} selected={selected} saving={saving}
@@ -304,13 +310,13 @@ function Schedule({ result, calendarEnabled, onSelect, onSkip, comparable, selec
       <ul>{citations.map(s => <li key={s.id}>{s.url && /^https?:\/\//i.test(s.url)
         ? <a href={s.url} target="_blank" rel="noreferrer">{s.title}</a> : s.title}</li>)}</ul></details>}
     {result.warnings?.length > 0 && <details className="notes"><summary>Data notes</summary><ul>{result.warnings.map(w => <li key={w}>{w}</li>)}</ul></details>}
-    {!selected && <button className="secondary select" type="button" disabled={saving}
+    {!selected && <button className="primary select" type="button" disabled={saving}
       onClick={() => select(candidate.id)}>{saving ? 'Selecting…' : selectionLabel}</button>}
     {onSkip && <button className="text-button schedule-skip" type="button" disabled={saving} onClick={onSkip}>Skip schedule</button>}
     {comparable && <a className="comparison-link" href="#one-shot">Compare with One Shot</a>}
     {selected && !result.demo && <CalendarExport planId={result.plan_id} enabled={calendarEnabled} />}
     {notice && <p role="status">{notice}</p>}
-  </>;
+  </section>;
 }
 
 function ChatScheduleSummary({ candidate, previous, selected, isCurrent, onViewCurrent, onReview }) {
@@ -495,7 +501,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
   }
 
   return <section className="panel profile" aria-labelledby="profile-heading">
-    <div className="panel-heading"><h2 id="profile-heading">Planning profile</h2>
+    <div className="panel-heading"><h2 id="profile-heading"><UserRound size={17} aria-hidden="true" />Planning profile</h2>
       <button type="button" className="text-button" onClick={example} disabled={!loaded || !!busy}>Load example</button></div>
     <form className="profile-fields" onSubmit={submit}>
       {select('term', 'Target term', targetTerms.map(term => [term, termLabel(term)]))}
@@ -514,7 +520,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         {field('latest_end', 'Latest end (ET)', { type: 'time' })}
       </details>
       <div className="wide transcript-upload">
-        <label>Upload Transcript
+        <label>Upload transcript
           <input type="file" accept={uploadConfig.transcript_ocr ? 'application/pdf,image/*,.heic,.tif,.tiff' : 'application/pdf'} onChange={upload}
             disabled={!loaded || !!busy} aria-describedby="transcript-help" />
         </label>
@@ -552,7 +558,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
           </li>)}</ul>
         </details>}
       </div>
-      <button className="primary wide" disabled={!loaded || !!busy || pending}>{busy === 'saving' ? 'Saving…' : 'Save Profile'}</button>
+      <button className="primary wide" disabled={!loaded || !!busy || pending}>{busy === 'saving' ? 'Saving…' : 'Save profile'}</button>
       {notice && <p className="wide muted" role="status">{notice}</p>}
       {(error || loadError) && <p className="wide error" role="alert">{error || loadError}</p>}
     </form>
@@ -760,7 +766,7 @@ function EvaluationTable({ entries, openId, onOpen }) {
 }
 
 function Comparison({ plan, selected, reference, referenceError, guestMode,
-  command, onCommandUsed }) {
+  command, onCommandUsed, compareSaved, onCompareSaved }) {
   const [baseline, setBaseline] = useState(null);
   const [judgment, setJudgment] = useState(null);
   const [error, setError] = useState('');
@@ -796,7 +802,13 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   }, [command, pending]);
 
   return <section id="one-shot" className="comparison-results" aria-labelledby="comparison-heading">
-    <h2 id="comparison-heading">One Shot comparison</h2>
+    <div className="result-heading comparison-heading">
+      <h2 id="comparison-heading"><GitCompareArrows size={18} aria-hidden="true" />One Shot comparison</h2>
+      {onCompareSaved && <label className="compare-choice"><span className="visually-hidden">Schedule to compare</span>
+        <select value={compareSaved ? 'saved' : 'latest'} onChange={event => onCompareSaved(event.target.value === 'saved')}>
+          <option value="latest">Latest proposal</option><option value="saved">Current schedule</option>
+        </select></label>}
+    </div>
     <details className="notes"><summary>One Shot prompt</summary>
       {reference ? <blockquote className="comparison-prompt">{reference.prompt}</blockquote>
         : <p className="muted">{referenceError || 'Loading the One Shot prompt…'}</p>}
@@ -899,6 +911,16 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const notebookTouched = useRef(false);
   const sendingDraft = useRef(false);
   const composerInput = useRef(null);
+  const chatThread = useRef(null);
+  const latestTurn = useRef(null);
+  const lastTurn = turns.at(-1);
+
+  useEffect(() => {
+    if (page === 'chat' && chatThread.current && latestTurn.current) {
+      chatThread.current.scrollTop = latestTurn.current.offsetTop - 18;
+    }
+  }, [page, lastTurn?.id, pending]);
+  useEffect(() => { window.scrollTo(0, 0); }, [page]);
 
   async function refreshSavedPlan(signal) {
     try {
@@ -961,6 +983,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     setTurns(previous => [...previous, { id, message, previousSchedule: selectedPlan?.plan.recommended.candidate }]);
     setPending(true);
     setInput('');
+    composerInput.current?.focus({ preventScroll: true });
     try {
       if (/^\s*(?:please )?send (?:it|this (?:draft|email)|the (?:draft|email))[. !]*$/i.test(message)) {
         const data = reviewedDraft ? await approveDraft(reviewedDraft) : null;
@@ -1011,42 +1034,36 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     setTurns(previous => previous.map(turn => turn.id === id ? { ...turn, skipped } : turn));
   }
 
-  return <div className="shell">
-    <header className="topbar">
-      <h1>Semester Planner</h1>
-      <div className="topbar-actions">
-        {mode && <span className="mode">{mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}</span>}
-        <button className="secondary" type="button" disabled={pending || !turns.length}
-          onClick={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); openChat(); }}>New chat</button>
-        {onSignOut && <div className="account">
-          {accountEmail && <span className="mode account-email" title={accountEmail}>{accountEmail}</span>}
-          <button className="secondary" type="button" onClick={onSignOut}>Sign out</button>
-        </div>}
+  return <div className="workspace">
+    <a className="skip-link" href="#workspace-main">Skip to content</a>
+    <WorkspaceNav page={page} onPage={setPage} email={accountEmail} onSignOut={onSignOut} newChatDisabled={pending || !turns.length}
+      onNewChat={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); openChat(); }} />
+    <main id="workspace-main" className="workspace-main" tabIndex={-1}>
+    <header className="workspace-heading">
+      <h1>{page === 'chat' ? 'Planner chat' : page === 'schedule' ? 'Current schedule' : 'Evaluations'}</h1>
+      <div className="workspace-heading-actions">
+        {page === 'chat' && <a className="profile-jump" href="#profile-heading"><UserRound size={16} aria-hidden="true" />Profile</a>}
+        {mode && <span className={`catalog-mode catalog-mode-${mode}`}>
+          {mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}
+        </span>}
       </div>
     </header>
-    <nav className="workspace-nav" aria-label="Planner views">
-      {[['chat', 'Chat'], ['schedule', 'Current Schedule'], ['evaluations', 'Evaluations']].map(([id, label]) =>
-        <button key={id} type="button" aria-current={page === id ? 'page' : undefined} onClick={() => setPage(id)}>{label}</button>)}
-    </nav>
     {backendError && <p role="alert" className="error">{backendError}</p>}
-    <main className={`layout${page === 'chat' ? '' : ' single-view'}`}>
+    <div className={`layout${page === 'chat' ? '' : ' single-view'}`}>
       <div className="chat-workspace">
-        <div hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
-          <div className="chat-examples" role="group" aria-label="Example questions">
-            {['Plan my schedule', 'What’s my current schedule?', 'What courses can I add?', 'When does registration end?',
-              'When am I busy on Google Calendar this week?', ...(onSignOut ? ['Draft an email'] : [])].map(query => (
-              <button type="button" className="secondary" key={query} disabled={pending} onClick={() => send(query)}>{query}</button>
-            ))}
-          </div>
-          <div className="thread" aria-live="polite">
+        <div className="chat-view" hidden={page !== 'chat'}><section className="chat" aria-label="Planner chat">
+          {!!turns.length && <ChatPrompts compact send={send} pending={pending} signedIn={Boolean(onSignOut)} />}
+          <div className="thread" ref={chatThread} aria-live="polite">
             {!turns.length && <div className="empty">
+              <span className="empty-icon"><Sparkles size={29} strokeWidth={1.6} aria-hidden="true" /></span>
               <h2>Plan your semester</h2>
-              <p>Save your profile to build a schedule, or ask a question about the semester.</p>
-              {selectedPlan && <p><button type="button" className="text-button" onClick={() => setPage('schedule')}>View your current schedule</button></p>}</div>}
+              <p>Save your planning profile for course recommendations based on your major and completed classes.</p>
+              <ChatPrompts send={send} pending={pending} signedIn={Boolean(onSignOut)} />
+            </div>}
             {turns.map(turn => {
               const isCurrent = Boolean(turn.result?.plan_id && selectedPlan?.plan.plan_id === turn.result.plan_id);
               const chosen = isCurrent ? selectedPlan.plan.recommended.candidate : turn.chosenSchedule;
-              return <article className="turn" key={turn.id}>
+              return <article className="turn" key={turn.id} ref={turn.id === lastTurn?.id ? latestTurn : null}>
               <div className="user-message">{turn.message}</div>
               <div className="answer">
                 {turn.error && <p role="alert" className="error">{turn.error}</p>}
@@ -1100,31 +1117,30 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
             })}
           </div>
           <form className="composer" onSubmit={event => { event.preventDefault(); send(input); }}>
-            <input ref={composerInput} aria-label="Message" placeholder="Ask the semester planner…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
-            <button className="primary" disabled={pending || !input.trim()}>Send</button>
+            <input ref={composerInput} aria-label="Message" placeholder="Ask about your semester…" value={input} onChange={event => setInput(event.target.value)} maxLength={4000}/>
+            <button className="primary" disabled={pending || !input.trim()}>Send <ArrowUp size={17} aria-hidden="true" /></button>
           </form>
         </section>
-        {hasTwoPlans && <div className="compare-choice"><label htmlFor="compare-plan">Compare</label>
-          <select id="compare-plan" value={compareSaved ? 'saved' : 'latest'} onChange={event => setCompareSaved(event.target.value === 'saved')}>
-            <option value="latest">Latest proposal</option><option value="saved">Current Schedule</option>
-          </select></div>}
         <Comparison key={comparisonPlan ? `${comparisonPlan.plan_id}:${comparisonPlan.recommended.candidate.id}` : 'empty'}
           plan={comparisonPlan} selected={!!saved && comparisonPlan?.plan_id === saved.plan_id}
+          compareSaved={compareSaved} onCompareSaved={hasTwoPlans ? setCompareSaved : undefined}
           command={comparisonCommand} onCommandUsed={() => setComparisonCommand(null)}
           reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} /></div>
-        {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-labelledby="current-schedule-heading">
-          <h2 id="current-schedule-heading">Current Schedule</h2>
-          {selectedPlan?.term && <p className="muted">{termLabel(selectedPlan.term)}</p>}
-          <div className="suggestions">
+        {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-label="Saved course schedule">
+          <div className="schedule-toolbar">
+            {selectedPlan?.term && <span className="schedule-term">{termLabel(selectedPlan.term)}</span>}
             {selectedPlan && <button type="button" className="secondary" onClick={() => { openChat('What requirements does my saved schedule cover?'); }}>Ask about this schedule</button>}
             <button type="button" className="secondary" disabled={pending} onClick={() => { openChat(); send('Generate a new schedule', { fresh: true }); }}>Generate a new schedule</button>
           </div>
         {savedPlanError && <p role="alert" className="error">{savedPlanError}{' '}
           <button type="button" className="text-button" onClick={() => refreshSavedPlan()}>Retry</button>
         </p>}
-        {!selectedPlan && !savedPlanError && <p className="muted">Select a generated schedule to save it here.</p>}
+        {!selectedPlan && !savedPlanError && <div className="schedule-empty">
+          <CalendarDays size={28} aria-hidden="true" /><h2>No schedule selected</h2><p>Select a proposal in chat to see it here.</p>
+        </div>}
+        {selectedPlan && <WeeklyMeetings sections={selectedPlan.plan.recommended.candidate.sections} />}
         {selectedPlan?.calendar_cleanup && <CalendarCleanup key={selectedPlan.plan.plan_id} plan={selectedPlan} onUpdate={setSelectedPlan} />}
-        {selectedPlan && <div className="comparison-results">
+        {selectedPlan && <div className="saved-schedules">
           <Schedule key={selectedPlan.plan.plan_id} result={selectedPlan.plan}
             selected revision={selectedPlan.revision} allowReplacement={!selectedPlan.pending_repair}
             calendarEnabled={calendarEnabled} onSelect={applySelection} onRefresh={refreshSavedPlan} />
@@ -1143,6 +1159,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         <Profile pending={pending} mode={mode} planningTerms={planningTerms} uploadConfig={uploadConfig} />
         <ConnectionsPanel api={api} enabled={Boolean(onSignOut)} services={googleServices} />
       </aside>
+    </div>
     </main>
   </div>;
 }

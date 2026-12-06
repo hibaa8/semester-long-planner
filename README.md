@@ -19,7 +19,7 @@ Start the demo with bundled sample course data and local chat routing. The demo 
 .venv/bin/python -m planner.webdev
 ```
 
-Open [http://localhost:8000](http://localhost:8000). Click **Load example**, click **Save Profile**, then send **Plan my schedule**. Expand **View trace** beneath the result to see which stages ran, what evidence they used, and why the planner selected the schedule. JSON traces are also saved under `traces/`.
+Open [http://localhost:8000](http://localhost:8000). Click **Load example**, click **Save profile**, then send **Plan my schedule**. Expand **View trace** beneath the result to see which stages ran, what evidence they used, and why the planner selected the schedule. JSON traces are also saved under `traces/`. Select a proposal to see its weekly meetings under **Current schedule**.
 
 Keep the terminal open while testing. Press **Ctrl+C** to stop the server. Pass `--port 8001` if port 8000 is in use. Rebuild the frontend after editing it, then refresh the browser.
 
@@ -35,7 +35,7 @@ Stop the demo server first if it’s using the same port. Try **“Plan my sched
 
 Verified Spring 2027 planning covers **Computer Science** in Columbia Engineering, Columbia College, and General Studies, **Earth and Environmental Engineering** in Columbia Engineering, and **Psychology** and **Political Science** in Columbia College and General Studies. Choose your school as well as your major in the profile. The planner combines the corresponding Bulletin rules with sections for the requested term. Other programs need a verified ruleset, and other terms need both section data and verified instructional dates. See the [planner guide](docs/planner-system.md) for the sources and coverage limits.
 
-Scroll below chat to see the **One Shot prompt**. Once you have a planner schedule and OpenAI is configured, click **One Shot**, then **Evaluate** to see both schedules, rubric scores, and the winner. The shared benchmark below reads the published synthetic evaluation report when the page loads.
+Scroll below chat to see the **One Shot prompt**. Once you have a planner schedule and OpenAI is configured, click **One Shot**, then **Evaluate** to see both schedules, rubric scores, and the winner. The **Evaluations** tab shows the published benchmark and synthetic student cases.
 
 The [ten-student workload evaluation](docs/workload-evaluation.md) reports hard validation, workload evidence coverage, both A/B judge orders, and guest-state stress testing.
 

@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { ArrowRight, CalendarDays, MessagesSquare, SlidersHorizontal } from 'lucide-react';
+import { Brand } from './Workspace.jsx';
 
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
 // Illustration only: rows are hours from 9 AM, so start 1.5 means 10:30 AM.
@@ -24,7 +26,9 @@ function WeekPreview() {
     top: `${(start / HOURS) * 100}%`,
     height: `${(length / HOURS) * 100}%`,
   });
-  return <figure className="week-preview">
+  return <figure className="week-preview" aria-label="Example weekly schedule with classes and busy time">
+    <div className="week-preview-heading"><CalendarDays size={19} aria-hidden="true" />
+      <strong>Weekly schedule</strong><span>Example</span></div>
     <div className="week-preview-grid" aria-hidden="true">
       <span />
       {DAYS.map(day => <span key={day} className="week-preview-day">{day}</span>)}
@@ -41,7 +45,6 @@ function WeekPreview() {
           </div>)}
       </div>)}
     </div>
-    <figcaption>Classes are placed around the times your calendar shows you’re busy.</figcaption>
   </figure>;
 }
 
@@ -67,22 +70,21 @@ export default function Login({ client, ready, startupError }) {
   const message = startupError || error;
   const signInButton = <button className="primary landing-cta" type="button" onClick={signIn} disabled={!ready || busy}>
     {busy ? 'Opening Google…' : ready ? 'Sign in with Google' : 'Loading…'}
+    <ArrowRight size={18} aria-hidden="true" />
   </button>;
 
   return <div className="landing">
     <header className="landing-bar">
-      <span className="landing-name">Semester Planner</span>
+      <Brand />
       <span className="landing-term">Spring 2027 planning is open</span>
     </header>
 
     <main>
       <section className="landing-hero">
         <div className="landing-copy">
-          <h1>Build a Columbia schedule that fits your degree and your week.</h1>
+          <h1>Plan your Columbia semester.</h1>
           <p className="landing-lede">
-            Tell the planner your major, the courses you’ve finished and what you’re interested in.
-            It checks the course catalog and prerequisites, works around the times you’re busy,
-            and explains why it picked each class.
+            Find courses that advance your major and fit your week. The planner checks the Columbia catalog, prerequisites, and your availability.
           </p>
           {signInButton}
           <p className="landing-note">
@@ -95,20 +97,23 @@ export default function Login({ client, ready, startupError }) {
 
       <section className="landing-section" aria-labelledby="how-it-works">
         <h2 id="how-it-works">How it works</h2>
-        <ol className="landing-steps">
+        <ul className="landing-steps">
           <li>
+            <SlidersHorizontal size={22} aria-hidden="true" />
             <h3>Save your planning profile</h3>
             <p>Add your school, major, year and completed courses, or upload your transcript and let the planner read it.</p>
           </li>
           <li>
+            <CalendarDays size={22} aria-hidden="true" />
             <h3>Get a checked schedule</h3>
             <p>Every option is checked for prerequisites, credit limits and time conflicts, with professor reviews from CULPA alongside.</p>
           </li>
           <li>
+            <MessagesSquare size={22} aria-hidden="true" />
             <h3>Keep it on track</h3>
             <p>Ask about deadlines, swap a class or try another option in chat. You can open the reasoning behind any answer.</p>
           </li>
-        </ol>
+        </ul>
       </section>
 
       <section className="landing-section landing-split">
