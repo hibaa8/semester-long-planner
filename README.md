@@ -52,6 +52,8 @@ In the planning profile, **Preferred workload** sets a target for the mix of dem
 
 ## Architecture
 
+See the [full system diagram](docs/full-system-diagram.md) for the deployed request paths, data stores, external services, approvals, and local demo variant.
+
 ```mermaid
 flowchart TD
     Chat["Student message in React chat"] --> Triage["FastAPI · Triage and preference intake"]
