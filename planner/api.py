@@ -44,6 +44,7 @@ from .comparison import ONE_SHOT_PROMPT, ONE_SHOT_VERSION, community_evidence, g
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
+from .policy_retrieval import SCHOOLS, policy_query, policy_response, schools_in
 from .schema import (
     Blocked, CalendarExportApproval, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
     ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
@@ -1326,8 +1327,10 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 and (CALENDAR_EXPORT.search(query) or removing_calendar))
         calendar_week_requested = bool(inputs is None and CALENDAR_THIS_WEEK.fullmatch(query))
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
+        policy_lookup = (policy_query(body.message, conversation.last_policy)
+                         if inputs is None and not (drafting_requested or export_requested or compound_drop) else None)
         registration_requested = bool(inputs is None and not (drafting_requested or export_requested)
-                                      and not (new_schedule or suggesting_courses) and REGISTRATION_QUESTION.search(query))
+                                      and not (new_schedule or suggesting_courses or policy_lookup) and REGISTRATION_QUESTION.search(query))
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
         teaching_question = bool(inputs is None and INSTRUCTOR_QUESTION.search(query))
         instructor_opinion = bool(inputs is None and (INSTRUCTOR_OPINION.search(query) or course_instructor_question))
@@ -1348,7 +1351,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses
-                       or calendar_week_requested or connection_question or follow_up_question)
+                       or calendar_week_requested or connection_question or follow_up_question or policy_lookup)
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
@@ -1402,7 +1405,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     intent = await ChatRouter(model="").classify(query, snapshot, conversation.draft,
                                                                  has_selected_plan=recent is not None)
             if intent.action != "unsupported":
-                if new_schedule:
+                if policy_lookup:
+                    intent = intent.model_copy(update={"action": "research"})
+                elif new_schedule:
                     intent = intent.model_copy(update={"action": "planning", "policy_ids": []})
                 elif personal_items and not registration_requested:
                     intent = intent.model_copy(update={"action": "semester"})
@@ -1432,7 +1437,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
                         and (updates or another or diversify) and requested in (None, recent.inputs.term)
                         and not new_schedule)
-        if suggesting_courses and not drafting_requested and intent and intent.action != "unsupported":
+        if policy_lookup and intent and intent.action != "unsupported":
+            saved = await read_profile(user) if not policy_lookup.schools or not policy_lookup.term else None
+            profile = recent.inputs if recent else conversation.profile
+            schools = policy_lookup.schools or (schools_in(saved.school) if saved else ())
+            if not schools and profile and (school := profile.profile.major.split("-", 1)[0]) in SCHOOLS:
+                schools = (school,)
+            term = policy_lookup.term or (saved.term if saved else profile.term if profile else None)
+            policy_lookup = policy_lookup.model_copy(update={"schools": schools, "term": term})
+            with span("agent", "Academic Research Agent"):
+                outcome = policy_response(policy_lookup)
+        elif suggesting_courses and not drafting_requested and intent and intent.action != "unsupported":
             with span("agent", "Course Assistant") as details:
                 outcome = await suggest_courses(user, query)
                 details["summary"] = outcome.message
@@ -1880,6 +1895,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 conversation.last_course = next(iter(codes))
             elif isinstance(outcome, ScheduleResult) and not revision:
                 conversation.last_course = None
+            conversation.last_policy = policy_lookup if intent and intent.action != "unsupported" else None
             conversation.revision += 1
             store.put("conversations", user, conversation_id, conversation)
             response = ChatResult(conversation_id=conversation_id, message_id=body.client_message_id, result=outcome, follow_up=follow_up)

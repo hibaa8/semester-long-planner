@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import Field, TypeAdapter
 
 from .comparison import OneShotResult
+from .policy_retrieval import PolicyQuery
 from .schema import (
     ChatInput, ChatResult, EmailContext, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleResult, Selection,
     SemesterUpdate, StrictModel, TermSnapshot,
@@ -48,6 +49,7 @@ class Conversation(StrictModel):
     awaiting_review_course: bool = False
     last_drop: EmailContext | None = None
     last_course: str | None = None
+    last_policy: PolicyQuery | None = None
 
 
 class SQLiteStore:

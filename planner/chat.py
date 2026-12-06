@@ -12,6 +12,7 @@ from pydantic import Field
 
 from .config import DEFAULT_MODEL
 from .course_load import count_courses
+from .coursework import peak_weekly_class_hours, published_coursework, reported_weekly_hours
 from .programs import PROGRAM_URLS
 from .tracing import span
 from .schema import (Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
@@ -120,7 +121,8 @@ def term_value(match):
 
 
 def course_codes(text):
-    return list(dict.fromkeys(f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(text.upper())))
+    without_terms = TERM.sub(" ", text)
+    return list(dict.fromkeys(f"{match[1]} {match[2]}{match[3]}" for match in COURSE.finditer(without_terms.upper())))
 
 
 def normalized_course_title(text):
@@ -359,13 +361,38 @@ class CourseAssistant:
             if "why " in query:
                 return Message(message="\n".join(recommendation.rationale), citations=recommendation.citations)
             if "workload" in query or "hardest" in query or "demanding" in query:
-                evidence = [f"{section.course_id} · {review.summary}"
-                            for section in candidate.sections for group in recommendation.instructor_context
-                            if group.section_id == section.id for review in group.reviews if review.heavy or review.workload]
-                return Message(message=f"{candidate.credits:g} credits. " + (
-                    "Student-reported workload (experiences vary)\n" + "\n".join(evidence[:8]) if evidence else
-                    "There is too little matched review evidence to rank these classes by workload."
-                ), citations=recommendation.citations)
+                lines = [f"{candidate.credits:g} credits."]
+                if hours := peak_weekly_class_hours(candidate.sections):
+                    lines.append(f"The busiest published week has {hours:g} scheduled class hours, plus coursework outside class.")
+                context = {group.section_id: group.reviews for group in recommendation.instructor_context}
+                citations = {}
+                reviewed = 0
+                for section in candidate.sections:
+                    reviews = [review for review in context.get(section.id, ()) if review.heavy is not None or review.workload]
+                    if reviews:
+                        reviewed += 1
+                        citations.setdefault(reviews[0].source.id, reviews[0].source)
+                        ranges = [hours for review in reviews if (hours := reported_weekly_hours(review))]
+                        if ranges:
+                            low, high = min(r[0] for r in ranges), max(r[1] for r in ranges)
+                            time_range = f"{low:g}–{high:g}" if low != high else f"{low:g}"
+                            lines.append(f"{section.course_id} · {len(ranges)} matched reviews report {time_range} hours per week. Reports may count class time differently.")
+                        else:
+                            heavy = sum(review.heavy is True for review in reviews)
+                            lighter = sum(review.heavy is False for review in reviews)
+                            signal = ("mixed workload reports" if heavy and lighter else "reports of heavy workload" if heavy
+                                      else "reports of lighter workload" if lighter else "no comparable weekly hours")
+                            lines.append(f"{section.course_id} · {len(reviews)} matched reviews, {signal}.")
+                    if published := published_coursework(section):
+                        label, assignments, source = published
+                        citations[source.id] = source
+                        lines.append(f"{section.course_id} · {label} describes {', '.join(assignments)}.")
+                    elif section.catalog_expectations:
+                        citations.setdefault(section.source.id, section.source)
+                        lines.append(f"{section.course_id} · Bulletin describes {', '.join(section.catalog_expectations)}.")
+                if reviewed < count_courses(candidate.sections):
+                    lines.append("Matched student reports cover only part of this schedule, so a full workload ranking is uncertain.")
+                return Message(message="\n\n".join(lines), citations=list(citations.values()))
             if "who teaches" in query:
                 matched = mentioned_courses(message, candidate.sections)
                 if not matched and course_codes(message):
