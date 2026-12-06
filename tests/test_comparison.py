@@ -294,7 +294,8 @@ class ComparisonTests(TestCase):
             self.assertEqual(set(judge["schedules"]), {"A", "B"})
             self.assertEqual(judge["profile"]["goals"], ["Software systems"])
             for schedule in judge["schedules"].values():
-                self.assertEqual(set(schedule), {"sections", "credits", "validation_errors", "instructor_evidence"})
+                self.assertEqual(set(schedule), {"sections", "credits", "validation_errors", "instructor_evidence",
+                                                 "verified_requirement_matches"})
             history = self.client.get("/v1/comparison/history")
             self.assertEqual(history.headers["cache-control"], "private, no-store")
             self.assertEqual(history.json()[0]["judgment"], data)

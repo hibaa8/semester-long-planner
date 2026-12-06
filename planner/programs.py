@@ -37,6 +37,8 @@ CORE_PREREQUISITES = {
     "COCI CC1101": ("HUMA CC1001", "HUMA CC1002"),
     "COCI CC1102": ("HUMA CC1001", "HUMA CC1002", "COCI CC1101"),
 }
+CC_CORE_SEQUENCE = {1: ("literature-humanities", "university-writing", "frontiers-of-science"),
+                    2: ("contemporary-civilization",)}
 POLITICAL_INTRO = "UN2000 UN2101 UN2201 UN2501 UN2601"
 POLITICAL_METHODS = "UN3220 UN3289 UN3704 UN3706 UN3720 UN3768 GU4710 GU4712 GU4716 GU4720 GU4722 GU4724 GU4726 GU4762 GU4764 GU4792"
 PSYCHOLOGY_SPECIAL_ELECTIVE = "https://psychology.columbia.edu/content/special-elective"
@@ -245,6 +247,16 @@ SEAS_CS_SEQUENCE = {
 
 
 def sequence_courses(profile, rules, term=None):
+    year, major = profile.year, profile.major
+    major_sequence = major_sequence_courses(profile, rules, term)
+    if not major.startswith("CC-"):
+        return major_sequence
+    core_sequence = {code for start, requirements in CC_CORE_SEQUENCE.items() if start <= year
+                     for group in requirements for code in CORE_COURSES[group][1]}
+    return major_sequence | core_sequence
+
+
+def major_sequence_courses(profile, rules, term):
     year, major = profile.year, profile.major
     if major.endswith(("-CS-BS", "-CS-BA")):
         courses = set().union(*(courses for start, courses in SEAS_CS_SEQUENCE.items() if start <= year))

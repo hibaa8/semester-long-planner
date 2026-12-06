@@ -363,6 +363,9 @@ function termLabel(value) {
   return `${seasonNames[season] || season} ${year}`;
 }
 
+const IMAGE_LIMIT = 12 * 1024 * 1024;
+const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,.png,.jpeg,.jpg,.webp';
+
 function Profile({ pending, mode, planningTerms, uploadConfig }) {
   const [form, setForm] = useState(defaults);
   const [courses, setCourses] = useState([]);
@@ -425,27 +428,49 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
     if (!file) return;
     setError('');
     setNotice('');
-    if (file.size > uploadConfig.transcript_limit) {
-      setError(`Upload one transcript up to ${uploadConfig.transcript_ocr ? 12 : 4} MB.`);
+    const browserImage = /^(image\/png|image\/jpeg|image\/webp)$/.test(file.type) || /\.(png|jpe?g|webp)$/i.test(file.name);
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    const limit = browserImage ? IMAGE_LIMIT : uploadConfig.transcript_limit;
+    if (file.size > limit) {
+      setError(`Upload one ${browserImage ? 'image' : 'transcript'} up to ${browserImage || uploadConfig.transcript_ocr ? 12 : 4} MB.`);
+      return;
+    }
+    if (!isPdf && !browserImage && !uploadConfig.transcript_ocr) {
+      setError('Choose a PDF, PNG, JPEG, or WebP file.');
       return;
     }
     const controller = new AbortController();
     activeUpload.current = controller;
-    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
     let timedOut = false;
     const timeout = window.setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, isPdf ? 55000 : 40000);
+    }, isPdf || browserImage ? 55000 : 40000);
     setBusy('uploading');
     setReadingFile(file.name);
     try {
-      const { data } = await api('/v1/transcripts/extract', file, { raw: true, signal: controller.signal });
+      let text;
+      if (browserImage) {
+        const { readTranscriptImage } = await import('./transcriptImage.js');
+        text = (await readTranscriptImage(file, controller.signal)).trim();
+      }
+      if (browserImage && !text) {
+        setError('No course codes detected. Try a sharper screenshot of the course rows.');
+        return;
+      }
+      const { data } = await api(browserImage ? '/v1/transcripts/extract-image-text' : '/v1/transcripts/extract',
+        browserImage ? new TextEncoder().encode(text) : file, { raw: true, signal: controller.signal });
       if (!data.courses.length) {
         setError('No course codes found. Try a clearer image or a PDF with selectable text.');
         return;
       }
-      setCourses(data.courses.map(course => ({ ...course, selected: course.status === 'completed' })));
+      const detected = data.courses.map(course => ({ ...course, selected: course.status === 'completed' }));
+      setCourses(previous => {
+        if (!browserImage) return detected;
+        const key = course => course.code.toUpperCase().replace(/\s+/g, '');
+        const existing = new Set(previous.map(key));
+        return [...previous, ...detected.filter(course => !existing.has(key(course)))];
+      });
       setFilename(file.name);
       setNotice(data.warning || 'Review the detected courses, then save your profile.');
     } catch (err) {
@@ -525,11 +550,11 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       </details>
       <div className="wide transcript-upload">
         <label>Upload transcript
-          <input type="file" accept={uploadConfig.transcript_ocr ? 'application/pdf,image/*,.heic,.tif,.tiff' : 'application/pdf'} onChange={upload}
+          <input type="file" accept={`application/pdf,${IMAGE_ACCEPT}${uploadConfig.transcript_ocr ? ',.heic,.tif,.tiff' : ''}`} onChange={upload}
             disabled={!loaded || !!busy} aria-describedby="transcript-help" />
         </label>
-        <p className="muted" id="transcript-help">{uploadConfig.transcript_ocr
-          ? 'One PDF or image, up to 12 MB.' : 'One PDF with selectable text, up to 4 MB.'}</p>
+        <p className="muted" id="transcript-help">{uploadConfig.transcript_ocr ? 'PDF up to 12 MB.' : 'PDF with selectable text up to 4 MB.'}{' '}
+          PNG, JPEG, or WebP up to 12 MB. Images are read in your browser.</p>
         <details className="notes">
           <summary>Enter completed course codes manually</summary>
           <label>Course codes, separated by commas
@@ -538,7 +563,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
           </label>
         </details>
         {busy === 'uploading' && <div className="transcript-progress">
-          <p role="status" className="muted">Reading {readingFile} locally. Images and scanned PDFs take longer.</p>
+          <p role="status" className="muted">Reading {readingFile}. Images and scans can take a little longer.</p>
           <button className="text-button" type="button" onClick={() => activeUpload.current?.abort()}>Cancel upload</button>
         </div>}
         {courses.length > 0 && <details className="notes transcript-review" open={!!filename}>
@@ -724,6 +749,10 @@ function Benchmark({ entries, metadata, error }) {
         </tr>)}</tbody>
       </table>
       {ties > 0 && <p className="muted">{ties} {ties === 1 ? 'tie' : 'ties'}</p>}
+      {metadata?.schedule_overlap && <p className="muted">
+        Identical course lists in {metadata.schedule_overlap.identical_course_lists}/{total} cases ·{' '}
+        Identical sections in {metadata.schedule_overlap.identical_section_lists}/{total} cases
+      </p>}
     </> : <p className="muted">{error || (metadata ? 'The benchmark is unavailable.' : 'Loading benchmark…')}</p>}
   </section>;
 }
@@ -778,6 +807,9 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   const [error, setError] = useState('');
   const [traces, setTraces] = useState({});
   const [pending, setPending] = useState(null);
+  const plannerCourses = new Set(plan?.recommended.candidate.sections.filter(section => section.credits).map(section => section.course_id));
+  const baselineCourses = new Set(baseline?.candidate.sections.filter(section => section.credits).map(section => section.course_id));
+  const sharedCourses = [...baselineCourses].filter(code => plannerCourses.has(code)).length;
 
   async function run(action) {
     setPending(action);
@@ -833,6 +865,11 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
       Retry for a new proposal, or evaluate this attempt as a failed baseline.
     </p>}
     {baseline && plan ? <>
+      {baselineCourses.size > 0 && <p className="muted">
+        {sharedCourses === plannerCourses.size && sharedCourses === baselineCourses.size
+          ? 'Both schedules contain the same courses. Compare section times and instructors below.'
+          : `${sharedCourses} shared ${sharedCourses === 1 ? 'course' : 'courses'} between the two schedules.`}
+      </p>}
       <div className="comparison-grid schedule-comparison">
         <ScheduleTable title={selected ? 'Selected planner schedule' : 'Recommended planner schedule'}
           candidate={plan.recommended.candidate} errors={judgment?.primary.validation_errors} />

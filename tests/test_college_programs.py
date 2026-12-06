@@ -3,13 +3,36 @@ import unittest
 from planner.comparison import judge_payload
 from planner.fixture import demo_snapshot
 from planner.programs import (COLLEGE_PROGRAMS, college_rules, environmental_engineering_rules, gs_core_rules,
-                              mechanical_engineering_rules, needs_college_seminar_permission)
+                              college_core_rules, mechanical_engineering_rules, needs_college_seminar_permission)
 from planner.schema import Candidate, ProfileSettings
 from planner.sources import course_code, elective_rules, meetings_for, program_rule
 from planner.workflow import PlanningWorkflow, requirement_assignment
 
 
 class CollegePrograms(unittest.TestCase):
+    def test_college_plan_preserves_due_core_and_finds_a_subject_matched_elective(self):
+        snapshot = demo_snapshot()
+        offerings = [
+            ("POLS UN2000", "American Politics", 4), ("POLS UN2601", "International Politics", 4),
+            ("HUMA CC1002", "Literature Humanities II", 4),
+            *( (f"AHIS UN{2000 + i}", "Art History", 3) for i in range(14) ),
+            ("SOCI UN3900", "Comparative Government", 3),
+        ]
+        sections = [snapshot.sections[0].model_copy(update={
+            "id": code, "course_id": code, "title": title, "credits": credits,
+            "meetings": meetings_for([f"{('M', 'T', 'W', 'Th', 'F')[i % 5]} {8 + i // 5}:00am - {8 + i // 5}:50am"], snapshot.term),
+        }) for i, (code, title, credits) in enumerate(offerings)]
+        snapshot = snapshot.model_copy(update={"major": "CC-POLS-BA", "sections": sections, "demo": False, "reviews": [],
+                                               "requirements": [*college_rules("CC-POLS-BA", sections), *college_core_rules()]})
+        request = ProfileSettings(school="Columbia College", major="Political Science", term=snapshot.term,
+                                  graduation_term="2030-spring", year=1, max_credits=15,
+                                  completed_course_codes=["HUMA CC1001"], interests=["comparative politics"]).to_plan_input()
+        request.profile.course_count = 4
+        workflow = PlanningWorkflow()
+        candidate = workflow.run(request, snapshot).recommended.candidate
+        self.assertEqual({s.course_id for s in candidate.sections}, {course for course, _, _ in [*offerings[:3], offerings[-1]]})
+        self.assertEqual(workflow.validator.errors(candidate, request, snapshot), [])
+
     def test_political_science_has_current_introductions_and_major_specific_evidence(self):
         profile = ProfileSettings(
             school="Columbia College", major="Political Science", term="2027-spring",

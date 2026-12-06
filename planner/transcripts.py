@@ -157,7 +157,7 @@ def import_transcript(data: bytes, *, allow_ocr: bool = True) -> TranscriptImpor
         if any(not page.strip() for page in pages) or not courses:
             if not allow_ocr:
                 if not courses:
-                    raise TranscriptError("Upload a PDF with selectable text. Scan recognition is available in the local planner.")
+                    raise TranscriptError("Upload a PDF with selectable text or a screenshot of the course rows.")
                 return TranscriptImport(method="pdf_text", courses=courses,
                                         warning="Only pages with selectable text were read. Review the detected courses.")
             try:
@@ -170,7 +170,7 @@ def import_transcript(data: bytes, *, allow_ocr: bool = True) -> TranscriptImpor
             return TranscriptImport(method="pdf_ocr", courses=parse_course_rows(text + "\n" + scanned))
         return TranscriptImport(method="pdf_text", courses=courses)
     if not allow_ocr:
-        raise TranscriptError("Upload a PDF with selectable text. Image recognition is available in the local planner.")
+        raise TranscriptError("Upload images through the transcript picker so the browser can read them.")
     formats = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpg"), (b"II*\x00", "tif"),
                (b"MM\x00*", "tif"), (b"BM", "bmp"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
     suffix = next((kind for magic, kind in formats if data.startswith(magic)), None)

@@ -23,6 +23,19 @@ def mean_grade(rows, side):
     return (total / len(rows)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def schedule_overlap(rows):
+    course_matches = section_matches = 0
+    overlap = []
+    for row in rows:
+        planner, one_shot = (row[key] for key in ("primary", "baseline"))
+        a, b = ({section["course"] for section in sections if section["credits"]} for sections in (planner, one_shot))
+        course_matches += bool(a and a == b)
+        section_matches += bool(planner and {s["id"] for s in planner} == {s["id"] for s in one_shot})
+        overlap.append(len(a & b) / len(a | b) if a or b else 0)
+    return {"identical_course_lists": course_matches, "identical_section_lists": section_matches,
+            "mean_course_overlap": round(sum(overlap) / len(rows), 3)}
+
+
 def result_label(row):
     return {"primary": "Planner", "one_shot": "One Shot", "tie": "Tie", "neither": "Neither"}[row["judge"]["winner"]]
 
@@ -52,6 +65,7 @@ def render(data, first_pass=None):
     if len(rows) != 20:
         raise ValueError("The public report requires all 20 comparisons.")
     both_valid = [row for row in rows if passed(row, "primary") and passed(row, "one_shot")]
+    overlap = schedule_overlap(rows)
     wins = Counter(result_label(row) for row in rows)
     both_win = Counter(result_label(row) for row in both_valid)
     baseline_model = metadata.get("baseline_model", metadata["model"])
@@ -75,6 +89,9 @@ def render(data, first_pass=None):
     lines.extend([
         "",
         f"Ties: {wins['Tie']}. Cases where neither schedule passed: {wins['Neither']}.",
+        f"Identical course lists: {overlap['identical_course_lists']}/{len(rows)}. Identical sections: "
+        f"{overlap['identical_section_lists']}/{len(rows)}. Mean course overlap (shared courses divided by the union): "
+        f"{overlap['mean_course_overlap']:.0%}.",
         "",
         "| Major | Planner passes | One Shot passes |",
         "|---|---:|---:|",
@@ -201,7 +218,7 @@ def shared_cases(data):
         cases.append({"case": row["case"], "school": schools[school], "major": majors[major], "year": profile["year"],
                       "course_count": profile["course_count"], "preferences": preferences,
                       "judgment": row["judge"], **courses})
-    return {"metadata": data["metadata"], "cases": cases}
+    return {"metadata": {**data["metadata"], "schedule_overlap": schedule_overlap(data["cases"])}, "cases": cases}
 
 
 if __name__ == "__main__":

@@ -36,7 +36,7 @@ Gmail consent and a successful token refresh can both work while the Gmail API i
 
 After deployment, open `/health` and check that it reports `live_catalog: true`. The app URL should open directly to the planner in guest mode. Save a profile, ask for a plan, and refresh to confirm the saved profile remains available. A separate browser session should start with a blank profile.
 
-The hosted app persists traces in Supabase. Local trace files are available through the localhost runner. Vercel Hobby accepts request bodies up to 4.5 MB, so the hosted transcript control accepts PDFs with selectable text up to 4 MB. The localhost runner supports the larger file limit and OCR for images and scans. [Vercel function limits](https://vercel.com/docs/functions/limitations)
+The hosted app persists traces in Supabase. Local trace files are available through the localhost runner. The hosted transcript control accepts PDFs with selectable text up to 4 MB. PNG, JPEG, and WebP images up to 12 MB are read in the browser using OCR assets served with the app. Only recognized course rows are submitted for parsing, and the student reviews them before saving. The localhost runner can also read scanned PDFs when native OCR is installed.
 
 
 ## Run the release evaluations

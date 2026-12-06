@@ -31,8 +31,11 @@ def phrase(text):
 INTERESTS = (
     ("ai", "artificial intelligence"),
     ("ml", "machine learning"),
-    ("cognition", "cognitive psychology", "cognitive science", "cognitive processes"),
-    ("neuroscience", "neurobiology", "psychobiology"),
+    ("cognition", "cognitive psychology", "cognitive science", "cognitive processes", "cognitive development"),
+    ("neuroscience", "neurobiology", "psychobiology", "neural systems", "nervous system"),
+    ("developmental psychology", "child development", "cognitive development", "childhood development"),
+    ("research methods", "research design", "research methodology", "empirical methods", "applied statistics"),
+    ("comparative politics", "comparative government", "comparative political economy", "political systems"),
     ("international politics", "international relations"),
     ("design", "interaction design", "user interface design", "human computer interaction"),
 )

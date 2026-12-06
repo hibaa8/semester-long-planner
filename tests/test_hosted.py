@@ -53,11 +53,29 @@ class HostedPlanner(unittest.TestCase):
                 self.assertFalse(config["transcript_ocr"])
                 self.assertEqual(config["supabase_key"], "sb_publishable_test")
                 self.assertEqual(client.get("/v1/profile").status_code, 401)
+                self.assertEqual(client.post("/v1/transcripts/extract-image-text", content="COMS W3134 Data Structures 3 A").status_code, 401)
 
-    def test_hosted_transcript_rejects_images_and_oversized_files(self):
+    def test_hosted_transcript_file_endpoint_rejects_raw_images_and_oversized_files(self):
         with patch.dict(os.environ, {"VERCEL": "1"}):
             app = create_app()
             app.dependency_overrides[identity] = uuid4
             with TestClient(app) as client:
                 self.assertEqual(client.post("/v1/transcripts/extract", content=b"\x89PNG\r\n\x1a\n").status_code, 422)
                 self.assertEqual(client.post("/v1/transcripts/extract", content=b"x" * 4_000_001).status_code, 413)
+
+    def test_hosted_browser_ocr_returns_reviewable_course_rows_without_saving(self):
+        with patch.dict(os.environ, {"VERCEL": "1"}):
+            app = create_app()
+            owner = uuid4()
+            app.dependency_overrides[identity] = lambda: owner
+            with TestClient(app) as client:
+                endpoint = "/v1/transcripts/extract-image-text"
+                result = client.post(endpoint, content="COMS W3134 Data Structures 3 A\nMATH UN2015 Linear Algebra IN PROGRESS")
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(result.json(), {"method": "image_ocr", "courses": [
+                    {"code": "COMS W3134", "title": "Data Structures", "status": "completed"},
+                    {"code": "MATH UN2015", "title": "Linear Algebra", "status": "not_completed"},
+                ]})
+                self.assertEqual(client.post(endpoint, content=b"\xff").status_code, 422)
+                self.assertEqual(client.post(endpoint, content=b"x" * 128_001).status_code, 413)
+                self.assertIsNone(client.get("/v1/profile").json())

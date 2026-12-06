@@ -23,7 +23,7 @@ from planner.registration import POLICY_RECORDS
 from planner.schema import Blocked, Candidate, Interval, PlanInput, Profile, TermSnapshot
 from planner.sources import fetch_reviews, fetch_snapshot
 from planner.tracing import active_trace, RunTrace, write_trace
-from planner.workflow import PlanningWorkflow
+from planner.workflow import SCORING_VERSION, PlanningWorkflow
 
 TERM = "2027-spring"
 PROGRAMS = ("SEAS-CS-BS", "CC-PSYC-BA", "CC-POLS-BA")
@@ -197,6 +197,7 @@ async def benchmark(output):
 
         output.parent.mkdir(parents=True, exist_ok=True)
         metadata = {"term": TERM, "model": judge_model, "baseline_model": baseline_model, "baseline_version": ONE_SHOT_VERSION,
+                    "planner_scoring_version": SCORING_VERSION, "judge_evidence_version": "verified-progress-v1",
                     "baseline_effort": "medium" if baseline_model.startswith("gpt-6") else None,
                     "catalog": "Supabase planner schema",
                     "as_of": datetime.now(timezone.utc).isoformat(),
@@ -204,7 +205,7 @@ async def benchmark(output):
         previous = json.loads(output.read_text()) if output.exists() else {}
         existing = previous.get("cases", []) if all(
             previous.get("metadata", {}).get(field) == metadata[field]
-            for field in ("baseline_model", "model", "baseline_version")
+            for field in ("baseline_model", "model", "baseline_version", "planner_scoring_version", "judge_evidence_version")
         ) else []
         outcomes = {item["case"]: item for item in existing
                     if item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")

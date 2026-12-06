@@ -52,7 +52,7 @@ from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
 from .review_summary import summarize_reviews
 from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fetch_reviews, normalized_name
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
-from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript
+from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript, parse_course_rows
 from .tracing import RunTrace, active_trace, span, write_trace
 from .workflow import PlanningWorkflow, RevisionFocus, requirement_assignment
 
@@ -634,25 +634,38 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         await run_in_threadpool(cloud_operation, save)
         return body
 
-    @api.post("/v1/transcripts/extract", response_model_exclude_unset=True)
-    async def extract_transcript(request: Request, user: Student) -> TranscriptImport:
+    async def transcript_body(request, limit, too_large):
         document = bytearray()
         try:
             async with asyncio.timeout(15):
                 async for chunk in request.stream():
-                    if len(document) + len(chunk) > transcript_limit:
-                        raise HTTPException(413, f"Upload one transcript up to {4 if hosted else 12} MB.")
+                    if len(document) + len(chunk) > limit:
+                        raise HTTPException(413, too_large)
                     document.extend(chunk)
         except TimeoutError:
             raise HTTPException(408, "The upload took too long. Try a smaller image or PDF.") from None
         if not document:
             raise HTTPException(422, "The transcript file is empty.")
+        return bytes(document)
+
+    @api.post("/v1/transcripts/extract", response_model_exclude_unset=True)
+    async def extract_transcript(request: Request, user: Student) -> TranscriptImport:
+        document = await transcript_body(request, transcript_limit, f"Upload one transcript up to {4 if hosted else 12} MB.")
         try:
-            return await run_in_threadpool(import_transcript, bytes(document), allow_ocr=not hosted)
+            return await run_in_threadpool(import_transcript, document, allow_ocr=not hosted)
         except TranscriptTimeout as exc:
             raise HTTPException(504, str(exc)) from None
         except TranscriptError as exc:
             raise HTTPException(422, str(exc)) from None
+
+    @api.post("/v1/transcripts/extract-image-text", response_model_exclude_unset=True)
+    async def extract_image_text(request: Request, user: Student) -> TranscriptImport:
+        data = await transcript_body(request, 128_000, "The recognized text is too long. Try a cropped screenshot.")
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            raise HTTPException(422, "Could not read the recognized text. Try uploading the image again.") from None
+        return TranscriptImport(method="image_ocr", courses=parse_course_rows(text))
 
     @api.get("/health")
     async def health():

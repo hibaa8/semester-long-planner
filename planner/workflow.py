@@ -18,6 +18,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
+SCORING_VERSION = "columbia-rubric-v11"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -237,7 +238,7 @@ class PreferencesAgent:
                 default=0,
             ) if course.startswith(("HUMA ", "COCI ", "AH")) else 0
             return (not possible, course in completed, course not in preferred,
-                    not (course in sequence and needed[course] >= 3), needed[course] != 4,
+                    not (course in sequence and needed[course] >= (3 if snapshot.demo else 2)), needed[course] != 4,
                     snapshot.demo and not teacher, needed[course] < 2, course not in major_courses, -needed[course], not teacher,
                     course not in unlocks, -match,
                     senior_cs and not major_adjacent(course) and needed[course] == 1,
@@ -402,18 +403,20 @@ class SchedulingAgent:
                     yield from visit(indices[position + 1:], [*sections, *bundle], total, target,
                                      [*meetings, *next_meetings], phase, minimum_major, major_count + in_major[i])
 
-        def proposals(target, indices, phase=None, minimum_major=0):
-            roots = [(position, bundle) for position, i in enumerate(indices) for bundle in bundles[i]]
+        def proposals(target, indices, phase=None, minimum_major=0, anchors=None):
+            first_courses = list(enumerate(indices)) if anchors is None else [(None, i) for i in anchors]
+            roots = [(position, i, bundle) for position, i in first_courses for bundle in bundles[i]]
             if guided:
                 # Give each course a first look before spending the budget on other sections of it.
-                roots = [(position, bundles[i][option])
-                         for option in range(max((len(bundles[i]) for i in indices), default=0))
-                         for position, i in enumerate(indices) if option < len(bundles[i])]
+                roots = [(position, i, bundles[i][option])
+                         for option in range(max((len(bundles[i]) for _, i in first_courses), default=0))
+                         for position, i in first_courses if option < len(bundles[i])]
             active = [
-                visit(indices[position + 1:], list(bundle), sum(s.credits for s in bundle), target,
+                visit(indices[position + 1:] if position is not None else tuple(j for j in indices if j != i),
+                      list(bundle), sum(s.credits for s in bundle), target,
                       [m for s in bundle for m in (s.meetings or [])] if guided else [], phase,
-                      minimum_major, in_major[indices[position]])
-                for position, bundle in roots
+                      minimum_major, in_major[i])
+                for position, i, bundle in roots
                 if sum(s.credits for s in bundle) <= request.profile.max_credits
             ]
             while active and not limited and (not phase or (examined <= phase[0] and monotonic() <= phase[1])):
@@ -450,24 +453,41 @@ class SchedulingAgent:
                     if len(candidates) >= max(1, limit // 3):
                         break
 
+            if request.profile.interests and not focus and not previous:
+                fits = {i: max(matches_interest(groups[i][0], interest) for interest in request.profile.interests)
+                        for i in all_indices}
+                interest_courses = sorted((i for i in all_indices if fits[i]), key=lambda i: (-fits[i], i))[:12]
+                if interest_courses:
+                    mixes = {frozenset(s.course_id for s in candidate.sections) for candidate in candidates.values()}
+                    stop_at = min(limit, len(candidates) + 3)
+                    phase = (examined + 3_000, monotonic() + .09)
+                    for candidate in proposals(target, all_indices, phase, anchors=interest_courses):
+                        mix = frozenset(s.course_id for s in candidate.sections)
+                        if mix not in mixes:
+                            candidates[candidate.id] = candidate
+                            mixes.add(mix)
+                        if len(candidates) >= stop_at:
+                            break
+
             preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
             major_target = min(major_suffix[0], preferred_load or 4)
+            major_goal = min(limit, max((limit + 1) // 2, len(candidates) + 2))
             for minimum_major in range(major_target, 0, -1):
+                if len(candidates) >= major_goal:
+                    break
                 phase = (examined + 1_000, monotonic() + .025)
                 # A feasible four-course plan can cover more of the major than a five-course plan.
                 for candidate in proposals(target, all_indices, phase, minimum_major):
                     candidates.setdefault(candidate.id, candidate)
-                    if len(candidates) >= (limit + 1) // 2:
+                    if len(candidates) >= major_goal:
                         break
-                if len(candidates) >= (limit + 1) // 2:
-                    break
 
             if request.profile.major.endswith(("-CS-BS", "-CS-BA")):
                 # Explore schedules with a wider elective mix even when the
                 # first viable combinations cluster in math and statistics.
                 diverse_indices = tuple(i for i in all_indices
                                         if not is_unrequested_quantitative(groups[i][0], request.profile))
-                if diverse_indices != all_indices:
+                if diverse_indices != all_indices and len(candidates) < limit:
                     initial_count = len(candidates)
                     phase = (examined + 2_000, monotonic() + .06)
                     for candidate in proposals(target, diverse_indices, phase):
@@ -782,6 +802,8 @@ class EvaluationAgent:
                 and not any(same_instructor(section.instructor, name) for name in request.profile.preferred_instructors)
                 for section in candidate.sections
             )
+            interest_fit = sum(max((matches_interest(section, interest) for interest in request.profile.interests), default=0)
+                               for section in candidate.sections if section.credits)
             concentration = 0
             related_electives = 0
             if ((request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4)
@@ -797,9 +819,10 @@ class EvaluationAgent:
                     and is_unrequested_quantitative(section, request.profile)
                 ) - 2)
             progress_tier = (
-                -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
+                -sum(course in sequence and priority >= (3 if snapshot.demo else 2) for course, priority in credited.items()),
                 -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3], -levels[2],
-                -len(courses & major_courses), -professors, -levels[1], concentration, -related_electives,
+                -len(courses & major_courses), -professors, -interest_fit if not snapshot.demo else 0,
+                -levels[1], concentration, -related_electives,
                 unrelated if not snapshot.demo else 0,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
@@ -1042,7 +1065,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v10", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version=SCORING_VERSION, warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None, major_fit_note=major_fit_note)
