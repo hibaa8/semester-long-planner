@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfo
 import httpx
 
 from planner.catalog import CatalogDatabase
-from planner.comparison import OneShotResult, community_evidence, generate_one_shot, judge_schedules, public_section
+from planner.comparison import (ONE_SHOT_PROMPT, ONE_SHOT_VERSION, OneShotResult, community_evidence, generate_one_shot,
+                                judge_schedules, public_section)
 from planner.config import DEFAULT_MODEL, load_settings
 from planner.registration import POLICY_RECORDS
 from planner.schema import Blocked, Candidate, Interval, PlanInput, Profile, TermSnapshot
@@ -80,7 +81,8 @@ def profile_for(index, spec):
 
 async def benchmark(output):
     load_settings()
-    model = os.getenv("PLANNER_EVALUATION_MODEL") or os.getenv("PLANNER_OPENAI_MODEL") or DEFAULT_MODEL
+    baseline_model = os.getenv("PLANNER_ONE_SHOT_MODEL", "gpt-6-sol")
+    judge_model = os.getenv("PLANNER_EVALUATION_MODEL") or os.getenv("PLANNER_OPENAI_MODEL") or DEFAULT_MODEL
     catalog = CatalogDatabase(os.environ["PLANNER_CATALOG_DATABASE_URL"])
     rows, date = await asyncio.to_thread(catalog.latest_rows, TERM)
     if not rows:
@@ -108,11 +110,11 @@ async def benchmark(output):
         }
         limit = asyncio.Semaphore(5)
 
-        async def model_call(fn, *args):
+        async def model_call(fn, *args, **kwargs):
             for attempt in range(3):
                 try:
                     async with limit:
-                        return await fn(*args)
+                        return await fn(*args, **kwargs)
                 except (TimeoutError, APIConnectionError, APITimeoutError, RateLimitError):
                     if attempt == 2:
                         raise
@@ -128,15 +130,16 @@ async def benchmark(output):
             token = active_trace.set(trace)
             try:
                 proposals = workflow.prepare(inputs, snapshot)
-                key = json.dumps([model, snapshot.id, rule_hashes[snapshot.major], inputs.model_dump(mode="json")],
+                key = json.dumps([baseline_model, ONE_SHOT_VERSION, ONE_SHOT_PROMPT, snapshot.id, rule_hashes[snapshot.major],
+                                  inputs.model_dump(mode="json")],
                                  sort_keys=True)
                 if key in saved:
                     baseline = OneShotResult.model_validate(saved[key])
                 else:
-                    baseline = await model_call(generate_one_shot, model, inputs, snapshot, workflow)
+                    baseline = await model_call(generate_one_shot, baseline_model, inputs, snapshot, workflow)
                     saved[key] = baseline.model_dump(mode="json")
                     checkpoint.write_text(json.dumps(saved))
-                print(f"{index + 1:02}: baseline complete", flush=True)
+                print(f"{index + 1:02}: One Shot {', '.join(baseline.validation_errors) or 'passed hard validation'}", flush=True)
                 return inputs, snapshot, trace, proposals, baseline
             finally:
                 active_trace.reset(token)
@@ -174,8 +177,8 @@ async def benchmark(output):
                 sections = [*candidate.sections, *baseline.candidate.sections]
                 review_ids = {s.id for s in sections}
                 focused = [r for r in reviews if r.section_id in review_ids]
-                verdict = await model_call(judge_schedules, model, candidate, baseline, inputs, enriched, workflow,
-                                           focused, community_evidence(sections))
+                verdict = await model_call(judge_schedules, judge_model, candidate, baseline, inputs, enriched, workflow,
+                                           focused, community_evidence(sections), primary_first=index % 2 == 0)
                 path = write_trace("traces", trace.report(200))
                 print(f"{index + 1:02}: judged {verdict.primary.score:.1f} / {verdict.one_shot.score:.1f}", flush=True)
                 return {
@@ -193,12 +196,19 @@ async def benchmark(output):
                 active_trace.reset(token)
 
         output.parent.mkdir(parents=True, exist_ok=True)
-        metadata = {"term": TERM, "model": model, "catalog": "Supabase planner schema",
+        metadata = {"term": TERM, "model": judge_model, "baseline_model": baseline_model, "baseline_version": ONE_SHOT_VERSION,
+                    "baseline_effort": "medium" if baseline_model.startswith("gpt-6") else None,
+                    "catalog": "Supabase planner schema",
                     "as_of": datetime.now(timezone.utc).isoformat(),
                     "review_pairs": len(pairs), "review_warnings": sorted(set(review_warnings))}
-        existing = json.loads(output.read_text())["cases"] if output.exists() else []
+        previous = json.loads(output.read_text()) if output.exists() else {}
+        existing = previous.get("cases", []) if all(
+            previous.get("metadata", {}).get(field) == metadata[field]
+            for field in ("baseline_model", "model", "baseline_version")
+        ) else []
         outcomes = {item["case"]: item for item in existing
-                    if item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")}
+                    if item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")
+                    and item["snapshot"] == batches[item["case"] - 1][1].id}
 
         async def save_comparison(index, batch):
             if index + 1 not in outcomes:

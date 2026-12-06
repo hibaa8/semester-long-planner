@@ -1,8 +1,10 @@
 """Render the completed synthetic benchmark into the repository report."""
+import argparse
 from collections import Counter
+from datetime import datetime, time
+from decimal import Decimal, ROUND_HALF_UP
 import json
 from pathlib import Path
-from statistics import mean
 
 PROGRAM = {"SEAS-CS-BS": "SEAS CS", "CC-PSYC-BA": "CC Psychology", "CC-POLS-BA": "CC Political Science"}
 YEAR = {1: "First-year", 2: "Sophomore", 3: "Junior", 4: "Senior"}
@@ -14,6 +16,11 @@ def passed(row, side):
 
 def grade(row, side):
     return f'{row["judge"][side]["score"]:.1f}'
+
+
+def mean_grade(rows, side):
+    total = sum(Decimal(str(row["judge"][side]["score"])) for row in rows)
+    return (total / len(rows)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def result_label(row):
@@ -36,7 +43,7 @@ def load_text(sections, profile):
     credit_fit = "credits in range" if profile["min_credits"] <= credits <= profile["max_credits"] else "credits out of range"
     preferred = profile.get("course_count")
     count_fit = ("count matches" if preferred == count else "count differs") if preferred is not None else "count not specified"
-    return f"{count} courses · {credits:g} credits · {credit_fit}; {count_fit}"
+    return f"{count} courses · {credits:g} credits · {credit_fit} · {count_fit}"
 
 
 def render(data, first_pass=None):
@@ -47,28 +54,31 @@ def render(data, first_pass=None):
     both_valid = [row for row in rows if passed(row, "primary") and passed(row, "one_shot")]
     wins = Counter(result_label(row) for row in rows)
     both_win = Counter(result_label(row) for row in both_valid)
+    baseline_model = metadata.get("baseline_model", metadata["model"])
+    effort = f' ({metadata["baseline_effort"]} reasoning)' if metadata.get("baseline_effort") else ""
+    order = "with A/B order alternating by case" if metadata.get("baseline_version") else "in random A/B order"
     lines = [
         "# Columbia Schedule Planner evaluation",
         "",
         f'**{len(rows)} synthetic profiles across {len(PROGRAM)} majors** · Spring 2027 · '
-        f'`{metadata["model"]}` for One Shot and the independent blind judge.',
+        f'One Shot used `{baseline_model}`{effort}. The independent blind judge used `{metadata["model"]}`.',
         "",
         "| Outcome | Planner | One Shot |",
         "|---|---:|---:|",
-        f"| Passed all implemented hard checks | {sum(passed(r, 'primary') for r in rows)}/20 | "
+        f"| Passed hard validation | {sum(passed(r, 'primary') for r in rows)}/20 | "
         f"{sum(passed(r, 'one_shot') for r in rows)}/20 |",
         f"| Won overall | {wins['Planner']} | {wins['One Shot']} |",
-        f"| Mean capped judge score | {mean(r['judge']['primary']['score'] for r in rows):.2f} | "
-        f"{mean(r['judge']['one_shot']['score'] for r in rows):.2f} |",
-        f"| Wins among the {len(both_valid)} pairs where both passed | {both_win['Planner']} | {both_win['One Shot']} |",
+        f"| Mean capped judge score | {mean_grade(rows, 'primary')} | {mean_grade(rows, 'one_shot')} |",
+    ]
+    if 0 < len(both_valid) < len(rows):
+        lines.append(f"| Wins among the {len(both_valid)} pairs where both passed | {both_win['Planner']} | {both_win['One Shot']} |")
+    lines.extend([
         "",
-        f"{wins['Tie']} ties and {wins['Neither']} cases where neither schedule passed." + (
-            f" {both_win['Tie']} of the pairs where both passed were ties." if both_valid else
-            " The win count follows from validation because no pair had two eligible schedules."),
+        f"Ties: {wins['Tie']}. Cases where neither schedule passed: {wins['Neither']}.",
         "",
         "| Major | Planner passes | One Shot passes |",
         "|---|---:|---:|",
-    ]
+    ])
     for major, name in PROGRAM.items():
         cases = [r for r in rows if r["request"]["profile"]["major"] == major]
         lines.append(f"| {name} | {sum(passed(r, 'primary') for r in cases)}/{len(cases)} | "
@@ -82,10 +92,6 @@ def render(data, first_pass=None):
                       "The Validator still independently checked each completed schedule."])
     lines.extend([
         "",
-        "A pre-release comparison surfaced a Political Science proposal that relied on seminars requiring "
-        "instructor permission. The final validation treats unverified seminar permission as a hard failure. "
-        "The same restriction applies to the covered Psychology seminar ranges.",
-        "",
         "## Method",
         "",
         "Each case gives both systems the same term, synthetic completed courses, academic year, planned graduation, "
@@ -94,9 +100,10 @@ def render(data, first_pass=None):
             row["request"]["profile"].get("course_count") is None for row in rows
         ) else "The profiles use alternating synthetic four- and five-course preferences. ")
         + "The planner ran its normal bounded candidate workflow. "
-        "One Shot received the same frozen section pool and made one proposal. The same deterministic validator "
-        "checked both results. The separate judge received sections and evidence as randomly ordered A/B, with "
-        "generator identities and reasoning omitted.",
+        "One Shot received eligible courses from the same catalog, including the student's completed courses as history. "
+        "It selected one course list. The app matched those courses to sections and the same deterministic validator "
+        f"checked both schedules. The separate judge received sections and evidence {order}. "
+        "Generator identities and reasoning were withheld from the judge.",
         "",
         "The judge scored calendar fit (30%), workload (25%), degree progression (25%) and preferences (20%). "
         "A hard failure caps the score at 4/10 and disqualifies the schedule from winning. A missing planner "
@@ -116,7 +123,7 @@ def render(data, first_pass=None):
         "",
         "## Twenty-case scorecard",
         "",
-        "| Case | Program | Year | Interest | Preferred courses | Planner load | One Shot load | Planner | One Shot | Matched instructor sections¹ | Winner |",
+        "| Case | Program | Year | Interest | Requested courses | Planner load | One Shot load | Planner | One Shot | Matched instructor sections¹ | Winner |",
         "|---:|---|---|---|---:|---|---|---|---|---:|---|",
     ])
     for row in rows:
@@ -136,14 +143,14 @@ def render(data, first_pass=None):
                   "The completed courses below are the relevant history supplied to both systems. "
                   "Each profile also has a synthetic 45-minute busy block. Where listed, the earliest "
                   "start applies throughout the term.", "",
-                  "| Case | Graduation | Credit range | Preferred courses | Availability, ET | Selected history | Trace ID |",
+                  "| Case | Graduation | Credit range | Requested courses | Availability, ET | Completed courses | Trace ID |",
                   "|---:|---|---|---:|---|---|---|"])
     for row in rows:
         profile = row["request"]["profile"]
         interval = row["request"]["busy_blocks"][0]
         availability = f'{interval["start"][:10]}, {interval["start"][11:16]}–{interval["end"][11:16]} busy'
         if profile["earliest_start"]:
-            availability += f'; earliest {profile["earliest_start"][:5]}'
+            availability += f' · earliest {profile["earliest_start"][:5]}'
         lines.append(f"| {row['case']:02} | {profile['graduation_term']} | {profile['min_credits']:g}–"
                      f"{profile['max_credits']:g} | {profile.get('course_count') or '—'} | "
                      f"{availability} | {', '.join(profile['completed_courses'])} | "
@@ -173,8 +180,39 @@ def render(data, first_pass=None):
     return "\n".join(lines)
 
 
+def shared_cases(data):
+    schools = {"SEAS": "Columbia Engineering (SEAS)", "CC": "Columbia College"}
+    majors = {"CS": "Computer Science", "PSYC": "Psychology", "POLS": "Political Science"}
+    cases = []
+    for row in data["cases"]:
+        profile = row["request"]["profile"]
+        school, major, _ = profile["major"].split("-")
+        block = row["request"]["busy_blocks"][0]
+        start, end = (datetime.fromisoformat(block[key]) for key in ("start", "end"))
+        preferences = [f'Interests: {", ".join(profile["interests"])}',
+                       f'{profile["min_credits"]:g}–{profile["max_credits"]:g} credits',
+                       f'Busy {start:%b} {start.day}, {start:%-I:%M %p}–{end:%-I:%M %p} ET']
+        if profile["earliest_start"]:
+            first_class = time.fromisoformat(profile["earliest_start"])
+            preferences.append(f"No classes before {first_class:%-I:%M %p}")
+        courses = {name: [{"course": section["course"], "title": section["title"]}
+                          for section in row[key] if section["credits"] > 0]
+                   for name, key in (("planner", "primary"), ("one_shot", "baseline"))}
+        cases.append({"case": row["case"], "school": schools[school], "major": majors[major], "year": profile["year"],
+                      "course_count": profile["course_count"], "preferences": preferences,
+                      "judgment": row["judge"], **courses})
+    return {"metadata": data["metadata"], "cases": cases}
+
+
 if __name__ == "__main__":
-    source = Path(".planner/evaluation/columbia-results.json")
-    initial = source.with_name("columbia-first-pass.json")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, default=Path(".planner/evaluation/columbia-results.json"))
+    parser.add_argument("--shared", action="store_true", help="Write the public benchmark and per-case app data.")
+    args = parser.parse_args()
+    data = json.loads(args.source.read_text())
+    initial = args.source.with_name("columbia-first-pass.json")
     first_pass = json.loads(initial.read_text()) if initial.exists() else None
-    Path("docs/columbia-evaluation.md").write_text(render(json.loads(source.read_text()), first_pass))
+    report = Path("docs/columbia-evaluation-degree-fit.md" if args.shared else "docs/columbia-evaluation.md")
+    report.write_text(render(data, first_pass), encoding="utf-8")
+    if args.shared:
+        report.with_suffix(".json").write_text(json.dumps(shared_cases(data), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

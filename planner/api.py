@@ -40,7 +40,7 @@ from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, CALENDAR_THIS_WEEK, COURSE
 from .course_load import count_courses
 from .course_suggestions import addition_reason, fitting_sections, suggestion_card
 from .preference_evidence import same_instructor
-from .comparison import ONE_SHOT_PROMPT, community_evidence, generate_one_shot, judge_schedules
+from .comparison import ONE_SHOT_PROMPT, ONE_SHOT_VERSION, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
@@ -717,14 +717,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         except FileNotFoundError:
             benchmark = None
         try:
-            cases = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
+            data = json.loads(report.with_suffix(".json").read_text(encoding="utf-8"))
         except (FileNotFoundError, ValueError):
-            cases = []
-        try:
-            release = json.loads(report.with_name("release-evaluation.json").read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            release = None
-        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark, "cases": cases, "release": release}
+            data = {}
+        cases, metadata = (data, {}) if isinstance(data, list) else (data.get("cases", []), data.get("metadata", {}))
+        return {"prompt": ONE_SHOT_PROMPT, "benchmark": benchmark, "cases": cases, "benchmark_metadata": metadata}
 
     @api.get("/v1/comparison/history")
     def comparison_history(user: Student, response: Response):
@@ -750,7 +747,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         ][-20:]}
 
     def baseline_key(record):
-        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:{baseline_model}:profile-catalog-v3"
+        return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:{baseline_model}:{ONE_SHOT_VERSION}"
 
     @api.post("/v1/plans/{plan_id}/one-shot")
     async def one_shot(plan_id: UUID, user: Student):

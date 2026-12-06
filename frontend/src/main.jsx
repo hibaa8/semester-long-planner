@@ -107,7 +107,11 @@ const plannerCriteria = {
   coursework_fit: ['Coursework format', 'Share of courses with catalog or matched review evidence for your preferred work.'],
 };
 const rejectionText = {
+  ALREADY_COMPLETED: 'Includes a course you already completed',
+  COURSE_NOT_OFFERED: 'Includes a course outside the eligible catalog options',
   COURSE_COUNT_MISMATCH: 'Different course count than requested',
+  CREDITS_OUT_OF_RANGE: 'Credits fall outside the requested range',
+  NO_SECTIONS_PROPOSED: 'No eligible sections matched the proposal',
   SECTION_TIME_CONFLICT: 'Class meetings overlap',
   CALENDAR_CONFLICT: 'Conflicts with student availability',
   PREREQ_UNKNOWN: 'Prerequisites could not be verified',
@@ -692,34 +696,35 @@ function JudgeTable({ judgment, compact = false }) {
   </section>;
 }
 
-function Benchmark({ report }) {
-  if (!report) return null;
-  const tables = report.split(/\r?\n\s*\r?\n/).flatMap(block => {
-    const lines = block.trim().split(/\r?\n/);
-    if (lines.length < 3 || !lines.every(line => line.startsWith('|') && line.endsWith('|'))) return [];
-    const cells = line => line.slice(1, -1).split('|').map(cell => cell.trim());
-    const [headings, delimiter, ...rows] = lines.map(cells);
-    if (delimiter.length !== headings.length || !delimiter.every(cell => /^:?-{3,}:?$/.test(cell))) return [];
-    return [{ headings, rows: rows.filter(row => row.length === headings.length) }];
-  });
-  if (!tables.length) return null;
+function Benchmark({ entries, metadata, error }) {
+  const total = entries.length;
+  const sides = ['primary', 'one_shot'];
+  const mean = (side, select) => {
+    const tenths = entries.reduce((sum, { judgment }) => sum + Math.round(select(judgment[side]) * 10), 0);
+    return (Math.round(tenths * 10 / total) / 100).toFixed(2);
+  };
+  const ties = entries.filter(({ judgment }) => judgment.winner === 'tie').length;
+  const rows = total ? [
+    ['Passed hard validation', ...sides.map(side => `${entries.filter(({ judgment }) => !judgment[side].validation_errors.length).length}/${total}`)],
+    ['Mean judge score', ...sides.map(side => `${mean(side, card => card.score)} / 10`)],
+    ['Comparisons won', ...sides.map(side => entries.filter(({ judgment }) => judgment.winner === side).length)],
+    ...Object.entries(criterionNames).map(([criterion, label]) => [label, ...sides.map(side => mean(side, card => card.marks[criterion].score))]),
+  ] : [];
   return <section className="benchmark" aria-labelledby="benchmark-heading">
     <h2 id="benchmark-heading">Shared benchmark</h2>
-    <p className="muted">Published results for 20 synthetic student profiles.</p>
-    {tables.filter(({ headings }) => headings[0] === 'Outcome').map(({ headings, rows }) => {
-      const caption = 'Benchmark summary';
-      const columns = headings.map((heading, index) => ({ index, heading }))
-        .filter(({ heading }) => heading !== 'Original planner');
-      return <div key={caption} className="benchmark-scroll" tabIndex={0} role="region" aria-label={caption}>
-        <table className="comparison-table benchmark-table">
-          <caption>{caption}</caption>
-          <thead><tr>{columns.map(({ heading }) => <th key={heading} scope="col">{heading === 'Updated planner' ? 'Planner' : heading}</th>)}</tr></thead>
-          <tbody>{rows.map(row => <tr key={row[0]}><th scope="row">{row[0]}</th>
-            {columns.slice(1).map(({ index, heading }) => <td key={heading}>{row[index]}</td>)}
-          </tr>)}</tbody>
-        </table>
-      </div>;
-    })}
+    {total > 0 ? <>
+      <p className="muted">{total} synthetic student profiles{metadata?.term && ` · ${termLabel(metadata.term)}`}</p>
+      {metadata?.baseline_model && <p className="muted">
+        One Shot used {metadata.baseline_model}{metadata.baseline_effort && ` with ${metadata.baseline_effort} reasoning`}. The blind judge used {metadata.model}.
+      </p>}
+      <table className="comparison-table benchmark-table">
+        <thead><tr><th scope="col">Outcome</th><th scope="col">Planner</th><th scope="col">One Shot</th></tr></thead>
+        <tbody>{rows.map(([label, primary, oneShot]) => <tr key={label}>
+          <th scope="row">{label}</th><td>{primary}</td><td>{oneShot}</td>
+        </tr>)}</tbody>
+      </table>
+      {ties > 0 && <p className="muted">{ties} {ties === 1 ? 'tie' : 'ties'}</p>}
+    </> : <p className="muted">{error || (metadata ? 'The benchmark is unavailable.' : 'Loading benchmark…')}</p>}
   </section>;
 }
 
@@ -754,8 +759,9 @@ function EvaluationTable({ entries, openId, onOpen }) {
             <small>Year {entry.year} · {entry.major} · {entry.school}</small>
             <small>Preferences: {entry.preferences.join(' · ')}</small>
             <small>Preferred course count: {entry.course_count ?? 'not specified'}</small>
-          </th><td>{entry.judgment.primary.score.toFixed(1)}<small>{new Set(entry.planner.map(course => course.course)).size} courses</small></td>
-            <td>{entry.judgment.one_shot.score.toFixed(1)}<small>{new Set(entry.one_shot.map(course => course.course)).size} courses</small></td>
+          </th>{[['primary', entry.planner], ['one_shot', entry.one_shot]].map(([side, courses]) => <td key={side}>
+            {entry.judgment[side].score.toFixed(1)}<small>{entry.judgment[side].validation_errors.length ? 'Failed' : 'Passed'} · {new Set(courses.map(course => course.course)).size} courses</small>
+          </td>)}
             <td><button type="button" className="text-button" aria-expanded={active} onClick={() => onOpen(active ? null : id)}>
               {winnerLabels[entry.judgment.winner]} · {active ? 'Hide details' : 'View details'}</button></td></tr>
           {active && <tr><td colSpan={4}><EvaluationDetails entry={entry} /></td></tr>}
@@ -844,23 +850,6 @@ function Comparison({ plan, selected, reference, referenceError, guestMode,
   </section>;
 }
 
-function ReleaseBenchmark({ report }) {
-  if (!report?.cases.length) return null;
-  return <section className="comparison-results" aria-labelledby="release-benchmark">
-    <h2 id="release-benchmark">Release evaluation</h2>
-    <p>{termLabel(report.term)} · {report.cases.length} synthetic profiles · One Shot uses {report.baseline}.</p>
-    <p>Each pair was scored twice with the schedules swapped between A and B.</p>
-    <table className="evaluation-table">
-      <thead><tr><th scope="col">Profile</th><th scope="col">Planner scores</th><th scope="col">One Shot scores</th></tr></thead>
-      <tbody>{report.cases.map(entry => <tr key={entry.profile}>
-        <th scope="row">{entry.profile}</th>
-        <td>{entry.judge_orders.map(order => order.planner.toFixed(1)).join(' / ')}</td>
-        <td>{entry.judge_orders.map(order => order.one_shot.toFixed(1)).join(' / ')}</td>
-      </tr>)}</tbody>
-    </table>
-  </section>;
-}
-
 function JudgeEvidence({ judgment }) {
   const profile = judgment.evidence.profile;
   return <details className="comparison-evidence"><summary>Preferences and evidence used</summary>
@@ -884,7 +873,7 @@ function JudgeEvidence({ judgment }) {
         {judgment.evidence.culpa_sources.map((url, i) => <p key={url}><a href={url} target="_blank" rel="noreferrer">CULPA review {i + 1}</a></p>)}
         {judgment.evidence.sources.community.map(note => <p key={note.url}>{note.course} · {note.summary} <a href={note.url} target="_blank" rel="noreferrer">Reddit anecdote</a></p>)}
         {judgment.evidence.one_shot_section_pool_truncated && <p>The One Shot section pool was capped.</p>}
-        {judgment.evidence.warnings.map(warning => <p key={warning}>{warning}</p>)}
+        {judgment.evidence.warnings?.map(warning => <p key={warning}>{warning}</p>)}
       </details>;
 }
 
@@ -1150,8 +1139,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         </div>}
         </section>}
         {page === 'evaluations' && <div className="evaluation-view">
-          <ReleaseBenchmark report={comparisonReference?.release} />
-          <Benchmark report={comparisonReference?.benchmark} />
+          <Benchmark entries={comparisonReference?.cases || []} metadata={comparisonReference?.benchmark_metadata} error={referenceError} />
           <EvaluationTable entries={comparisonReference?.cases || []} openId={openEvaluation} onOpen={setOpenEvaluation} />
         </div>}
       </div>

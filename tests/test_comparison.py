@@ -69,6 +69,38 @@ class ComparisonTests(TestCase):
         self.assertEqual(result.validation_errors, [])
         self.assertIn("DEMO-CS1-B", {section.id for section in result.candidate.sections})
 
+    def test_one_shot_uses_prior_courses_as_prerequisites_and_excludes_repeats(self):
+        inputs = request()
+        inputs.profile.completed_courses = ["DEMO-CS3"]
+        snapshot = demo_snapshot()
+        next(section for section in snapshot.sections if section.course_id == "DEMO-CS5").prerequisites = [["DEMO-CS3"]]
+        next(section for section in snapshot.sections if section.course_id == "DEMO-MATH").prerequisites = None
+        desired = ["DEMO-CS1", "DEMO-CS2", "DEMO-CS4", "DEMO-CS5"]
+        proposals = [OneShotChoice(course_codes=codes, rationale="Synthetic course sequence")
+                     for codes in (desired, [*desired, "DEMO-CS3"])]
+        with patch("planner.comparison._run", new_callable=AsyncMock, side_effect=proposals) as run:
+            result = asyncio.run(generate_one_shot("test-model", inputs, snapshot, PlanningWorkflow()))
+            repeat = asyncio.run(generate_one_shot("test-model", inputs, snapshot, PlanningWorkflow()))
+        payload = run.await_args.args[-1]
+        self.assertEqual(payload["profile"]["completed_courses"], ["DEMO-CS3"])
+        self.assertEqual({course["code"] for course in payload["available_courses"]}, set(desired))
+        self.assertEqual(result.validation_errors, [])
+        self.assertEqual(repeat.validation_errors, ["ALREADY_COMPLETED"])
+
+    def test_one_shot_picks_the_section_that_meets_the_credit_range(self):
+        inputs = request()
+        inputs.profile.max_credits = 13
+        inputs.profile.min_credits = 13
+        snapshot = demo_snapshot()
+        next(section for section in snapshot.sections if section.id == "DEMO-CS1-B").credits = 4
+        choice = OneShotChoice(course_codes=["DEMO-CS1", "DEMO-CS2", "DEMO-CS4", "DEMO-MATH"],
+                               rationale="Synthetic mixed-credit sections")
+        with patch("planner.comparison._run", new_callable=AsyncMock, return_value=choice):
+            result = asyncio.run(generate_one_shot("test-model", inputs, snapshot, PlanningWorkflow()))
+        self.assertEqual(result.validation_errors, [])
+        self.assertEqual(result.candidate.credits, 13)
+        self.assertIn("DEMO-CS1-B", {section.id for section in result.candidate.sections})
+
     def test_one_shot_offers_verified_courses_and_keeps_required_linked_sections(self):
         snapshot = demo_snapshot().model_copy(update={"demo": False})
         lecture = snapshot.sections[0]
@@ -232,6 +264,7 @@ class ComparisonTests(TestCase):
             primary = self.client.post("/v1/plans", json=body).json()
             route = f"/v1/plans/{primary['plan_id']}"
             reference = self.client.get("/v1/comparison/reference").json()
+            self.assertNotIn("release", reference)
             self.assertIn("| Case | Program |", reference["benchmark"])
             self.assertEqual(len(reference["cases"]), 20)
             first = reference["cases"][0]
