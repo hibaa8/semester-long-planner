@@ -1,12 +1,13 @@
 import asyncio
 from base64 import urlsafe_b64decode
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -15,7 +16,7 @@ import unittest
 
 from planner.api import create_app, identity
 from planner.calendar import (EVENTS_URL, FREEBUSY_URL, GMAIL_SCOPE, SCOPE, TOKEN_URL, WRITE_SCOPE,
-                              CalendarUnavailable, GoogleCalendar, add_schedule_events, remove_schedule_events,
+                              CalendarUnavailable, GoogleCalendar, add_schedule_events, availability_request, remove_schedule_events,
                               schedule_event_part, schedule_event_preview, section_events)
 from planner.chat import ChatRouter
 from planner.directory import DIRECTORY_URL, directory_rows, merge_directory
@@ -27,6 +28,34 @@ from bs4 import BeautifulSoup
 from planner.storage import PlanRecord, SQLiteStore
 from planner.workflow import PlanningWorkflow, matches_interest
 from test_planner import request as plan_request
+
+
+class CalendarChat(unittest.TestCase):
+    def test_named_week_queries_primary_busy_blocks_and_returns_free_windows(self):
+        app = create_app(router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        ny = ZoneInfo("America/New_York")
+        start = datetime(2027, 1, 1, tzinfo=ny)
+        mock_busy = AsyncMock(return_value=[
+            Interval(start=start + timedelta(hours=10), end=start + timedelta(hours=13)),
+            Interval(start=start + timedelta(hours=11), end=start + timedelta(hours=14)),
+        ])
+        with TestClient(app) as client, patch.object(GoogleCalendar, "busy_between", mock_busy):
+            reply = client.post("/v1/chat/messages", json={
+                "message": "What times am I free first week of January 2027?", "client_message_id": str(uuid4()),
+            })
+        self.assertEqual(reply.status_code, 200, reply.text)
+        message = reply.json()["result"]["message"]
+        self.assertIn("Free windows on your primary Google Calendar for Jan 1–Jan 7, 2027", message)
+        self.assertIn("to 10:00 AM", message)
+        self.assertIn("at 2:00 PM to", message)
+        self.assertNotIn("1:00 PM", message)
+        mock_busy.assert_awaited_once_with(owner, start, start + timedelta(days=7), ["primary"])
+        self.assertEqual(availability_request("When am I free the first week in January?", date(2026, 12, 6)),
+                         (True, date(2027, 1, 1), date(2027, 1, 8)))
+        self.assertIsNone(availability_request("When am I free from classes?", date(2026, 12, 6)))
 
 
 def course(index, day):

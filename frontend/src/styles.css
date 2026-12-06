@@ -345,6 +345,14 @@ pre { margin: 0 0 8px; padding: 8px; border-radius: 5px; background: var(--surfa
 .schedule-empty svg { color: var(--blue); margin-bottom: 6px; }
 .schedule-empty p { color: var(--muted); }
 .saved-schedules { display: grid; gap: 16px; margin-top: 16px; }
+.builder-panels { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+.builder-panels h2 { margin: 0; }
+.builder-panels .courses li { align-items: start; }
+.builder-search { display: grid; gap: 8px; margin: 12px 0; }
+.builder-search button { justify-self: start; }
+@media (max-width: 920px) {
+  .builder-panels { grid-template-columns: 1fr; }
+}
 .weekly-meetings { padding: 16px; }
 .week-days { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
 .week-day { min-width: 0; min-height: 110px; padding: 7px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }

@@ -35,10 +35,6 @@ DROP_ACTION = re.compile(r"\b(?:drop|remove|delete)\b", re.I)
 DROP_WITH_EMAIL = re.compile(
     r"^\s*(?:(?:i (?:want|need|would like) to|could you|can you|please)\s+)?drop\s+(?P<course>[^.!?]+)", re.I,
 )
-CALENDAR_THIS_WEEK = re.compile(
-    r"^\s*(?:when am i busy|show (?:me )?my busy times) (?:on google calendar this week|this week on google calendar)[?.!\s]*$",
-    re.I,
-)
 EMAIL_DRAFT = re.compile(r"\b(?:draft|write|compose)\b[^.!?]*\b(?:email|e-mail)\b", re.I)
 REGISTRATION_QUESTION = re.compile(
     r"\b(?:registration(?:\s+(?:end|start|dates?|deadline|appointment)\w*)?|register|change of program|add/drop|add drop|last day to add|add deadline)\b",
@@ -75,6 +71,10 @@ INSTRUCTOR_OPINION = re.compile(
     r"|what (?:is|are) (?:they|this professor|that professor|the professor) like)\b", re.I,
 )
 COURSE_WORKLOAD_QUESTION = re.compile(r"\b(?:how (?:hard|easy|difficult|demanding)|workload|course difficulty)\b", re.I)
+WORKLOAD_COMPARISON = re.compile(
+    r"\b(?:(?:most|least) (?:demanding|difficult|time[- ]consuming)|hardest|easiest|"
+    r"(?:heaviest|lightest) (?:class|course|workload)|compare\b[^.!?]*\bworkload)\b", re.I,
+)
 NAMED_PROFESSOR_QUESTION = re.compile(
     r"\b(?:(?:how (?:is|was))\s+(?P<how>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})\s+as\s+(?:a|an)\s+(?:professor|instructor|teacher)"
     r"|(?:what (?:are|were) (?:the )?reviews (?:on|for|of)|(?:culpa )?reviews (?:on|for|of))\s+"
@@ -329,7 +329,8 @@ class CourseAssistant:
                      for item in items[:12]]
             return Message(message="\n".join(lines) if lines else "There are no saved items of that type for the requested time.")
         proposal_reference = PROPOSAL_REFERENCE.search(query)
-        if plan and (proposal_reference or MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
+        workload_comparison = WORKLOAD_COMPARISON.search(query)
+        if plan and (workload_comparison or proposal_reference or MANAGE_PLAN.search(query) or "schedule" in query or "courses" in query):
             recommendation = plan.recommended
             candidate = recommendation.candidate
             if re.search(r"\b(?:next class|upcoming classes|tomorrow|today)\b", query):
@@ -358,23 +359,27 @@ class CourseAssistant:
                 lines = [f"{start:%-I:%M %p}–{end:%-I:%M %p} ET · {title}" for start, end, title in sorted(slots)]
                 return Message(message=f"{day.title()}\n" + ("\n".join(lines) if lines else "No listed meetings."),
                                citations=recommendation.citations)
-            if "why " in query:
+            if "why " in query and not workload_comparison:
                 return Message(message="\n".join(recommendation.rationale), citations=recommendation.citations)
-            if "workload" in query or "hardest" in query or "demanding" in query:
+            if workload_comparison or COURSE_WORKLOAD_QUESTION.search(query):
                 lines = [f"{candidate.credits:g} credits."]
                 if hours := peak_weekly_class_hours(candidate.sections):
                     lines.append(f"The busiest published week has {hours:g} scheduled class hours, plus coursework outside class.")
                 context = {group.section_id: group.reviews for group in recommendation.instructor_context}
                 citations = {}
-                reviewed = 0
+                reported = {}
+                areas = mentioned_courses(message, candidate.sections) if workload_comparison else set()
                 for section in candidate.sections:
+                    if not section.credits or (areas and section.course_id not in areas):
+                        continue
                     reviews = [review for review in context.get(section.id, ()) if review.heavy is not None or review.workload]
                     if reviews:
-                        reviewed += 1
-                        citations.setdefault(reviews[0].source.id, reviews[0].source)
+                        for review in reviews:
+                            citations[review.source.id] = review.source
                         ranges = [hours for review in reviews if (hours := reported_weekly_hours(review))]
                         if ranges:
                             low, high = min(r[0] for r in ranges), max(r[1] for r in ranges)
+                            reported[section.course_id] = low, high
                             time_range = f"{low:g}–{high:g}" if low != high else f"{low:g}"
                             lines.append(f"{section.course_id} · {len(ranges)} matched reviews report {time_range} hours per week. Reports may count class time differently.")
                         else:
@@ -390,8 +395,17 @@ class CourseAssistant:
                     elif section.catalog_expectations:
                         citations.setdefault(section.source.id, section.source)
                         lines.append(f"{section.course_id} · Bulletin describes {', '.join(section.catalog_expectations)}.")
-                if reviewed < count_courses(candidate.sections):
-                    lines.append("Matched student reports cover only part of this schedule, so a full workload ranking is uncertain.")
+                compared = len(areas) or count_courses(candidate.sections)
+                if workload_comparison and len(reported) == compared and compared > 1:
+                    ordered = sorted(reported, key=lambda course: reported[course][0])
+                    adjacent = list(zip(ordered, ordered[1:]))
+                    if all(reported[lower][1] < reported[upper][0] for lower, upper in adjacent):
+                        lightest, heaviest = ordered[0], ordered[-1]
+                        lines.insert(0, f"Matched reviews report the most weekly hours for {heaviest} and the fewest for {lightest}.")
+                    else:
+                        lines.insert(0, "Reported weekly hours overlap, so the reviews don’t support a clear workload ranking.")
+                elif workload_comparison or len(reported) < compared:
+                    lines.insert(0, "The available evidence doesn’t support a full workload ranking. Here’s what the published coursework and matched reviews show.")
                 return Message(message="\n\n".join(lines), citations=list(citations.values()))
             if "who teaches" in query:
                 matched = mentioned_courses(message, candidate.sections)

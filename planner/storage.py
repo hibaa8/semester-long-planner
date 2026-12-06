@@ -11,7 +11,7 @@ from pydantic import Field, TypeAdapter
 from .comparison import OneShotResult
 from .policy_retrieval import PolicyQuery
 from .schema import (
-    ChatInput, ChatResult, EmailContext, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleResult, Selection,
+    ChatInput, ChatResult, EmailContext, EmailDraft, PlanInput, PlanView, ProfileSettings, ScheduleDraft, ScheduleResult, Selection,
     SemesterUpdate, StrictModel, TermSnapshot,
 )
 
@@ -59,6 +59,7 @@ class SQLiteStore:
         "one_shots": TypeAdapter(OneShotResult),
         "comparisons": TypeAdapter(dict),
         "profiles": TypeAdapter(ProfileSettings),
+        "schedule_drafts": TypeAdapter(ScheduleDraft),
         "conversations": TypeAdapter(Conversation),
         "messages": TypeAdapter(tuple[ChatInput, ChatResult]),
         "events": TypeAdapter(SemesterUpdate),

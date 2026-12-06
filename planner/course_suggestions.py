@@ -8,7 +8,7 @@ from .schema import Candidate, CourseSuggestion
 from .workflow import automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment
 
 
-def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False):
+def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False, query="", limit=3):
     """Find individual additions while keeping every saved meeting fixed."""
     profile = inputs.profile
     policy = load_guidance(profile.major)
@@ -29,15 +29,17 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
     redundant = set().union(*(choices - set(profile.preferred_courses)
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
+    words = query.casefold().split()
+    compact = "".join(words)
     suggestions = []
     interest_option = None
     for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing), section_pool=eligible):
         code = group[0].course_id
         if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
             continue
-        if code in existing or code in redundant or (cs_only and not computer_science_subject(code.split()[0])):
+        if code in existing or (not words and code in redundant) or (cs_only and not computer_science_subject(code.split()[0])):
             continue
-        if len(suggestions) == 3 and not any(matches_interest(section, interest)
+        if len(suggestions) == limit and not any(matches_interest(section, interest)
                                               for section in group for interest in profile.interests):
             continue
         by_id = {section.id: section for section in group}
@@ -46,17 +48,23 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
         )):
             if not section.credits or section.id not in available:
                 continue
+            if words:
+                searchable = " ".join((section.course_id, section.title, section.instructor or "")).casefold()
+                if not (compact in section.course_id.casefold().replace(" ", "") or all(word in searchable for word in words)
+                        or matches_interest(section, query)):
+                    continue
             sections = [section, *(item for item in linked_bundle(section, by_id) if item.id != section.id)]
             if any(item.id not in available for item in sections):
                 continue
             candidate = Candidate(id=section.id, sections=sections, credits=sum(item.credits for item in sections))
             if not workflow.validator.errors(candidate, request, snapshot.model_copy(update={"sections": sections})):
-                if len(suggestions) < 3:
+                if len(suggestions) < limit:
                     suggestions.append(sections)
                 if interest_option is None and any(matches_interest(section, interest) for interest in profile.interests):
                     interest_option = sections
-                break
-        if len(suggestions) == 3 and (interest_option or not profile.interests):
+                if not words or len(suggestions) >= limit:
+                    break
+        if len(suggestions) == limit and (words or interest_option or not profile.interests):
             break
     if interest_option and interest_option not in suggestions:
         suggestions[-1] = interest_option

@@ -25,6 +25,7 @@ Enrollment observations are snapshots. CULPA is queried as needed. Run snapshots
 | Schedule and section integrity | Composite foreign keys in Postgres | A schedule entry must match its parent schedule's student and term and reference a real catalog section in that term. |
 | One selected schedule per term | Partial unique index in Postgres | A student can keep drafts and archived plans while selecting one schedule for a term. |
 | Internal records such as chats and traces | Private `planner.run_state` and server-side owner keys | The backend includes the verified owner on lookups. Postgres enforces uniqueness for each `(kind, owner, record_id)` tuple. |
+| Hand-picked schedules | Private `planner.run_state` keyed by student and term | Each add or remove saves a new draft revision. Review runs the full schedule validator. Selection saves the result through the same approval path as a generated schedule. |
 
 All seven tables have row-level security enabled. The four normalized student tables also have `auth.uid()` ownership policies. The backend connects with a server role, so its verified-owner checks control which student records an API request can access. The catalog and run-state tables are available through the server's narrowly scoped queries.
 

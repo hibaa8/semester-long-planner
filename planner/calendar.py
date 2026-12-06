@@ -3,10 +3,11 @@
 import asyncio
 from base64 import urlsafe_b64encode
 from collections import Counter
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 import json
 import os
+import re
 from secrets import token_urlsafe
 from time import time as now
 from urllib.parse import urlencode, urlparse
@@ -31,6 +32,72 @@ FREEBUSY_URL = "https://www.googleapis.com/calendar/v3/freeBusy"
 
 class CalendarUnavailable(Exception):
     pass
+
+
+AVAILABILITY_QUESTION = re.compile(
+    r"^\s*(?:when am i|what times? am i|show (?:me )?my) (?P<kind>free|busy|available)\b"
+    r"(?P<window>[^?.!]*?)[?.!\s]*$", re.I,
+)
+FIRST_WEEK = re.compile(
+    r"(?:the )?first week (?:(?:of|in) )?"
+    r"(january|february|march|april|may|june|july|august|september|october|november|december)"
+    r"(?: (20\d\d))?", re.I,
+)
+
+
+def availability_request(question, today):
+    """Interpret bounded, first-person availability questions in New York dates."""
+    match = AVAILABILITY_QUESTION.fullmatch(question)
+    if not match:
+        return None
+    raw = match["window"].strip().casefold()
+    calendar_named = bool(re.search(r"\bon (?:my |primary )?(?:google )?calendar\b", raw))
+    window = re.sub(r"\bon (?:my |primary )?(?:google )?calendar\b|\btimes\b", "", raw).strip()
+    free = match["kind"].lower() != "busy"
+    if window in {"today", "tomorrow"}:
+        start = today + timedelta(days=int(window == "tomorrow"))
+        return free, start, start + timedelta(days=1)
+    if window in {"this week", "next week"}:
+        start = today - timedelta(days=today.weekday()) + timedelta(days=7 * int(window == "next week"))
+        return free, start, start + timedelta(days=7)
+    if first_week := FIRST_WEEK.fullmatch(window):
+        month = datetime.strptime(first_week[1], "%B").month
+        start = date(int(first_week[2] or today.year), month, 1)
+        if not first_week[2] and (start + timedelta(days=7)) <= today:
+            start = start.replace(year=start.year + 1)
+        return free, start, start + timedelta(days=7)
+    if not window or calendar_named:
+        return free, None, None
+    return None
+
+
+def availability_message(free, start, end, blocks):
+    clipped = sorted((max(start, block.start), min(end, block.end)) for block in blocks
+                     if block.start < end and start < block.end)
+    periods = []
+    cursor = start
+    for begin, finish in clipped:
+        if free and cursor < begin:
+            periods.append((cursor, begin))
+        if not free:
+            if periods and begin <= periods[-1][1]:
+                periods[-1] = periods[-1][0], max(periods[-1][1], finish)
+            else:
+                periods.append((begin, finish))
+        cursor = max(cursor, finish)
+    if free and cursor < end:
+        periods.append((cursor, end))
+    dates = f"{start:%b %-d}–{end - timedelta(days=1):%b %-d, %Y}"
+    if not periods:
+        return f"Your primary Google Calendar has no {'free windows' if free else 'busy blocks'} for {dates} (ET)."
+    lines = [f"**{'Free windows' if free else 'Busy times'} on your primary Google Calendar for {dates} (ET)**", ""]
+    for begin, finish in periods[:20]:
+        begin, finish = begin.astimezone(start.tzinfo), finish.astimezone(start.tzinfo)
+        finish_format = "%-I:%M %p" if finish.date() == begin.date() else "%a, %b %-d at %-I:%M %p"
+        lines.append(f"- {begin:%a, %b %-d at %-I:%M %p} to {finish:{finish_format}}")
+    if len(periods) > 20:
+        lines.extend(("", f"{len(periods) - 20} more windows. Ask about a specific day to see a shorter list."))
+    return "\n".join(lines)
 
 
 class GoogleOAuth:

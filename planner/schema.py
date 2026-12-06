@@ -274,6 +274,33 @@ class CourseSuggestion(StrictModel):
     review_source: Citation | None = None
 
 
+class ScheduleDraft(StrictModel):
+    term: Code
+    revision: int = Field(default=0, ge=0)
+    sections: list[Section] = Field(default_factory=list)
+
+    def candidate(self):
+        return Candidate(id=f"manual-{self.revision}", sections=self.sections,
+                         credits=sum(section.credits for section in self.sections))
+
+
+class DraftRevision(StrictModel):
+    term: Code
+    expected_revision: int = Field(ge=0)
+
+
+class DraftChange(DraftRevision):
+    action: Literal["add", "remove"]
+    section_id: Annotated[str, Field(min_length=1, max_length=100)]
+
+
+class DraftOptions(StrictModel):
+    term: Code
+    revision: int
+    options: list[CourseSuggestion]
+    calendar_unavailable: bool = False
+
+
 class EmailContent(StrictModel):
     subject: str = Field(min_length=1, max_length=180, pattern=r"^[^\r\n]+$")
     body: str = Field(min_length=1, max_length=4000)

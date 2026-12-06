@@ -613,14 +613,17 @@ function SourceLinks({ sources = [] }) {
   </details>;
 }
 
-function CourseSuggestions({ suggestions, onAdd }) {
+function CourseSuggestions({ suggestions, onAdd, addLabel = 'Propose addition', disabled = false }) {
   if (!suggestions?.length) return null;
   return <section className="course-suggestions" aria-label="Courses that fit">
     <h3>Open sections that fit</h3>
     {suggestions.map(({ sections, review_summary, review_source, fit_reason }) => {
       const [course] = sections;
+      const callNumber = course.id.match(/:(\d{5})$/)?.[1];
+      const firstMeeting = meetingFormat.format(new Date(course.meetings[0].start));
       return <article className="course-option" key={course.id}>
-        <header><h4>{course.title}</h4><span>{course.course_id} · {course.credits} credits</span></header>
+        <header><h4>{course.title}</h4><span>{course.course_id} · {course.credits} credits
+          {callNumber && ` · Call number ${callNumber}`}</span></header>
         {fit_reason && <p>{fit_reason}</p>}
         <dl>
           <dt>What you’ll learn</dt>
@@ -646,7 +649,9 @@ function CourseSuggestions({ suggestions, onAdd }) {
           </dd>
         </dl>
         <div className="course-option-links">
-          {onAdd && <button className="secondary" type="button" onClick={() => onAdd(course.course_id)}>Propose addition</button>}
+          {onAdd && <button className="secondary" type="button" disabled={disabled}
+            aria-label={`${addLabel} ${course.course_id}, ${callNumber ? `call number ${callNumber}` : firstMeeting}`}
+            onClick={() => onAdd(course.course_id, course.id)}>{addLabel}</button>}
           {sections.filter(section => /^https?:\/\//i.test(section.source.url || '')).map(section => (
             <a key={section.id} href={section.source.url} target="_blank" rel="noreferrer">
               {section === course ? 'Course directory' : section.source.title}
@@ -657,6 +662,126 @@ function CourseSuggestions({ suggestions, onAdd }) {
         </div>
       </article>;
     })}
+  </section>;
+}
+
+function ScheduleBuilder({ onBack, onProfile, onSelect }) {
+  const [draft, setDraft] = useState(undefined);
+  const [query, setQuery] = useState('');
+  const [options, setOptions] = useState(null);
+  const [proposal, setProposal] = useState(null);
+  const [error, setError] = useState('');
+  const [pending, setPending] = useState('');
+  const [notice, setNotice] = useState('');
+
+  async function load(signal) {
+    try {
+      const { data } = await api('/v1/schedule-draft', undefined, { signal });
+      setDraft(data);
+    } catch (err) {
+      if (!signal?.aborted) setError(err.message);
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, []);
+
+  async function act(action, sectionId) {
+    setPending(action);
+    setError('');
+    setNotice('');
+    const revision = { term: draft.term, expected_revision: draft.revision };
+    try {
+      if (action === 'search') {
+        setOptions(null);
+        const { data } = await api(`/v1/schedule-draft/options?${new URLSearchParams({ q: query })}`);
+        if (data.term !== draft.term || data.revision !== draft.revision) {
+          await load();
+          setProposal(null);
+          setNotice('Draft refreshed. Search again to check the latest fit.');
+          return;
+        }
+        setOptions(data);
+      } else if (action === 'review') {
+        const { data } = await api('/v1/schedule-draft/review', revision);
+        setProposal(data);
+      } else {
+        const { data } = await api('/v1/schedule-draft', {
+          ...revision, action, section_id: sectionId,
+        }, { method: 'PUT' });
+        setDraft(data);
+        setProposal(null);
+        setOptions(null);
+        setNotice(action === 'add' ? 'Course added to your draft.' : 'Course removed from your draft.');
+      }
+    } catch (err) {
+      setError(err.message);
+      if (err.status === 409) {
+        setOptions(null);
+        setProposal(null);
+        await load();
+      }
+    } finally {
+      setPending('');
+    }
+  }
+
+  const courses = draft?.sections.filter(section => section.credits > 0) || [];
+  const credits = courses.reduce((total, section) => total + section.credits, 0);
+  return <section className="schedule-builder" aria-label="Build a schedule one class at a time">
+    <div className="schedule-toolbar">
+      {draft && <span className="schedule-term">{termLabel(draft.term)}</span>}
+      <button className="secondary" type="button" onClick={onBack}>Back to current schedule</button>
+    </div>
+    {error && <p role="alert" className="error">{error}{draft === undefined &&
+      <button type="button" className="text-button" onClick={() => { setError(''); load(); }}>Retry</button>}</p>}
+    {draft === undefined && !error && <p role="status">Loading your draft…</p>}
+    {draft === null && <div className="schedule-empty">
+      <h2>Save your planning profile first</h2>
+      <p>Your term, completed courses, and preferences determine which sections fit.</p>
+      <button className="secondary" type="button" onClick={onProfile}>Open planning profile</button>
+    </div>}
+    {draft && <>
+      <div className="builder-panels">
+        <section className="schedule-card">
+          <h2>Your draft</h2>
+          <p className="muted">Changes save as you go. Review and select the draft when it’s ready to become your current schedule.</p>
+          <Metrics entries={[[ 'Courses', courses.length ], [ 'Credits', credits ]]} />
+          {!courses.length && <p>No classes added yet.</p>}
+          <ul className="courses">{courses.map(course => <li key={course.id}>
+            <div><span className="course-code">{course.course_id}</span><strong>{course.title}</strong>
+              {draft.sections.filter(section => section.course_id === course.course_id).map(section => <p key={section.id}>
+                {[...new Set(section.meetings.map(m => meetingFormat.format(new Date(m.start))))].join(' · ')}
+              </p>)}
+            </div>
+            <button type="button" className="secondary" disabled={!!pending}
+              aria-label={`Remove ${course.course_id}`} onClick={() => act('remove', course.id)}>Remove</button>
+          </li>)}</ul>
+          <button type="button" className="primary" disabled={!!pending || !courses.length}
+            onClick={() => act('review')}>{pending === 'review' ? 'Checking…' : 'Review draft'}</button>
+          {(notice || pending === 'add' || pending === 'remove') && <p role="status">{pending ? 'Saving draft…' : notice}</p>}
+        </section>
+        <section className="schedule-card">
+          <h2>Find a class</h2>
+          <form className="builder-search" onSubmit={event => { event.preventDefault(); act('search'); }}>
+            <label htmlFor="course-search">Course code, title, topic, or instructor</label>
+            <input id="course-search" type="search" value={query} maxLength={100} placeholder="e.g. user interface design"
+              onChange={event => { setQuery(event.target.value); setOptions(null); }} disabled={!!pending} />
+            <button type="submit" className="secondary" disabled={!!pending}>
+              {pending === 'search' ? 'Searching…' : 'Find courses'}
+            </button>
+          </form>
+          {options?.calendar_unavailable && <p className="muted">Google Calendar availability could not be checked. Class meeting conflicts were checked.</p>}
+          {options && !options.options.length && <p>No matching open sections fit your draft and profile.</p>}
+          <CourseSuggestions suggestions={options?.options} onAdd={(_, id) => act('add', id)}
+            disabled={!!pending} addLabel="Add to draft" />
+        </section>
+      </div>
+      {proposal && <Schedule key={proposal.plan_id} result={proposal} onSelect={onSelect} selectionLabel="Select this schedule" />}
+    </>}
   </section>;
 }
 
@@ -932,6 +1057,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   const [calendarEnabled, setCalendarEnabled] = useState(false);
   const [googleServices, setGoogleServices] = useState({});
   const [page, setPage] = useState('chat');
+  const [building, setBuilding] = useState(false);
   const [reviewedDraft, setReviewedDraft] = useState(null);
   const [sentDraft, setSentDraft] = useState(null);
   const notebookTouched = useRef(false);
@@ -1053,6 +1179,12 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
 
   function showSelection(selection) {
     applySelection(selection);
+    setBuilding(false);
+    setPage('schedule');
+  }
+
+  function openBuilder() {
+    setBuilding(true);
     setPage('schedule');
   }
 
@@ -1062,13 +1194,17 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
 
   return <div className="workspace">
     <a className="skip-link" href="#workspace-main">Skip to content</a>
-    <WorkspaceNav page={page} onPage={setPage} email={accountEmail} onSignOut={onSignOut} newChatDisabled={pending || !turns.length}
+    <WorkspaceNav page={page} onPage={next => { setBuilding(false); setPage(next); }} email={accountEmail} onSignOut={onSignOut} newChatDisabled={pending || !turns.length}
       onNewChat={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); openChat(); }} />
     <main id="workspace-main" className="workspace-main" tabIndex={-1}>
     <header className="workspace-heading">
-      <h1>{page === 'chat' ? 'Planner chat' : page === 'schedule' ? 'Current schedule' : 'Evaluations'}</h1>
+      <h1>{page === 'chat' ? 'Planner chat' : page === 'schedule'
+        ? (building ? 'Build your schedule' : 'Current schedule') : 'Evaluations'}</h1>
       <div className="workspace-heading-actions">
-        {page === 'chat' && <a className="profile-jump" href="#profile-heading"><UserRound size={16} aria-hidden="true" />Profile</a>}
+        {page === 'chat' && <>
+          <button className="secondary" type="button" onClick={openBuilder}>Build one class at a time</button>
+          <a className="profile-jump" href="#profile-heading"><UserRound size={16} aria-hidden="true" />Profile</a>
+        </>}
         {mode && <span className={`catalog-mode catalog-mode-${mode}`}>
           {mode === 'live' ? 'Columbia catalog' : mode === 'demo' ? 'Demo data' : 'Local snapshot'}
         </span>}
@@ -1152,9 +1288,12 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
           compareSaved={compareSaved} onCompareSaved={hasTwoPlans ? setCompareSaved : undefined}
           command={comparisonCommand} onCommandUsed={() => setComparisonCommand(null)}
           reference={comparisonReference} referenceError={referenceError} guestMode={uploadConfig.guest_mode} /></div>
-        {page === 'schedule' && <section id="saved-schedule" className="current-schedule" aria-label="Saved course schedule">
+        {page === 'schedule' && building && <ScheduleBuilder onBack={() => setBuilding(false)} onSelect={showSelection}
+          onProfile={() => { openChat(); requestAnimationFrame(() => document.getElementById('profile-heading')?.scrollIntoView()); }} />}
+        {page === 'schedule' && !building && <section id="saved-schedule" className="current-schedule" aria-label="Saved course schedule">
           <div className="schedule-toolbar">
             {selectedPlan?.term && <span className="schedule-term">{termLabel(selectedPlan.term)}</span>}
+            <button type="button" className="primary" onClick={openBuilder}>Build one class at a time</button>
             {selectedPlan && <button type="button" className="secondary" onClick={() => { openChat('What requirements does my saved schedule cover?'); }}>Ask about this schedule</button>}
             <button type="button" className="secondary" disabled={pending} onClick={() => { openChat(); send('Generate a new schedule', { fresh: true }); }}>Generate a new schedule</button>
           </div>

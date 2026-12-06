@@ -23,18 +23,19 @@ from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events, inspect_schedule_events,
+from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_schedule_events,
+                       availability_message, availability_request, inspect_schedule_events,
                        remove_schedule_events, schedule_event_part, schedule_event_preview, section_events)
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import AcademicResearchAgent, contextual_guidance, public_question, search_public
-from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, CALENDAR_THIS_WEEK, COURSE_INSTRUCTOR_OPINION,
+from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
                    COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT,
                    DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN, INSTRUCTOR_OPINION,
                    INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
-                   REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM,
+                   REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, local_schedule_changes, mentioned_courses,
                    requested_term)
 from .course_load import count_courses
@@ -46,8 +47,9 @@ from .guardrails import blocked_request, CHAT_REFUSAL
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .policy_retrieval import SCHOOLS, policy_query, policy_response, schools_in
 from .schema import (
-    Blocked, CalendarExportApproval, ChatInput, ChatResult, Citation, EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView, ProfileSettings, RepairInput,
-    ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
+    Blocked, CalendarExportApproval, ChatInput, ChatResult, Citation, DraftChange, DraftOptions, DraftRevision,
+    EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView,
+    ProfileSettings, RepairInput, ScheduleDraft, ScheduleResult, Selection, SemesterEvent, SemesterUpdate, TermSnapshot, TranscriptImport,
 )
 from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
 from .review_summary import summarize_reviews
@@ -55,7 +57,7 @@ from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fe
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript, parse_course_rows
 from .tracing import RunTrace, active_trace, span, write_trace
-from .workflow import PlanningWorkflow, RevisionFocus, requirement_assignment
+from .workflow import PlanningWorkflow, RevisionFocus, eligible_sections, linked_bundle, requirement_assignment
 
 
 logger = logging.getLogger(__name__)
@@ -707,6 +709,112 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         result, source = await build_plan(user, body)
         return persist_plan(user, body, result, source)
 
+    async def draft_inputs(user):
+        saved = await read_profile(user)
+        return saved.to_plan_input() if saved else None
+
+    def schedule_draft(user, term):
+        return store.get("schedule_drafts", user, term) or ScheduleDraft(term=term)
+
+    def check_draft_revision(draft, revision):
+        if (draft.term, draft.revision) != (revision.term, revision.expected_revision):
+            raise HTTPException(409, "Your draft changed. Reload it before making another change.")
+
+    async def draft_catalog(user, inputs):
+        effective, unavailable = await optional_calendar_availability(user, inputs)
+        try:
+            source = await live_planner.load_snapshot(effective) if live_planner else snapshot
+        except SourceUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
+        if (source.term, source.major) != (inputs.term, inputs.profile.major):
+            raise HTTPException(409, "No verified catalog is available for this school, major, and term.")
+        return effective, source, unavailable
+
+    def check_draft_fit(draft, inputs, source):
+        codes = workflow.validator.current_section_errors(draft.candidate(), inputs, source)
+        if codes:
+            labels = {"SECTION_NOT_OFFERED": "a section is no longer open", "SECTION_CHANGED": "a section’s published details changed",
+                      "PREREQ_UNMET": "a prerequisite is missing", "PREREQ_UNKNOWN": "a prerequisite could not be verified",
+                      "SECTION_TIME_CONFLICT": "two class meetings overlap", "CALENDAR_CONFLICT": "a meeting overlaps your availability",
+                      "CREDITS_OUT_OF_RANGE": f"review requires {inputs.profile.min_credits:g}–{inputs.profile.max_credits:g} credits",
+                      "DUPLICATE_COURSE": "the course is already in your draft", "ALREADY_COMPLETED": "a course appears in your completed history",
+                      "HARD_CONSTRAINT_VIOLATION": "a meeting conflicts with your time preferences"}
+            raise HTTPException(409, "The draft needs attention: " + "; ".join(
+                labels.get(code, code.replace("_", " ").lower()) for code in codes) + ".")
+
+    @api.get("/v1/schedule-draft")
+    async def get_schedule_draft(response: Response, user: Student) -> ScheduleDraft | None:
+        response.headers["Cache-Control"] = "private, no-store"
+        inputs = await draft_inputs(user)
+        return schedule_draft(user, inputs.term) if inputs else None
+
+    @api.get("/v1/schedule-draft/options")
+    async def schedule_draft_options(response: Response, user: Student,
+                                     q: Annotated[str, Query(max_length=100)] = "") -> DraftOptions:
+        response.headers["Cache-Control"] = "private, no-store"
+        inputs = await draft_inputs(user)
+        if not inputs:
+            raise HTTPException(409, "Save a planning profile with a supported school and major first.")
+        draft = schedule_draft(user, inputs.term)
+        effective, source, unavailable = await draft_catalog(user, inputs)
+        candidate = draft.candidate()
+        choices = fitting_sections(workflow, effective, source, candidate, query=q.strip(), limit=8)
+        cards = []
+        for sections in choices:
+            card = suggestion_card(sections, source.reviews)
+            card.fit_reason = addition_reason(sections[0], inputs, source, candidate)
+            cards.append(card)
+        return DraftOptions(term=draft.term, revision=draft.revision, options=cards, calendar_unavailable=unavailable)
+
+    @api.put("/v1/schedule-draft")
+    async def edit_schedule_draft(body: DraftChange, user: Student) -> ScheduleDraft:
+        inputs = await draft_inputs(user)
+        if not inputs or inputs.term != body.term:
+            raise HTTPException(409, "Your planning term changed. Reload the draft for the new term.")
+        prior = schedule_draft(user, inputs.term)
+        check_draft_revision(prior, body)
+        if body.action == "remove":
+            course = next((s.course_id for s in prior.sections if s.id == body.section_id), None)
+            if not course:
+                raise HTTPException(404, "That section is not in your draft.")
+            sections = [s for s in prior.sections if s.course_id != course]
+        else:
+            effective, source, _ = await draft_catalog(user, inputs)
+            by_id = {s.id: s for s in source.sections}
+            lead = by_id.get(body.section_id)
+            if not lead or not lead.credits:
+                raise HTTPException(404, "That course section is not in the verified catalog.")
+            proposed = linked_bundle(lead, by_id)
+            if len([s for s in proposed if s.credits]) != 1 or any(s.course_id != lead.course_id for s in proposed):
+                raise HTTPException(409, "The required linked sections could not be verified as one course.")
+            sections = [*prior.sections, *proposed]
+            partial = effective.model_copy(update={"profile": effective.profile.model_copy(update={"min_credits": 0, "course_count": None})})
+            check_draft_fit(prior.model_copy(update={"sections": sections}), partial, source)
+            if len(eligible_sections(proposed, partial)) != len(proposed):
+                raise HTTPException(409, "This section or its linked meetings do not meet your planning profile’s eligibility rules.")
+        with store.transaction():
+            check_draft_revision(schedule_draft(user, body.term), body)
+            updated = ScheduleDraft(term=body.term, revision=body.expected_revision + 1, sections=sections)
+            store.put("schedule_drafts", user, body.term, updated)
+        return updated
+
+    @api.post("/v1/schedule-draft/review")
+    async def review_schedule_draft(body: DraftRevision, user: Student) -> ScheduleResult:
+        inputs = await draft_inputs(user)
+        if not inputs or inputs.term != body.term:
+            raise HTTPException(409, "Your planning term changed. Reload the draft for the new term.")
+        draft = schedule_draft(user, inputs.term)
+        check_draft_revision(draft, body)
+        effective, source, unavailable = await draft_catalog(user, inputs)
+        check_draft_fit(draft, effective, source)
+        by_id = {section.id: section for section in source.sections}
+        candidate = draft.candidate().model_copy(update={"sections": [by_id[s.id] for s in draft.sections]})
+        result = workflow.finish(effective, source, ([candidate], [candidate], False, []))
+        result.revision_note = "Review your hand-picked classes before selecting this schedule."
+        with store.transaction():
+            check_draft_revision(schedule_draft(user, body.term), body)
+            return persist_plan(user, inputs, update_calendar_note(result, unavailable), source)
+
     @api.get("/v1/plans/selected")
     async def selected_plan(response: Response, user: Student) -> PlanView | None:
         response.headers["Cache-Control"] = "private, no-store"
@@ -1325,7 +1433,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         ) and re.search(r"\b(?:connected|connection status)\b", query, re.I))
         export_requested = bool(inputs is None and not suggesting_courses
                                 and (CALENDAR_EXPORT.search(query) or removing_calendar))
-        calendar_week_requested = bool(inputs is None and CALENDAR_THIS_WEEK.fullmatch(query))
+        zone = ZoneInfo("America/New_York")
+        availability = availability_request(query, datetime.now(zone).date()) if inputs is None else None
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
         policy_lookup = (policy_query(body.message, conversation.last_policy)
                          if inputs is None and not (drafting_requested or export_requested or compound_drop) else None)
@@ -1334,7 +1443,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
         teaching_question = bool(inputs is None and INSTRUCTOR_QUESTION.search(query))
         instructor_opinion = bool(inputs is None and (INSTRUCTOR_OPINION.search(query) or course_instructor_question))
-        reviewing_professor = bool(inputs is None and (instructor_opinion or PROFESSOR_REVIEWS.search(query) or (
+        comparing_workload = bool(inputs is None and WORKLOAD_COMPARISON.search(query))
+        reviewing_professor = bool(inputs is None and not comparing_workload and (instructor_opinion or PROFESSOR_REVIEWS.search(query) or (
             conversation.awaiting_review_course and course_codes(query) and
             not re.search(r"\b(?:add|drop|delete|remove|replace|swap|change)\b", query, re.I)
         )))
@@ -1351,7 +1461,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses
-                       or calendar_week_requested or connection_question or follow_up_question or policy_lookup)
+                       or availability or connection_question or follow_up_question or policy_lookup or comparing_workload)
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
@@ -1411,6 +1521,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     intent = intent.model_copy(update={"action": "planning", "policy_ids": []})
                 elif personal_items and not registration_requested:
                     intent = intent.model_copy(update={"action": "semester"})
+                elif comparing_workload and current:
+                    intent = intent.model_copy(update={"action": "semester"})
                 elif research_requested or intent.action in {"research", "policy"}:
                     intent = intent.model_copy(update={"action": "research"})
                 elif read_action or (not intake_reply and not (
@@ -1462,31 +1574,22 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     f"Calendar availability is {'connected' if readable else 'disconnected'}. "
                     f"Calendar export is {'connected' if writable else 'disconnected'}."
                 ))
-        elif calendar_week_requested:
-            with span("agent", "Course Assistant"), span("skill", "Read this week's calendar availability"):
-                if guest_mode:
+        elif availability:
+            with span("agent", "Course Assistant"), span("skill", "Read Google Calendar availability"):
+                free, first_day, day_after = availability
+                if first_day is None:
+                    outcome = Message(message="Which dates should I check on your primary Google Calendar? Try “When am I free next week?”")
+                elif guest_mode:
                     outcome = Message(message="Sign in and connect Calendar availability to check your Google Calendar.")
                 else:
-                    zone = ZoneInfo("America/New_York")
-                    today = datetime.now(zone).date()
-                    start = datetime.combine(today - timedelta(days=today.weekday()), time.min, zone)
-                    end = start + timedelta(days=7)
+                    start = datetime.combine(first_day, time.min, zone)
+                    end = datetime.combine(day_after, time.min, zone)
                     try:
                         blocks = await calendar.busy_between(user, start, end, ["primary"])
                     except CalendarUnavailable as exc:
                         outcome = Message(message=str(exc))
                     else:
-                        lines = []
-                        for block in sorted(blocks, key=lambda item: item.start)[:20]:
-                            begin, finish = block.start.astimezone(zone), block.end.astimezone(zone)
-                            finish_format = "%-I:%M %p" if finish.date() == begin.date() else "%a, %b %-d at %-I:%M %p"
-                            lines.append(f"• {begin:%a, %b %-d at %-I:%M %p} to {finish:{finish_format}}")
-                        if len(blocks) > 20:
-                            lines.append(f"{len(blocks) - 20} more busy blocks.")
-                        outcome = Message(message=(
-                            "Busy times on your primary Google Calendar this week (ET)\n" + "\n".join(lines)
-                            if lines else "Your primary Google Calendar has no busy blocks this week."
-                        ))
+                        outcome = Message(message=availability_message(free, start, end, blocks))
         elif registration_requested:
             with span("agent", "Academic Research Agent"), span("skill", "Look up published registration dates") as details:
                 saved = await read_profile(user) if not requested else None
@@ -1706,7 +1809,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         details.update(has_schedule_context=current_plan is not None, semester_items=len(events))
                     with span("skill", "Give grounded semester guidance") as details:
                         outcome = (None if drafting_requested or (
-                            follow_up_question and re.search(r"\b(?:requirement|count toward|graduat|trade.?off|compare)\w*\b", query, re.I)
+                            follow_up_question and not comparing_workload
+                            and re.search(r"\b(?:requirement|count toward|graduat|trade.?off|compare)\w*\b", query, re.I)
                         ) else assistant.answer(
                             message=query, profile=current_profile, plan=current_plan, events=events,
                         ))
@@ -1743,7 +1847,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                                 outcome = Message(message=f"I don’t have verified instructor listings for {target_term} in this schedule context.")
                         elif reviewing_professor:
                             outcome = await professor_reviews(body.message, current_plan, conversation)
-                        elif (current_plan and COURSE_WORKLOAD_QUESTION.search(query)
+                        elif (current_plan and not comparing_workload and COURSE_WORKLOAD_QUESTION.search(query)
                               and mentioned_courses(query, current_plan.recommended.candidate.sections)):
                             outcome = await professor_reviews(query, current_plan, conversation)
                         elif export_requested and guest_mode:
