@@ -3,7 +3,7 @@ import unittest
 from planner.comparison import judge_payload
 from planner.fixture import demo_snapshot
 from planner.programs import (COLLEGE_PROGRAMS, college_rules, environmental_engineering_rules, gs_core_rules,
-                              needs_college_seminar_permission)
+                              mechanical_engineering_rules, needs_college_seminar_permission)
 from planner.schema import Candidate, ProfileSettings
 from planner.sources import course_code, elective_rules, meetings_for, program_rule
 from planner.workflow import PlanningWorkflow, requirement_assignment
@@ -153,3 +153,29 @@ class CollegePrograms(unittest.TestCase):
         result = workflow.run(explicit, snapshot)
         recommended = {section.course_id for section in result.recommended.candidate.sections}
         self.assertEqual(recommended, {*list(courses)[:3], "IEOR E4012"})
+
+    def test_senior_mechanical_engineering_uses_capstone_and_major_electives(self):
+        snapshot = demo_snapshot()
+        codes = ("STAT GU4221", "MATH GU4200", "MECE E3430", "MECE E4313", "ENME E4113", "EEME E4601")
+        sections = [snapshot.sections[0].model_copy(update={
+            "id": code, "course_id": code, "credits": 3, "status": "open",
+            "prerequisites": [["MECE E3420"]] if code == "MECE E3430" else [],
+            "meetings": meetings_for([f"{day} 9:00am - 9:50am"], snapshot.term),
+        }) for code, day in zip(codes, ("M", "T", "W", "Th", "F", "Sa"))]
+        snapshot = snapshot.model_copy(update={
+            "major": "SEAS-MECE-BS", "sections": sections, "requirements": mechanical_engineering_rules(),
+            "reviews": [], "demo": False,
+        })
+        inputs = ProfileSettings(school="SEAS", major="Mechanical Engineering", term=snapshot.term,
+                                 graduation_term=snapshot.term, year=4, max_credits=15,
+                                 completed_course_codes=["MECE E3420"]).to_plan_input()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, snapshot)
+        candidate = result.recommended.candidate
+        self.assertEqual({section.course_id for section in candidate.sections}, set(codes[2:]))
+        self.assertIn("4 of 4 courses", result.major_fit_note)
+        self.assertEqual(workflow.validator.errors(candidate, inputs, snapshot), [])
+
+        preference = inputs.profile.model_copy(update={"preferred_courses": ["STAT GU4221"], "course_count": 5})
+        requested = workflow.run(inputs.model_copy(update={"profile": preference}), snapshot)
+        self.assertEqual({section.course_id for section in requested.recommended.candidate.sections}, set(codes) - {"MATH GU4200"})

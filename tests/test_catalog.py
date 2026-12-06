@@ -64,6 +64,13 @@ class Catalog(unittest.TestCase):
         self.assertIsNone(parse("Prerequisites: COMS W4170 and permission of the instructor."))
         self.assertIsNone(parse("Prerequisites: COMS W4170 or COMS W4160 and COMS W3134."))
 
+    def test_senior_mechanical_design_prerequisite_is_recognized_from_bulletin_markup(self):
+        block = BeautifulSoup(
+            '<div><span class="prereq">Prerequisites: (<a class="bubblelink">MECE E3420</a>) '
+            'MECE E3420</span></div>', "html.parser",
+        )
+        self.assertEqual(prerequisites(block, "MECE E3430"), [["MECE E3420"]])
+
     def test_manual_course_query_reports_provenance_and_operator_gate(self):
         with patch("planner.api.directory_rows", new_callable=AsyncMock,
                    return_value=([EXAMPLE], "local_backup", datetime.now(timezone.utc))) as fetch:

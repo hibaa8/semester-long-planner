@@ -29,7 +29,7 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
     suggestions = []
-    for group in workflow.preferences.order(inputs, snapshot):
+    for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing)):
         code = group[0].course_id
         if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
             continue

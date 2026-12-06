@@ -179,12 +179,20 @@ def requirement_assignment(requirements, completed, planned=()):
     return assignment
 
 
+def course_requirement_priorities(requirements, completed, courses):
+    return {
+        course: requirement_priority(requirements[index])
+        for (index, _), course in requirement_assignment(requirements, completed, sorted(courses)).items()
+        if course in courses
+    }
+
+
 class PreferencesAgent:
-    def order(self, request: PlanInput, snapshot: TermSnapshot) -> list[list[Section]]:
+    def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=()) -> list[list[Section]]:
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
         interests = set(request.profile.interests)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
-        assigned = requirement_assignment(snapshot.requirements, completed)
+        assigned = requirement_assignment(snapshot.requirements, completed, planned)
         needed = defaultdict(int)
         sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
@@ -230,7 +238,7 @@ class PreferencesAgent:
             ) if course.startswith(("HUMA ", "COCI ", "AH")) else 0
             return (not possible, course in completed, course not in preferred,
                     not (course in sequence and needed[course] >= 3), needed[course] != 4,
-                    not teacher, needed[course] < 2, course not in major_courses, -needed[course],
+                    snapshot.demo and not teacher, needed[course] < 2, course not in major_courses, -needed[course], not teacher,
                     course not in unlocks, -match,
                     senior_cs and not major_adjacent(course) and needed[course] == 1,
                     (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0,
@@ -338,6 +346,9 @@ class SchedulingAgent:
         major_courses = major_course_codes(request.profile.major,
                                          (section for group in groups for section in group), requirements)
         in_major = [group[0].course_id in major_courses for group in groups]
+        major_suffix = [0] * (len(groups) + 1)
+        for i in reversed(range(len(groups))):
+            major_suffix[i] = major_suffix[i + 1] + bool(bundles[i] and in_major[i])
 
         def visit(indices, sections, credits, target, meetings, phase, minimum_major, major_count):
             nonlocal examined, limited
@@ -347,7 +358,8 @@ class SchedulingAgent:
                 return
             if phase and (examined > phase[0] or monotonic() > phase[1]):
                 return
-            if minimum_major > major_count and sum(in_major[i] for i in indices) < minimum_major - major_count:
+            major_needed = minimum_major - major_count
+            if major_needed > 0 and (not indices or major_suffix[indices[0]] < major_needed):
                 return
             if (major_count >= minimum_major and credits >= request.profile.min_credits
                     and (target is None or count_courses(sections) == target)):
@@ -356,7 +368,7 @@ class SchedulingAgent:
                                 sections=sections, credits=credits)
             if target is not None:
                 remaining = target - count_courses(sections)
-                if remaining <= 0 or len(indices) < remaining:
+                if remaining <= 0 or len(indices) < remaining or major_needed > remaining:
                     return
             used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
             scheduled = {s.course_id for s in sections}
@@ -370,6 +382,10 @@ class SchedulingAgent:
             for position, i in choices:
                 if limited or (phase and (examined > phase[0] or monotonic() > phase[1])):
                     return
+                if major_suffix[i + 1] + in_major[i] < major_needed:
+                    continue
+                if target is not None and major_needed == remaining and not in_major[i]:
+                    continue
                 code = groups[i][0].course_id
                 if use_load_target and alternatives.get(code, set()) & scheduled:
                     continue
@@ -433,18 +449,20 @@ class SchedulingAgent:
                     candidates.setdefault(candidate.id, candidate)
                     if len(candidates) >= max(1, limit // 3):
                         break
-                preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
-                major_target = min(sum(in_major[i] for i in all_indices), preferred_load or 4)
-                for minimum_major in range(major_target, 0, -1):
-                    phase = (examined + 1_000, monotonic() + .025)
-                    for candidate in proposals(preferred_load, all_indices, phase, minimum_major):
-                        candidates.setdefault(candidate.id, candidate)
-                        if len(candidates) >= (limit + 1) // 2:
-                            break
+
+            preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
+            major_target = min(major_suffix[0], preferred_load or 4)
+            for minimum_major in range(major_target, 0, -1):
+                phase = (examined + 1_000, monotonic() + .025)
+                # A feasible four-course plan can cover more of the major than a five-course plan.
+                for candidate in proposals(target, all_indices, phase, minimum_major):
+                    candidates.setdefault(candidate.id, candidate)
                     if len(candidates) >= (limit + 1) // 2:
                         break
+                if len(candidates) >= (limit + 1) // 2:
+                    break
 
-            if request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4:
+            if request.profile.major.endswith(("-CS-BS", "-CS-BA")):
                 # Explore schedules with a wider elective mix even when the
                 # first viable combinations cluster in math and statistics.
                 diverse_indices = tuple(i for i in all_indices
@@ -751,18 +769,23 @@ class EvaluationAgent:
         def key(result):
             candidate = result.candidate
             courses = {s.course_id for s in candidate.sections if s.credits}
-            credited = {}
-            for (index, _), course in requirement_assignment(snapshot.requirements, completed, sorted(courses)).items():
-                if course in courses:
-                    credited[course] = max(credited.get(course, 0), requirement_priority(snapshot.requirements[index]))
+            credited = course_requirement_priorities(snapshot.requirements, completed, courses)
             levels = Counter(credited.values())
             professors = sum(
                 any(same_instructor(s.instructor, name) for s in candidate.sections)
                 for name in request.profile.preferred_instructors
             )
+            unrelated = sum(
+                section.credits > 0 and section.course_id not in credited
+                and section.course_id not in major_courses and section.course_id not in preferred
+                and not any(matches_interest(section, interest) for interest in request.profile.interests)
+                and not any(same_instructor(section.instructor, name) for name in request.profile.preferred_instructors)
+                for section in candidate.sections
+            )
             concentration = 0
             related_electives = 0
-            if request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4:
+            if ((request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4)
+                    or (not snapshot.demo and request.profile.major.endswith(("-CS-BS", "-CS-BA")))):
                 related_electives = sum(
                     1 for section in candidate.sections if section.credits and credited.get(section.course_id) == 1
                     and (major_adjacent(section.course_id)
@@ -775,8 +798,9 @@ class EvaluationAgent:
                 ) - 2)
             progress_tier = (
                 -sum(course in sequence and priority >= 3 for course, priority in credited.items()),
-                -levels[4], -len(courses & preferred), -professors, -levels[3], -levels[2],
-                -len(courses & major_courses), -levels[1], concentration, -related_electives,
+                -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3], -levels[2],
+                -len(courses & major_courses), -professors, -levels[1], concentration, -related_electives,
+                unrelated if not snapshot.demo else 0,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
                                     if credited.get(course, 0) <= 1}
@@ -968,12 +992,20 @@ class PlanningWorkflow:
             )
         policy = load_guidance(request.profile.major)
         warnings = list(snapshot.warnings)
-        if not snapshot.demo and request.profile.major.endswith(("-CS-BS", "-CS-BA")):
+        major_fit_note = None
+        if not snapshot.demo and snapshot.requirements:
             major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
-            completed = set(request.profile.completed_courses)
-            if major_courses - completed and not any(s.course_id in major_courses for s in winner.candidate.sections):
-                warnings.insert(0, "This schedule has no CS department courses or verified CS area foundations. "
-                                   "Review the term’s section availability, your completed courses, and scheduling constraints before saving.")
+            completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+            courses = {section.course_id for section in winner.candidate.sections if section.credits}
+            credited = course_requirement_priorities(snapshot.requirements, completed, courses)
+            related = (courses & major_courses) | {course for course, priority in credited.items() if priority >= 3}
+            if related:
+                major_fit_note = f"{len(related)} of {len(courses)} courses are in your major or advance a published major requirement."
+                if len(related) * 2 < len(courses):
+                    major_fit_note += " Check open sections and prerequisites for other ways to advance your major this term."
+            else:
+                major_fit_note = ("The search found no major coursework that fit this schedule. "
+                                  "Review available sections, prerequisites and time constraints before saving.")
         priorities = {rule.source.id: requirement_priority(rule) for rule in snapshot.requirements}
         if snapshot.requirements and not any(
             priorities.get(source.id, 0) >= 3 for source in winner.citations
@@ -1010,7 +1042,7 @@ class PlanningWorkflow:
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
-                              demo=snapshot.demo, scoring_version="columbia-rubric-v9", warnings=warnings, generated_count=len(candidates),
+                              demo=snapshot.demo, scoring_version="columbia-rubric-v10", warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
-                              load_guidance=policy["description"] if policy else None)
+                              load_guidance=policy["description"] if policy else None, major_fit_note=major_fit_note)

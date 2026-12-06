@@ -85,6 +85,8 @@ def prerequisites(block, code):
         return [values]
     if code == "COMS W3157" and set(values) == {"COMS W3134", "COMS W3137"}:
         return [[value] for value in values]
+    if code == "MECE E3430" and values == ["MECE E3420"]:
+        return [values]
     if code == "COMS W4701" and "any course on probability" in sentence.casefold() and set(values) == {
         "COMS W3134", "COMS W3136", "COMS W3137"
     }:
@@ -99,7 +101,8 @@ def prerequisites(block, code):
         # clear Data Structures and Discrete Math path through the requirement.
         return [["COMS W3134", "COMS W3203"]]
     expression = re.sub(r"^prerequisites?:\s*", "", sentence, flags=re.I)
-    expression = re.sub(r"[;., ]+or instructor['’]s permission[. ]*$", "", expression, flags=re.I).strip(" .")
+    expression = re.sub(r"[;., ]+or (?:instructor['’]s permission|the equivalent)[. ]*$", "", expression,
+                        flags=re.I).strip(" .")
     # Only accept unambiguous OR lists or ANDs of parenthesized OR lists.
     groups = re.split(r"(?<=\))\s+and\s+(?=\()", expression, flags=re.I)
     options = []
@@ -439,7 +442,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     elif major == "SEAS-MECE-BS":
         requirements.extend(mechanical_engineering_rules())
     else:
-        requirements.extend(college_rules(major, section_records, special_electives=special_electives))
+        requirements.extend(college_rules(major, [*templates.values(), *section_records],
+                                          special_electives=special_electives))
     requirements.extend(core_rules)
     directory_warning = {
         "live_api": "Course Directory API data was retrieved during this refresh.",

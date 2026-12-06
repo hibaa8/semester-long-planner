@@ -248,6 +248,7 @@ class ScheduleResult(StrictModel):
     rejected: list[Rejection] = Field(default_factory=list)
     rubric: dict[str, float] = Field(default_factory=dict)
     load_guidance: str | None = None
+    major_fit_note: str | None = None
     revision_note: str | None = None
     generated_count: int
     validated_count: int
