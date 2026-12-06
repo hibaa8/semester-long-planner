@@ -21,9 +21,11 @@ from planner.comparison import (ONE_SHOT_PROMPT, ONE_SHOT_VERSION, OneShotResult
 from planner.config import DEFAULT_MODEL, load_settings
 from planner.registration import POLICY_RECORDS
 from planner.schema import Blocked, Candidate, Interval, PlanInput, Profile, TermSnapshot
-from planner.sources import fetch_reviews, fetch_snapshot
+from planner.sources import REVIEW_PAIR_LIMIT, fetch_reviews, fetch_snapshot, plan_review_sections
 from planner.tracing import active_trace, RunTrace, write_trace
 from planner.workflow import SCORING_VERSION, PlanningWorkflow
+from evaluations.advisor_review import advisor_review
+from evaluations.elective_profiles import elective_profiles
 
 TERM = "2027-spring"
 PROGRAMS = ("SEAS-CS-BS", "CC-PSYC-BA", "CC-POLS-BA")
@@ -79,7 +81,7 @@ def profile_for(index, spec):
     ))
 
 
-async def benchmark(output):
+async def benchmark(output, *, electives=False, review_model=None):
     load_settings()
     baseline_model = os.getenv("PLANNER_ONE_SHOT_MODEL", "gpt-6-sol")
     judge_model = os.getenv("PLANNER_EVALUATION_MODEL") or os.getenv("PLANNER_OPENAI_MODEL") or DEFAULT_MODEL
@@ -87,6 +89,9 @@ async def benchmark(output):
     rows, date = await asyncio.to_thread(catalog.latest_rows, TERM)
     if not rows:
         raise RuntimeError("A hosted Spring 2027 catalog is required.")
+    print(f"Supabase {TERM}: {len(rows):,} Directory sections", flush=True)
+    profiles = list(elective_profiles(TERM)) if electives else [profile_for(i, case) for i, case in enumerate(CASES)]
+    programs = tuple(dict.fromkeys(inputs.profile.major for inputs in profiles))
 
     async def stored(term):
         return (rows, date) if term == TERM else ([], None)
@@ -98,9 +103,12 @@ async def benchmark(output):
             snapshots = {major: TermSnapshot.model_validate(data)
                          for major, data in json.loads(snapshots_file.read_text()).items()}
         else:
+            snapshots = {}
+        missing = [major for major in programs if major not in snapshots]
+        if missing:
             loaded = await asyncio.gather(*(fetch_snapshot(client, TERM, major, POLICY_RECORDS, stored=stored)
-                                            for major in PROGRAMS))
-            snapshots = dict(zip(PROGRAMS, loaded))
+                                            for major in missing))
+            snapshots.update(zip(missing, loaded, strict=True))
             snapshots_file.write_text(json.dumps({major: s.model_dump(mode="json") for major, s in snapshots.items()}))
         workflow = PlanningWorkflow()
         rule_hashes = {
@@ -123,8 +131,7 @@ async def benchmark(output):
         checkpoint = output.with_name("baselines.json")
         saved = json.loads(checkpoint.read_text()) if checkpoint.exists() else {}
 
-        async def prepare(index, spec):
-            inputs = profile_for(index, spec)
+        async def prepare(index, inputs):
             snapshot = snapshots[inputs.profile.major]
             trace = RunTrace("columbia-benchmark")
             token = active_trace.set(trace)
@@ -144,7 +151,7 @@ async def benchmark(output):
             finally:
                 active_trace.reset(token)
 
-        batches = await asyncio.gather(*(prepare(i, case) for i, case in enumerate(CASES)))
+        batches = await asyncio.gather(*(prepare(i, inputs) for i, inputs in enumerate(profiles)))
         instructor_sections = {}
         for _, _, _, prepared, baseline in batches:
             relevant = list(baseline.candidate.sections)
@@ -159,16 +166,19 @@ async def benchmark(output):
         pairs = list(pairs.values())
         reviews = []
         review_warnings = []
-        for start in range(0, len(pairs), 12):
-            matched, warnings = await fetch_reviews(client, [s for group in pairs[start:start + 12] for s in group])
+        for start in range(0, len(pairs), REVIEW_PAIR_LIMIT):
+            matched, warnings = await fetch_reviews(client, [s for group in pairs[start:start + REVIEW_PAIR_LIMIT] for s in group])
             reviews.extend(matched)
             review_warnings.extend(warnings)
         print(f"CULPA: {len(pairs)} course/instructor pairs, {len(reviews)} matched section-review records", flush=True)
 
         async def compare(index, batch):
             inputs, snapshot, trace, prepared, baseline = batch
-            available = {s.id for s in snapshot.sections}
-            enriched = snapshot.model_copy(update={"reviews": [r for r in reviews if r.section_id in available]})
+            ranked_sections = [] if isinstance(prepared, Blocked) else plan_review_sections(prepared[1])
+            live_pairs = set(list(dict.fromkeys((s.course_id, s.instructor) for s in ranked_sections if s.instructor))[:REVIEW_PAIR_LIMIT])
+            live_ids = {s.id for s in ranked_sections if (s.course_id, s.instructor) in live_pairs}
+            live_reviews = [r for r in reviews if r.section_id in live_ids]
+            enriched = snapshot.model_copy(update={"reviews": live_reviews})
             token = active_trace.set(trace)
             try:
                 primary = prepared if isinstance(prepared, Blocked) else workflow.finish(inputs, enriched, prepared)
@@ -179,6 +189,24 @@ async def benchmark(output):
                 focused = [r for r in reviews if r.section_id in review_ids]
                 verdict = await model_call(judge_schedules, judge_model, candidate, baseline, inputs, enriched, workflow,
                                            focused, community_evidence(sections), primary_first=index % 2 == 0)
+                reverse = None
+                advisor = None
+                if electives:
+                    reverse = await model_call(judge_schedules, judge_model, candidate, baseline, inputs, enriched, workflow,
+                                               focused, community_evidence(sections), primary_first=index % 2 != 0)
+                if review_model and not isinstance(primary, Blocked):
+                    selected, advisor = await model_call(advisor_review, review_model, primary, inputs, enriched, live_reviews)
+                    if selected.id != candidate.id:
+                        comparison = OneShotResult(candidate=candidate, rationale="", validation_errors=[])
+                        compared_sections = [*selected.sections, *candidate.sections]
+                        compared_ids = {s.id for s in compared_sections}
+                        advisor_checks = await asyncio.gather(*(
+                            model_call(judge_schedules, judge_model, selected, comparison, inputs, enriched, workflow,
+                                       [r for r in reviews if r.section_id in compared_ids], community_evidence(compared_sections),
+                                       primary_first=first) for first in (True, False)
+                        ))
+                        advisor.update({"sections": [public_section(s) for s in selected.sections],
+                                        "judgments": [check.model_dump(mode="json") for check in advisor_checks]})
                 path = write_trace("traces", trace.report(200))
                 print(f"{index + 1:02}: judged {verdict.primary.score:.1f} / {verdict.one_shot.score:.1f}", flush=True)
                 return {
@@ -189,6 +217,8 @@ async def benchmark(output):
                     "primary_blocked": primary.codes if isinstance(primary, Blocked) else [],
                     "primary_rationale": [] if isinstance(primary, Blocked) else primary.recommended.rationale,
                     "baseline_rationale": baseline.rationale, "judge": verdict.model_dump(mode="json"),
+                    **({"judge_reversed": reverse.model_dump(mode="json")} if reverse else {}),
+                    **({"advisor": advisor} if advisor else {}),
                     "instructor_sections_matched": len({r.section_id for r in focused}),
                     "trace_id": path.stem,
                 }
@@ -197,18 +227,22 @@ async def benchmark(output):
 
         output.parent.mkdir(parents=True, exist_ok=True)
         metadata = {"term": TERM, "model": judge_model, "baseline_model": baseline_model, "baseline_version": ONE_SHOT_VERSION,
-                    "planner_scoring_version": SCORING_VERSION, "judge_evidence_version": "verified-progress-v1",
+                    "planner_scoring_version": SCORING_VERSION, "judge_evidence_version": "verified-coursework-v2",
                     "baseline_effort": "medium" if baseline_model.startswith("gpt-6") else None,
                     "catalog": "Supabase planner schema",
+                    "directory_rows": len(rows), "profiles": len(profiles),
+                    "suite": "elective-profiles-v1" if electives else "shared",
+                    "review_model": review_model,
                     "as_of": datetime.now(timezone.utc).isoformat(),
                     "review_pairs": len(pairs), "review_warnings": sorted(set(review_warnings))}
         previous = json.loads(output.read_text()) if output.exists() else {}
         existing = previous.get("cases", []) if all(
             previous.get("metadata", {}).get(field) == metadata[field]
-            for field in ("baseline_model", "model", "baseline_version", "planner_scoring_version", "judge_evidence_version")
+            for field in ("baseline_model", "model", "baseline_version", "planner_scoring_version", "judge_evidence_version", "suite", "review_model")
         ) else []
         outcomes = {item["case"]: item for item in existing
-                    if item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")
+                    if 1 <= item["case"] <= len(batches)
+                    and item["request"] == batches[item["case"] - 1][0].model_dump(mode="json")
                     and item["snapshot"] == batches[item["case"] - 1][1].id}
 
         async def save_comparison(index, batch):
@@ -223,4 +257,7 @@ async def benchmark(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path(".planner/evaluation/columbia-results.json"))
-    asyncio.run(benchmark(parser.parse_args().output))
+    parser.add_argument("--electives", action="store_true", help="Evaluate the held-out elective profiles in both judge orders.")
+    parser.add_argument("--review-model", help="Also evaluate a single advisor review of validated alternatives.")
+    args = parser.parse_args()
+    asyncio.run(benchmark(args.output, electives=args.electives, review_model=args.review_model))

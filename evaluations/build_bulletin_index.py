@@ -53,7 +53,8 @@ async def build():
         list(bulletin_sections(page, url, "", course_templates=templates, with_sections=False))
         for code, template in templates.items():
             if template.prerequisites is not None:
-                catalog.setdefault(code, [url, template.credits, template.prerequisites])
+                catalog.setdefault(code, [url, template.credits, template.prerequisites,
+                                          template.title, template.catalog_terms, template.catalog_expectations])
     return {"observed_on": date.today().isoformat(), "department_pages": len(urls) - len(unavailable), "unavailable": unavailable, "courses": catalog}
 
 
@@ -64,8 +65,11 @@ def main():
     index = asyncio.run(build())
     if len(index["courses"]) < 1000 or index["department_pages"] < 65:
         raise SystemExit("Bulletin coverage unexpectedly low.")
-    args.output.write_text(json.dumps(index, separators=(",", ":"), sort_keys=True) + "\n")
-    print(f"{len(index['courses']):,} course rules from {index['department_pages']} department pages")
+    courses = index.pop("courses")
+    header = json.dumps(index, separators=(",", ":"), sort_keys=True)
+    rows = [json.dumps({code: courses[code]}, separators=(",", ":"), ensure_ascii=False)[1:-1] for code in sorted(courses)]
+    args.output.write_text(header[:-1] + ',"courses":{\n' + ',\n'.join(rows) + '\n}}\n', encoding="utf-8")
+    print(f"{len(courses):,} course rules from {index['department_pages']} department pages")
 
 
 if __name__ == "__main__":

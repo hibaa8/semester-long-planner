@@ -1,4 +1,5 @@
 import re
+from collections import Counter
 from functools import lru_cache
 
 
@@ -38,11 +39,34 @@ INTERESTS = (
     ("comparative politics", "comparative government", "comparative political economy", "political systems"),
     ("international politics", "international relations"),
     ("design", "interaction design", "user interface design", "human computer interaction"),
+    ("mental health", "psychopathology", "clinical psychology", "psychiatry", "psychological disorders"),
+    ("public health", "population health", "health policy", "epidemiology"),
+    ("environmental justice", "climate justice", "environmental inequality"),
+    ("climate policy", "climate governance", "climate change policy", "environmental policy"),
+    ("urban planning", "city planning", "urban design", "urban policy"),
+    ("robotics", "robot", "robots", "robotic systems", "autonomous systems"),
+    ("computer security", "cybersecurity", "cyber security", "information security", "network security"),
+    ("public policy", "policy analysis", "policy evaluation", "policy design"),
+    ("biomaterials", "biological materials", "biomedical materials"),
 )
+
+COMMON_WORDS = frozenset("the and for with this that will from are not their all which into how have has may "
+                        "course courses students study studies topics introduction through including class "
+                        "such also other work based about using use than over these each different both its "
+                        "was been they them can what when where course lectures semester major department".split())
+INTEREST_TERMS = tuple(dict.fromkeys(term for group in INTERESTS for term in group))
+
+
+def catalog_search_terms(description):
+    """Retain compact search terms from the catalog, without copying its descriptions into the index."""
+    text = f" {phrase(description)} "
+    phrases = [term for term in INTEREST_TERMS if f" {term} " in text]
+    counts = Counter(word for word in text.split() if len(word) >= 3 and word.isalpha() and word not in COMMON_WORDS)
+    return sorted(set(phrases) | {word for word, _ in counts.most_common(65)})
 
 
 @lru_cache(maxsize=4096)
-def interest_strength(title, description, topics, interest):
+def interest_strength(title, description, topics, interest, catalog_terms=()):
     wanted = phrase(interest)
     if not wanted:
         return 0
@@ -51,11 +75,16 @@ def interest_strength(title, description, topics, interest):
     if any(f" {alias} " in primary or alias in topics for alias in aliases):
         return 2
     body = f" {phrase(description)} "
-    return int(any(f" {alias} " in body for alias in aliases))
+    if any(f" {alias} " in body or alias in catalog_terms for alias in aliases):
+        return 1
+    # For interests without a predefined synonym, match both meaningful words
+    # in the catalog. Require more than a lone generic token.
+    words = set(wanted.split()) - COMMON_WORDS
+    return int(len(words) >= 2 and words <= set(catalog_terms))
 
 
 def matches_interest(section, interest):
-    return interest_strength(section.title, section.description, tuple(section.topics), interest)
+    return interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
 
 
 TEACHING_STYLES = (

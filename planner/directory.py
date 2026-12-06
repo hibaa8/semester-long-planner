@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 from collections import defaultdict
 from functools import lru_cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ DIRECTORY_URL = "https://academic.cuit.columbia.edu/opendataservice/doc/json"
 DEFAULT_BACKUP = ".planner/course-directory-backup.json"
 DIRECTORY_COURSE = re.compile(r"([A-Z]{2,5})([0-9]{4})([A-Z]{1,2})([A-Z0-9]{3})")
 DAY_PATTERN = re.compile(r"^\s*([MTWRFSU ]+?)\s+(\d{1,2}:\d{2}[AP])\s*-\s*(\d{1,2}:\d{2}[AP])", re.ASCII)
+BULLETIN_INDEX_PATH = Path(__file__).with_name("resources") / "columbia-bulletin-index.json"
 
 
 def registrar_term(term: str) -> str:
@@ -77,10 +79,14 @@ async def directory_rows(client: httpx.AsyncClient, term, *, source="auto", stor
 
 @lru_cache(maxsize=1)
 def bulletin_index():
-    path = Path(__file__).with_name("resources") / "columbia-bulletin-index.json"
-    if not path.is_file():
+    if not BULLETIN_INDEX_PATH.is_file():
         return {}
-    return json.loads(path.read_text(encoding="utf-8"))["courses"]
+    return json.loads(BULLETIN_INDEX_PATH.read_text(encoding="utf-8"))["courses"]
+
+
+@lru_cache(maxsize=1)
+def bulletin_index_fingerprint():
+    return sha256(BULLETIN_INDEX_PATH.read_bytes()).hexdigest() if BULLETIN_INDEX_PATH.is_file() else ""
 
 
 def merge_directory(sections, rows, term, expand_meetings, *, templates=None, live=True):
@@ -110,10 +116,11 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
             if len(options) == 1:
                 code = options[0]
         template = previous or by_course.get(code)
-        if not template and code in course_evidence:
-            url, credits, prerequisites = course_evidence[code]
+        evidence = course_evidence.get(code)
+        if not template and evidence:
+            url, credits, prerequisites = evidence[:3]
             template = Section(
-                id=code, course_id=code, title=str(row.get("CourseTitle") or code).strip(),
+                id=code, course_id=code, title=(evidence[3] if len(evidence) >= 5 else str(row.get("CourseTitle") or code)).strip(),
                 credits=credits, status="unknown", meetings=None, prerequisites=prerequisites,
                 source=Citation(id=code, kind="section", title=code, url=url),
             )
@@ -158,6 +165,8 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
         topic_title = subtitle if code == "COMS W4995" and subtitle else template.title
         result[id_] = template.model_copy(update={
             "id": id_, "status": status, "credits": credits or template.credits, "title": topic_title,
+            "catalog_terms": template.catalog_terms or (evidence[4] if evidence and len(evidence) >= 5 else []),
+            "catalog_expectations": template.catalog_expectations or (evidence[5] if evidence and len(evidence) >= 6 else []),
             "instructor": instructor or template.instructor,
             "enrolled": count, "capacity": size or None,
             "meetings": meetings or None,

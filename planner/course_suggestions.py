@@ -23,13 +23,14 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
         "profile": profile.model_copy(update={"min_credits": 0, "max_credits": remaining, "course_count": None}),
         "busy_blocks": [*inputs.busy_blocks, *fixed],
     })
-    available = {section.id for section in eligible_sections(snapshot.sections, request)}
+    eligible = eligible_sections(snapshot.sections, request)
+    available = {section.id for section in eligible}
     covered = existing | set(profile.completed_courses)
     redundant = set().union(*(choices - set(profile.preferred_courses)
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
     suggestions = []
-    for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing)):
+    for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing), section_pool=eligible):
         code = group[0].course_id
         if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
             continue
@@ -94,7 +95,8 @@ def addition_reason(section, inputs, snapshot, schedule):
         reasons.append("In your major’s subject area. Confirm elective credit in Stellic.")
     interest = next((item for item in inputs.profile.interests if matches_interest(section, item)), None)
     if interest:
-        reasons.append(f"Matches your interest in {interest}.")
+        evidence = "Course title" if matches_interest(section, interest) == 2 else "Catalog description"
+        reasons.append(f"{evidence} supports your interest in {interest}.")
     if section.enrolled is not None and section.capacity:
         reasons.append(f"Published enrollment was {section.enrolled} of {section.capacity}.")
     return " ".join(reasons) or "Fits your current timetable and credit limit."

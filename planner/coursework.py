@@ -7,6 +7,25 @@ from .preference_evidence import same_instructor
 COURSE_LEVEL_GUIDE = "https://bulletin.columbia.edu/general-studies/courses/key-to-course-listings/"
 LEVEL_INTENSITY = (.12, .24, .38, .55, .69, .81, .88, .93, .97)
 
+CATALOG_EXPECTATIONS = (
+    ("weekly problem sets", r"weekly (?:graded )?(?:problem sets|homework assignments)"),
+    ("weekly readings", r"weekly (?:assigned )?(?:reading assignments|readings)"),
+    ("weekly lab work", r"weekly (?:scheduled )?(?:lab sessions|lab work|laboratory sessions|laboratory work)"),
+    ("hands-on projects", r"hands[- ]on (?:design )?projects"),
+    ("group project", r"(?:team|group)[- ](?:design )?projects?"),
+    ("research paper", r"(?:final|original|independent|a) research paper"),
+    ("research project", r"(?:semester[- ]long|final|original|independent|a) research project"),
+    ("final project", r"final (?:design |course )?project"),
+    ("final exam", r"final (?:written )?(?:exam|examination)"),
+    ("class discussions", r"(?:weekly|in[- ]class|student[- ]led) discussions"),
+)
+
+
+def catalog_expectations(description):
+    """Extract explicit descriptions of course work and assessment format."""
+    return [label for label, pattern in CATALOG_EXPECTATIONS
+            if re.search(rf"\b{pattern}\b", description, re.I)]
+
 COMMUNITY = {
     "COMS W3157": [
         {"url": "https://www.reddit.com/r/columbia/comments/gos4p9/",

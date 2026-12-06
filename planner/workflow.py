@@ -18,7 +18,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v11"
+SCORING_VERSION = "columbia-rubric-v13"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -189,7 +189,7 @@ def course_requirement_priorities(requirements, completed, courses):
 
 
 class PreferencesAgent:
-    def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=()) -> list[list[Section]]:
+    def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=(), section_pool=None) -> list[list[Section]]:
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
         interests = set(request.profile.interests)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
@@ -219,7 +219,7 @@ class PreferencesAgent:
         }
         senior_cs = request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4
         groups = defaultdict(list)
-        for section in snapshot.sections:
+        for section in snapshot.sections if section_pool is None else section_pool:
             groups[section.course_id].append(section)
 
         def key(group):
@@ -239,8 +239,9 @@ class PreferencesAgent:
             ) if course.startswith(("HUMA ", "COCI ", "AH")) else 0
             return (not possible, course in completed, course not in preferred,
                     not (course in sequence and needed[course] >= (3 if snapshot.demo else 2)), needed[course] != 4,
-                    snapshot.demo and not teacher, needed[course] < 2, course not in major_courses, -needed[course], not teacher,
-                    course not in unlocks, -match,
+                    snapshot.demo and not teacher, needed[course] < 3,
+                    course not in major_courses and (not match or snapshot.demo), -needed[course], not teacher,
+                    course not in unlocks, -match, course not in major_courses,
                     senior_cs and not major_adjacent(course) and needed[course] == 1,
                     (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0,
                     -enrollment, course)
@@ -454,20 +455,26 @@ class SchedulingAgent:
                         break
 
             if request.profile.interests and not focus and not previous:
-                fits = {i: max(matches_interest(groups[i][0], interest) for interest in request.profile.interests)
-                        for i in all_indices}
-                interest_courses = sorted((i for i in all_indices if fits[i]), key=lambda i: (-fits[i], i))[:12]
+                by_interest = [sorted((i for i in all_indices if matches_interest(groups[i][0], interest)),
+                                      key=lambda i: (-matches_interest(groups[i][0], interest), i))
+                               for interest in request.profile.interests]
+                # Give each interest and its strongest cross-department match a chance to anchor a schedule.
+                interest_courses = list(dict.fromkeys(
+                    i for rank in range(6) for matches in by_interest for i in matches[rank:rank + 1]))[:16]
                 if interest_courses:
                     mixes = {frozenset(s.course_id for s in candidate.sections) for candidate in candidates.values()}
-                    stop_at = min(limit, len(candidates) + 3)
-                    phase = (examined + 3_000, monotonic() + .09)
-                    for candidate in proposals(target, all_indices, phase, anchors=interest_courses):
-                        mix = frozenset(s.course_id for s in candidate.sections)
-                        if mix not in mixes:
-                            candidates[candidate.id] = candidate
-                            mixes.add(mix)
-                        if len(candidates) >= stop_at:
-                            break
+                    # Try fitting an elective around degree courses first, then around any eligible courses.
+                    pools = [priority_indices, all_indices] if priority_indices != all_indices else [all_indices]
+                    for indices in pools:
+                        stop_at = min(limit, len(candidates) + (4 if len(pools) == 1 else 2))
+                        phase = (examined + 2_000, monotonic() + .06)
+                        for candidate in proposals(target, indices, phase, anchors=interest_courses):
+                            mix = frozenset(s.course_id for s in candidate.sections)
+                            if mix not in mixes:
+                                candidates[candidate.id] = candidate
+                                mixes.add(mix)
+                            if len(candidates) >= stop_at:
+                                break
 
             preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
             major_target = min(major_suffix[0], preferred_load or 4)
@@ -767,6 +774,8 @@ class EvaluationAgent:
             if item.reviews:
                 rationale.append(next((f"{section.course_id} review · {r.workload}" for r in item.reviews if r.workload),
                                       f"{section.course_id} has no reliable workload rating in the matched reviews."))
+            if section.catalog_expectations:
+                rationale.append(f"{section.course_id} · Bulletin describes {', '.join(section.catalog_expectations)}.")
 
         weights = score_rubric(request.profile)
         # Unavailable evidence remains null. Its weight contributes to neither side of the average.
@@ -785,6 +794,9 @@ class EvaluationAgent:
         completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
+        major_focus = 3 if (request.profile.major in {"SEAS-MECE-BS", "SEAS-EEE-BS"} or (
+            request.profile.year >= 4 and request.profile.major.endswith(("-CS-BS", "-CS-BA"))
+        )) else 2
 
         def key(result):
             candidate = result.candidate
@@ -802,8 +814,11 @@ class EvaluationAgent:
                 and not any(same_instructor(section.instructor, name) for name in request.profile.preferred_instructors)
                 for section in candidate.sections
             )
+            interest_coverage = sum(max((matches_interest(section, interest) for section in candidate.sections
+                                         if section.credits), default=0) for interest in request.profile.interests)
             interest_fit = sum(max((matches_interest(section, interest) for interest in request.profile.interests), default=0)
                                for section in candidate.sections if section.credits)
+            major_count = len(courses & major_courses)
             concentration = 0
             related_electives = 0
             if ((request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4)
@@ -821,7 +836,8 @@ class EvaluationAgent:
             progress_tier = (
                 -sum(course in sequence and priority >= (3 if snapshot.demo else 2) for course, priority in credited.items()),
                 -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3], -levels[2],
-                -len(courses & major_courses), -professors, -interest_fit if not snapshot.demo else 0,
+                -(major_count if snapshot.demo else min(major_count, major_focus)), -professors,
+                -interest_coverage if not snapshot.demo else 0, -interest_fit if not snapshot.demo else 0, -major_count,
                 -levels[1], concentration, -related_electives,
                 unrelated if not snapshot.demo else 0,
             )
@@ -885,12 +901,18 @@ class PlanningWorkflow:
     def prepare(self, request, snapshot, previous=(), *, focus=None):
         if (request.term, request.profile.major) != (snapshot.term, snapshot.major):
             return Blocked(codes=["SNAPSHOT_UNAVAILABLE"], message="This major and term have no available snapshot.")
+        calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("agent", "Preferences Agent", context={
             "term": request.term, "major": request.profile.major, "snapshot_id": snapshot.id,
             "profile_fields_present": sorted(request.profile.model_fields_set),
             "requirement_ids": [rule.source.id for rule in snapshot.requirements],
         }) as agent, span("skill", "Prioritize courses and requirements") as details:
-            groups = self.preferences.order(request, snapshot)
+            section_pool = None
+            if not snapshot.demo:
+                with span("tool", "Find open, eligible sections") as eligibility:
+                    section_pool = eligible_sections(snapshot.sections, request, calendar_exempt=calendar_exempt)
+                    eligibility.update(eligible_sections=len(section_pool), source_sections=len(snapshot.sections))
+            groups = self.preferences.order(request, snapshot, section_pool=section_pool)
             details["course_groups"] = len(groups)
             titles = list(dict.fromkeys(r.source.title for r in snapshot.requirements))
             agent["summary"] = (
@@ -899,17 +921,10 @@ class PlanningWorkflow:
                 f"subject preferences and the {request.profile.min_credits:g}–{request.profile.max_credits:g} credit range. "
                 f"Leading course groups were {', '.join(group[0].course_id for group in groups[:5]) or 'unavailable'}."
             )
-        calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("agent", "Scheduling Agent", context={
             "snapshot_id": snapshot.id, "course_groups": len(groups),
             "availability_block_count": len(request.busy_blocks), "repair": bool(previous),
         }) as agent:
-            if not snapshot.demo:
-                with span("tool", "Find open, eligible sections") as details:
-                    original = sum(map(len, groups))
-                    eligible = {section.id for section in eligible_sections(snapshot.sections, request, calendar_exempt=calendar_exempt)}
-                    groups = [matching for group in groups if (matching := [section for section in group if section.id in eligible])]
-                    details.update(eligible_sections=sum(map(len, groups)), source_sections=original)
             with span("tool", "Generate bounded section combinations") as details:
                 candidates, limited = self.scheduling.generate(groups, request, previous=previous,
                                                                use_load_target=not snapshot.demo,

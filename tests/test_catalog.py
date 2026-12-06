@@ -9,7 +9,8 @@ from planner.api import create_app, identity
 from planner.catalog import filter_rows, section_payload
 from planner.chat import ChatRouter
 from planner.directory import merge_directory
-from planner.sources import meetings_for, prerequisites
+from planner.preference_evidence import matches_interest
+from planner.sources import GLOBAL_CORE, SCIENCE_CORE, bulletin_sections, core_list_rules, meetings_for, prerequisites
 from bs4 import BeautifulSoup
 
 
@@ -52,6 +53,41 @@ class Catalog(unittest.TestCase):
         with patch("planner.directory.bulletin_index", return_value={}):
             self.assertEqual(merge_directory([], [row], "2027-spring", meetings_for), [])
 
+    def test_catalog_interest_survives_a_short_directory_title(self):
+        url = "https://bulletin.columbia.edu/columbia-college/departments-instruction/history/"
+        source = """<div class="courseblock">
+          <div class="courseblocktitle">HIST UN2523. Health Inequality. 3 points.</div>
+          <div class="courseblockdesc"><span>Contemporary inequality.</span></div>
+          <p class="closed">Examines environmental justice and health policy. Includes weekly readings and a research paper.</p>
+        </div>"""
+        templates = {}
+        list(bulletin_sections(source, url, "2027-spring", course_templates=templates, with_sections=False))
+        catalog = templates["HIST UN2523"]
+        row = dict(EXAMPLE, Course="HIST2523UN001", CourseTitle="HEALTH", DivisionCode="UN", TypeCode="LC")
+        with patch("planner.directory.bulletin_index", return_value={
+            catalog.course_id: [url, catalog.credits, catalog.prerequisites, catalog.title,
+                                catalog.catalog_terms, catalog.catalog_expectations],
+        }):
+            section, = merge_directory([], [row], "2027-spring", meetings_for)
+        self.assertEqual(section.title, "Health Inequality")
+        self.assertEqual(matches_interest(section, "environmental justice"), 1)
+        self.assertEqual(matches_interest(section, "robotics"), 0)
+        self.assertEqual(section.catalog_expectations, ["weekly readings", "research paper"])
+
+    def test_core_lists_are_scoped_to_the_requested_term_and_requirement(self):
+        def table(code):
+            return f'<table class="sc_courselist"><tr><td class="codecol">{code}</td></tr></table>'
+
+        global_core = (f"<h2>Spring 2027</h2><p>Notes</p>{table('HIST UN2523')}"
+                       f"<h2>Fall 2026</h2>{table('ANTH UN1008')}")
+        approved, = core_list_rules(global_core, GLOBAL_CORE, "2027-spring")
+        self.assertEqual((approved.count, approved.courses), (2, ["HIST UN2523"]))
+        self.assertFalse(list(core_list_rules(global_core, GLOBAL_CORE, "2028-spring")))
+        science = (f"<h2>Science B</h2>{table('CHEM UN1403')}"
+                   f"<h2>Science C</h2>{table('PHYS UN1401')}")
+        self.assertEqual([rule.courses for rule in core_list_rules(science, SCIENCE_CORE, "2027-spring")],
+                         [["CHEM UN1403"], ["PHYS UN1401"]])
+
     def test_prerequisites_resolve_course_paths_without_granting_permission(self):
         def parse(text):
             block = BeautifulSoup(f'<div><span class="prereq">{text}</span></div>', "html.parser")
@@ -63,6 +99,18 @@ class Catalog(unittest.TestCase):
                          [["COMS W3134", "COMS W3203"], ["COMS W3137", "COMS W3203"]])
         self.assertIsNone(parse("Prerequisites: COMS W4170 and permission of the instructor."))
         self.assertIsNone(parse("Prerequisites: COMS W4170 or COMS W4160 and COMS W3134."))
+
+    def test_inline_prerequisites_are_not_treated_as_open_enrollment(self):
+        def parse(code, text):
+            block = BeautifulSoup(f'<div class="courseblockdesc">{text}</div>', "html.parser")
+            return prerequisites(BeautifulSoup(f'<div>{block}</div>', "html.parser"), code)
+
+        self.assertEqual(parse("STAT GU4221", "Prerequisites: STAT GU4205 or the equivalent. Time series analysis."),
+                         [["STAT GU4205"]])
+        self.assertIsNone(parse("POLS UN3921", "Prerequisites: the instructor’s permission. A senior seminar."))
+        self.assertEqual(parse("PSYC BC2129", "Prerequisites: PSYC BC1001 Introduction to Psychology or "
+                               "COGS UN1001 Introduction to Cognitive Science or permission of the instructor."),
+                         [["PSYC BC1001"], ["COGS UN1001"]])
 
     def test_senior_mechanical_design_prerequisite_is_recognized_from_bulletin_markup(self):
         block = BeautifulSoup(

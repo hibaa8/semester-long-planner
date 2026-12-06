@@ -159,6 +159,8 @@ class Section(StrictModel):
     # An OR of AND groups. Empty means no prerequisite; null means unknown.
     prerequisites: list[list[str]] | None
     topics: list[str] = Field(default_factory=list)
+    catalog_terms: list[str] = Field(default_factory=list)
+    catalog_expectations: list[str] = Field(default_factory=list)
     description: str = ""
     instructor: str | None = None
     enrolled: int | None = Field(default=None, ge=0)

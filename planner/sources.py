@@ -1,7 +1,7 @@
 """Public course catalog and instructor review adapters."""
 
 import asyncio
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 from itertools import product
@@ -13,9 +13,10 @@ from zoneinfo import ZoneInfo
 from bs4 import BeautifulSoup
 import httpx
 
-from .directory import directory_rows, merge_directory
+from .coursework import catalog_expectations
+from .directory import bulletin_index_fingerprint, directory_rows, merge_directory
 from .guardrails import public_evidence_get
-from .preference_evidence import TEACHING_STYLES, normalized_name, same_instructor, supports_style
+from .preference_evidence import TEACHING_STYLES, catalog_search_terms, normalized_name, same_instructor, supports_style
 from .programs import (ENGINEERING_CORE, mechanical_engineering_rules, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
                        ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
                        college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
@@ -27,6 +28,8 @@ from .tracing import span
 BULLETIN = ENGINEERING
 PROGRAM = CS_PROGRAM
 CALENDAR = "https://registrar.columbia.edu/content/academic-calendar"
+GLOBAL_CORE = f"{CORE}/global-core-requirement/"
+SCIENCE_CORE = f"{CORE}/science-requirement/"
 CULPA = "https://culpa.info"
 SUBJECTS = ("computer-science", "applied-physics-applied-mathematics",
             "industrial-engineering-operations-research")
@@ -34,6 +37,7 @@ TERM_DATES = {
     "2027-spring": (date(2027, 1, 19), date(2027, 5, 3), date(2027, 3, 15), date(2027, 3, 19)),
 }
 DAYS = {"M": 0, "T": 1, "W": 2, "Th": 3, "R": 3, "F": 4, "Sa": 5, "Su": 6}
+REVIEW_PAIR_LIMIT = 16
 COURSE = re.compile(r"\b([A-Z]{4})\s*([A-Z]{1,2})\s*(\d{4})\b")
 TIME = re.compile(r"^([A-Za-z\s]+?)\s+(\d{1,2}:\d{2}\s*[ap]m)\s*[-–]\s*(\d{1,2}:\d{2}\s*[ap]m)$", re.I)
 
@@ -49,6 +53,30 @@ def course_code(text: str | None) -> str | None:
     return f"{found[1]} {found[2]}{found[3]}" if found else None
 
 
+def core_list_rules(html, url, term):
+    term_label = " ".join(reversed(term.split("-"))).title()
+    groups = ({term_label: ("global", "Global Core", 2)} if url == GLOBAL_CORE else {
+        "Science B": ("science-b", "Science B", 1), "Science C": ("science-c", "Science C", 1),
+    })
+    soup = BeautifulSoup(html, "html.parser")
+    for heading in soup.select("h2"):
+        group = groups.get(heading.get_text(" ", strip=True))
+        if not group:
+            continue
+        codes = set()
+        for element in heading.next_siblings:
+            if getattr(element, "name", None) == "h2":
+                break
+            if getattr(element, "name", None) == "table" and "sc_courselist" in element.get("class", []):
+                codes = {code for cell in element.select("td.codecol")
+                         if (code := course_code(cell.get_text(" ", strip=True)))}
+                break
+        if codes:
+            key, title, count = group
+            yield Requirement(source=Citation(id=f"cc-core-{key}", kind="requirement", title=title, url=url),
+                              courses=sorted(codes), count=count)
+
+
 def prerequisites(block, code):
     if block.select_one(".coreq"):
         return None
@@ -61,23 +89,37 @@ def prerequisites(block, code):
             for probability in ("STAT UN1201", "STAT GU4001", "IEOR E3658")
         ]
     prerequisite = block.select_one(".prereq")
-    if not prerequisite:
+    values = []
+    if prerequisite:
+        sentence = prerequisite.get_text(" ", strip=True)
+        values = list(dict.fromkeys(course_code(link.get_text(" ", strip=True))
+                                    for link in prerequisite.select("a.bubblelink")))
+        values = [value for value in values if value]
+    else:
         description = block.select_one(".courseblockdesc")
         text = description.get_text(" ", strip=True) if description else ""
-        if not text and description:
-            # Some Bulletin descriptions are rendered in a sibling paragraph.
-            sibling = description.find_next_sibling()
-            if sibling and "closed" in sibling.get("class", []):
-                prose = sibling.get_text(" ", strip=True)
-                if re.search(r"\b(?:assumes no prior programming background|no prerequisites)\.", prose, re.I):
-                    return []
-        if not text or re.search(r"prerequisites? (?:vary|differ)", text, re.I):
+        sibling = description.find_next_sibling() if description else None
+        prose = sibling.get_text(" ", strip=True) if sibling and "closed" in sibling.get("class", []) else ""
+        inline = re.search(r"\b(prerequisites?|corequisites?)\s*:\s*(.*)", f"{text} {prose}".strip(), re.I)
+        if inline:
+            if inline[1].casefold().startswith("co"):
+                return None
+            sentence = re.split(r"\.\s", inline[2], maxsplit=1)[0].strip()
+            if re.match(r"none\b", sentence, re.I):
+                return []
+            if code == "PSYC BC2129" and set(COURSE.findall(sentence)) == {("PSYC", "BC", "1001"), ("COGS", "UN", "1001")}:
+                # Both the Barnard and Columbia Bulletins name these two prerequisite options.
+                return [["PSYC BC1001"], ["COGS UN1001"]]
+            if code == "STAT UN1201" and sentence.casefold() == "one semester of calculus":
+                return [["MATH UN1101"], ["MATH UN1102"], ["APMA E2000"]]
+            if code == "EESC UN2100" and sentence.casefold() == "high school algebra":
+                return [["MATH UN1101"], ["MATH UN1102"], ["APMA E2000"]]
+        elif re.search(r"\b(?:prerequisites? (?:vary|differ)|corequisites?)\b", text, re.I):
             return None
-        return []
-    sentence = prerequisite.get_text(" ", strip=True)
-    values = list(dict.fromkeys(course_code(link.get_text(" ", strip=True))
-                                for link in prerequisite.select("a.bubblelink")))
-    values = [value for value in values if value]
+        elif text or re.search(r"\b(?:assumes no prior programming background|no prerequisites)\.", prose, re.I):
+            return []
+        else:
+            return None
     if code in {"COMS W3203", "CSEE W3827"} and "introductory" in sentence.lower() and "programming" in sentence.lower():
         # Sufficient known courses, rather than a claim that other introductions do not qualify.
         return [["COMS W1004"], ["COMS W1007"], ["ENGI E1006"]]
@@ -101,7 +143,7 @@ def prerequisites(block, code):
         # clear Data Structures and Discrete Math path through the requirement.
         return [["COMS W3134", "COMS W3203"]]
     expression = re.sub(r"^prerequisites?:\s*", "", sentence, flags=re.I)
-    expression = re.sub(r"[;., ]+or (?:instructor['’]s permission|the equivalent)[. ]*$", "", expression,
+    expression = re.sub(r"[;., ]+or (?:instructor['’]s permission|permission of the instructor|the equivalent)[. ]*$", "", expression,
                         flags=re.I).strip(" .")
     # Only accept unambiguous OR lists or ANDs of parenthesized OR lists.
     groups = re.split(r"(?<=\))\s+and\s+(?=\()", expression, flags=re.I)
@@ -158,7 +200,7 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None, 
         code = course_code(raw_title)
         if not code:
             continue
-        title = COURSE.sub("", raw_title, count=1).strip()
+        title = COURSE.sub("", raw_title, count=1).strip().lstrip(".").strip()
         catalog_credit = re.search(r"\.\s+(\d+(?:\.\d+)?)\s+(?:points?|credits?)", title, flags=re.I)
         title = title[:catalog_credit.start()] if catalog_credit else title
         prereqs = prerequisites(block, code)
@@ -168,11 +210,15 @@ def bulletin_sections(html: str, url: str, term: str, *, course_templates=None, 
             for note in description.select(".prereq, .coreq"):
                 note.decompose()
         description_text = description.get_text(" ", strip=True) if description else ""
+        sibling = description.find_next_sibling() if description else None
+        if sibling and sibling.name == "p" and "closed" in sibling.get("class", []):
+            description_text = " ".join(filter(None, (description_text, sibling.get_text(" ", strip=True))))
         template = Section(
             id=code, course_id=code, title=title, credits=float(catalog_credit[1]) if catalog_credit else 0, status="unknown",
             meetings=None, prerequisites=prereqs,
             topics=sorted(set(re.findall(r"[a-z]{3,}", title.casefold()))),
-            description=description_text,
+            description=description_text, catalog_terms=catalog_search_terms(description_text),
+            catalog_expectations=catalog_expectations(description_text),
             source=Citation(id=code, kind="section", title=code, url=url),
         )
         if course_templates is not None:
@@ -375,6 +421,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         if major.startswith("GS-"):
             urls.extend(rule.source.url for rule in core_rules)
             urls.extend((f"{COLLEGE}/english/", f"{COLLEGE}/art-history-archaeology/"))
+        else:
+            urls.extend((GLOBAL_CORE, SCIENCE_CORE))
         if major.endswith("-PSYC-BA"):
             urls.append(PSYCHOLOGY_SPECIAL_ELECTIVE)
         if major.endswith("-CS-BA"):
@@ -418,6 +466,9 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     special_electives = set()
     for url, html in zip(urls, results):
         if isinstance(html, str):
+            if url in {GLOBAL_CORE, SCIENCE_CORE}:
+                core_rules.extend(core_list_rules(html, url, term))
+                continue
             if url == PSYCHOLOGY_SPECIAL_ELECTIVE:
                 special_electives = {
                     code for cell in BeautifulSoup(html, "html.parser").select("main article dd, main article td")
@@ -454,7 +505,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         "bulletin": "The Course Directory API and local backup were unavailable. Using public Bulletin observations.",
     }[method]
     as_of = datetime.now(timezone.utc)
-    digest = sha256((method + "".join(value for value in results if isinstance(value, str)) + str(rows)).encode()).hexdigest()[:14]
+    digest = sha256((method + bulletin_index_fingerprint() + "".join(
+        value for value in results if isinstance(value, str)) + str(rows)).encode()).hexdigest()[:14]
     return TermSnapshot(id=f"columbia-{term}-{digest}", term=term, major=major, as_of=as_of,
                         demo=False, sections=section_records, requirements=requirements,
                         policies=[policy for policy in policies if policy.source.url],
@@ -463,6 +515,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                             *([coverage] if coverage else []),
                             "Published enrollment and capacity may change before you register.",
                             "Degree progress estimates use the catalog rules and course credits available in this snapshot. Transfer, grading, exceptions and other school requirements still need confirmation.",
+                            *(["Global Core course matches use the published list for the target term. Confirm any earlier approvals in Stellic."]
+                              if any(rule.source.id == "cc-core-global" for rule in core_rules) else []),
                             *(
                                 ["General Studies Core coverage currently includes University Writing, Art Humanities and Music Humanities."]
                                 if major.startswith("GS-") else []
@@ -499,12 +553,21 @@ def workload_rating(text, *, dedicated=False) -> bool | None:
     return heavy if light != heavy else None
 
 
+def plan_review_sections(candidates, focus=None):
+    sections = {section.id: section for candidate in candidates for section in candidate.sections}
+    counts = Counter((section.course_id, section.instructor) for candidate in candidates for section in candidate.sections)
+    return sorted(sections.values(), key=lambda section: (
+        -focus.section_priority(section) if focus else 0,
+        -counts[(section.course_id, section.instructor)],
+    ))
+
+
 async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4) -> tuple[list[Review], list[str]]:
     unique = defaultdict(list)
     for section in sections:
         if section.instructor:
             unique[(section.course_id, section.instructor)].append(section.id)
-    selected = list(unique.items())[:12]
+    selected = list(unique.items())[:REVIEW_PAIR_LIMIT]
     errors = 0
     limiter = asyncio.Semaphore(5)
     searches = {}
@@ -590,7 +653,7 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
     if errors:
         warnings.append("CULPA could not supply evidence for some instructors. Missing scores are shown as unavailable.")
     if len(selected) < len(unique):
-        warnings.append("Instructor evidence lookup was capped at 12 course and instructor pairs.")
+        warnings.append(f"Instructor evidence lookup was capped at {REVIEW_PAIR_LIMIT} course and instructor pairs.")
     return [review for layer in layers for review in layer], warnings
 
 
@@ -634,11 +697,10 @@ class LivePlanner:
             if isinstance(prepared, Blocked):
                 return prepared, snapshot
             with span("agent", "Teacher Agent · live lookup") as agent:
-                sections = {s.id: s for candidate in prepared[1] for s in candidate.sections}
-                ranked_sections = sorted(sections.values(), key=focus.section_priority, reverse=True) if focus else sections.values()
+                sections = plan_review_sections(prepared[1], focus)
                 try:
                     async with asyncio.timeout(12):
-                        reviews, warnings = await fetch_reviews(client, ranked_sections)
+                        reviews, warnings = await fetch_reviews(client, sections)
                 except TimeoutError:
                     reviews, warnings = [], ["CULPA lookup timed out. Missing instructor scores are shown as unavailable."]
                 with span("skill", "Normalize matched reviews") as details:
