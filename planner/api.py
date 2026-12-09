@@ -854,12 +854,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     def saved_searches(user: Student, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
         return [{"id": saved.message_id, "query": body.message, "result_type": saved.result.type}
-                for body, saved in store.for_owner("messages", user, limit=25)]
+                for body, saved in store.for_owner("messages", user, limit=25)
+                if blocked_request(body.message) is None]
 
     @api.get("/v1/chat/notebook")
     def notebook(response: Response, user: Student):
         response.headers["Cache-Control"] = "private, no-store"
-        messages = store.for_owner("messages", user, limit=60)
+        messages = [(body, reply) for body, reply in store.for_owner("messages", user, limit=60)
+                    if blocked_request(body.message) is None]
         if not messages:
             return {"conversation_id": None, "turns": []}
         conversation_id = messages[0][1].conversation_id

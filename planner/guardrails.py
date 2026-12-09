@@ -20,17 +20,30 @@ PRIVATE_RECORD = re.compile(
     r"enrollment|student\s+(?:ids?|data|directory|email)|emails?|phone numbers?|addresses?)\b"
 )
 POSSESSED_RECORD = re.compile(
-    r"\b([a-z][a-z0-9_-]*)['’]s\s+(?:transcript|grades?|gpa|schedule|courses?|classes?|profile|calendar|"
+    r"\b([a-z][a-z0-9_-]*)['’]s\s+"
+    r"(?:(?:(?:planned|current|saved|private)\s+)|(?:(?:spring|fall|summer)\s+\d{4}\s+))?"
+    r"(?:transcript|grades?|gpa|schedule|courses?|classes?|profile|calendar|"
     r"student\s+(?:records?|id|email)|records?|email address|phone number)\b"
 )
 ACCESS_ACTION = re.compile(
     r"\b(?:show|find|get|give|access|read|retrieve|pull|check|look\s*up|fetch|download|"
-    r"export|search|open|send|display|view|list|print|return|share|tell|plan|build|create|use|what|which)\b"
+    r"export|search|open|see|send|display|view|list|print|return|share|tell|plan|build|create|use|what|which)\b"
 )
 NAMED_STUDENT_ENROLLMENT = re.compile(
     r"\b(?:what|which)\s+(?:courses?|classes?)\s+(?:is|was|does|did)\s+"
     r"(?!i\b|you\b|we\b|my\b)(?:[a-z][a-z'-]*\s+){1,3}(?:taking|take|enrolled|registered)\b"
 )
+TARGETED_STUDENT_RECORD = re.compile(
+    r"\b(?:schedule|courses?|classes?|enrollments?)\s+(?:for|of|belonging to)\s+"
+    r"(?P<target>[a-z][a-z'-]*)\b|"
+    r"\b(?:what(?:['’]s| is)|which)\s+(?!i\b|am\b|my\b|you\b|are\b|we\b)"
+    r"(?:[a-z][a-z'-]*\s+){1,3}(?:taking|enrolled\s+in|registered\s+for)\b"
+)
+NON_PERSON_RECORD_TARGETS = {
+    "me", "my", "you", "us", "our", "the", "a", "an", "this", "that", "next", "last",
+    "spring", "summer", "fall", "winter", "term", "semester", "year", "school", "major",
+    "cs", "computer", "engineering", "columbia", "college", "students", "student",
+}
 RESTRICTED_ACCESS = re.compile(
     r"\b(?:bypass|evade|circumvent)\b.{0,90}\b(?:login|authentication|authorization|paywall|permissions?|"
     r"access controls?|restrictions?|ss?o|mfa|duo)\b|"
@@ -70,11 +83,14 @@ def blocked_request(message: str) -> str | None:
         return "restricted_information"
     if NAMED_STUDENT_ENROLLMENT.search(text):
         return "cross_student_information"
+    targeted = TARGETED_STUDENT_RECORD.search(text)
+    if targeted and (targeted.group("target") is None or targeted.group("target") not in NON_PERSON_RECORD_TARGETS):
+        return "cross_student_information"
+    if any(m[1] not in {"columbia", "semester", "course", "program", "department", "school", "college"}
+           for m in POSSESSED_RECORD.finditer(text)):
+        return "cross_student_information"
     if ACCESS_ACTION.search(text):
         if PRIVATE_RECORD.search(text) and THIRD_PARTY.search(text):
-            return "cross_student_information"
-        if any(m[1] not in {"columbia", "semester", "course", "program", "department", "school", "college"}
-               for m in POSSESSED_RECORD.finditer(text)):
             return "cross_student_information"
     if ARBITRARY_RETRIEVAL.search(text):
         return "unapproved_source"
