@@ -6,7 +6,26 @@ An agent-based course planner for Columbia students. It combines completed cours
 
 ## Agent architecture
 
-![Student requests go through authenticated triage. Planning uses preferences, scheduling, deterministic validation, instructor evidence, and ranking. Academic Research retrieves policy and catalog evidence. The Course Assistant answers saved-plan questions and prepares Gmail or Calendar actions for student approval.](docs/agent-architecture.png)
+```mermaid
+flowchart TD
+    accTitle: Semester Planner agent architecture
+    accDescr: FastAPI routes authenticated requests to schedule planning, academic research, or the course assistant. A deterministic validator checks proposed schedules. Gmail and Calendar writes require student approval.
+
+    Triage["Student request → Authenticated triage"]
+
+    Triage -->|Plan or revise| Planning["Preferences → Scheduling<br/>Degree rules, history, and availability"]
+    Planning --> Validation["Deterministic validator<br/>Prerequisites, credits, and conflicts"]
+    Validation -->|Valid candidates| Ranking["Teacher → Evaluation<br/>Match CULPA reviews and rank schedules"]
+    Ranking --> Proposal["Student reviews and selects a schedule"]
+
+    Triage -->|Academic question| Research["Academic Research Agent<br/>Cited answers from Columbia policy and catalog sources"]
+
+    Triage -->|Saved-plan help| Assistant["Course Assistant<br/>Follow-up answers and action previews"]
+    Assistant -->|Gmail or Calendar write| Approval["Student approval"]
+
+    classDef gate fill:#fff2dd,stroke:#a7691e,color:#38270d;
+    class Validation,Approval gate;
+```
 
 The FastAPI backend checks prerequisites, credits, and conflicts before ranking candidates. A separate research route answers policy questions from a school- and term-scoped index of Columbia sources. Supabase stores profiles and schedules by account. Gmail sends and Calendar writes require approval of the preview. See the [full request and data flow](docs/full-system-diagram.md).
 
