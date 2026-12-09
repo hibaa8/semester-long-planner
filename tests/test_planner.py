@@ -106,6 +106,27 @@ def request():
 
 
 class Workflows(unittest.TestCase):
+    def test_exact_course_count_search_can_use_a_low_credit_course(self):
+        snapshot, inputs = demo_snapshot(), request()
+        inputs.profile.course_count = 5
+        inputs.profile.max_credits = 16
+        base = snapshot.sections[0]
+        # The first 24 groups all carry four credits. Five courses fit only
+        # when the search reaches both lower-credit groups at the end.
+        sections = [
+            base.model_copy(update={"id": f"course-{i}", "course_id": f"DEMO-C{i:02}",
+                                    "credits": credits, "meetings": []})
+            for i, credits in enumerate([4] * 24 + [3, 1])
+        ]
+        candidates, _ = PlanningWorkflow().scheduling.generate(
+            [[section] for section in sections], inputs, use_load_target=True,
+        )
+        self.assertTrue(candidates)
+        for candidate in candidates:
+            self.assertEqual(candidate.credits, 16)
+            self.assertEqual(len(candidate.sections), 5)
+            self.assertIn(sections[-1].id, {section.id for section in candidate.sections})
+
     def test_only_validator_and_evaluation_can_remove_candidates(self):
         workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
         built, limited = workflow.scheduling.generate(workflow.preferences.order(inputs, snapshot), inputs)

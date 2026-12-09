@@ -3,18 +3,23 @@
     "term": "2027-spring",
     "model": "gpt-4.1-mini",
     "baseline_model": "gpt-6-sol",
-    "baseline_version": "profile-catalog-v4",
-    "planner_scoring_version": "columbia-rubric-v11",
-    "judge_evidence_version": "verified-progress-v1",
+    "baseline_version": "profile-catalog-v7",
+    "planner_scoring_version": "columbia-rubric-v15",
+    "judge_evidence_version": "verified-coursework-v3",
     "baseline_effort": "medium",
     "catalog": "Supabase planner schema",
-    "as_of": "2026-12-06T08:29:12.952362+00:00",
-    "review_pairs": 77,
+    "directory_rows": null,
+    "profiles": 20,
+    "suite": "shared",
+    "prior_run": null,
+    "review_model": null,
+    "as_of": "2026-12-09T22:36:41.602319+00:00",
+    "review_pairs": 49,
     "review_warnings": [],
     "schedule_overlap": {
-      "identical_course_lists": 0,
+      "identical_course_lists": 1,
       "identical_section_lists": 0,
-      "mean_course_overlap": 0.347
+      "mean_course_overlap": 0.331
     }
   },
   "cases": [
@@ -35,22 +40,22 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No conflicts with busy block on Mon 10:00-10:45; all course meetings scheduled Tue/Thu morning or Tue/Thu late morning and Mon/Wed mid-afternoon avoid the conflict."
+              "reason": "No validation errors; all course meeting times fit without conflicts or busy blocks; the single busy block at Monday 10:00-10:45 does not overlap any class times."
             },
             "workload": {
               "score": 7,
-              "reason": "Discrete math with Cannon has variable reported workloads from very heavy (6 problem sets each with about 18 multi-part questions) to reasonable. COMS W3134 has moderate workload. BMEN E3920 workload is unknown; no evidence about biomedical engineering course workload provided."
+              "reason": "COMS W3134 workload is moderate to high with multiple homework assignments and exams per reviews; COMS W3203 is workload significant with biweekly problem sets (10-20 hours each), midterm and final; MATH UN2015 has no workload evidence; MATH GU4200 lacks workload data. Overall workload fits school target but uncertainty on MATH GU4200 and MATH UN2015 workload."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Courses match degree requirements well including Linear Algebra/Probability (MATH UN2015), 2 Computer Science Core courses (COMS W3134 and COMS W3203), and one General Technical Elective (BMEN E3920). Total credits 14 within target range, course count 4 meets target. Missing prerequisite ENGI E1006 for discrete math course."
+              "reason": "Includes MATH UN2015 satisfying Linear Algebra and Probability/Statistics requirements; COMS W3134 and COMS W3203 satisfy Computer Science Core requirements. MATH GU4200 counts as General Technical Elective. Missing prerequisite ENGI E1006; fulfills 14 credits within 12-16 range and 4 courses requested, fitting degree progression for year 1 student."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Student interest in discrete mathematics matches COMS W3203, but no preferences indicated for instructors or workload; instructor Cannon's workload and teaching reviews are mixed with some reports of high workload and poor teaching. No preferences or review evidence for other courses."
+              "score": 8,
+              "reason": "Schedule includes COMS W3203 titled 'Discrete Mathematics' matching student's discrete math interest; instructors rated positively except some critical reviews of instructor Cannon; no stated preferred instructors, times, or workload. No conflicts with busy block."
             }
           },
-          "score": 8.0,
+          "score": 8.6,
           "validation_errors": []
         },
         "one_shot": {
@@ -58,25 +63,25 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No conflicts with busy block on Mon 10:00-10:45; course meetings scheduled similarly to schedule A."
+              "reason": "No conflicts or validation errors; meetings fit without overlapping the busy block on Monday 10:00-10:45; no busy day avoidance requested."
             },
             "workload": {
               "score": 7,
-              "reason": "Same discrete math course and data structures instructor as schedule A with similarly mixed workload reports. IEOR E4012 workload evidence is missing, affecting workload certainty."
+              "reason": "Similar courses and instructors as Schedule A with COMS W3134 and COMS W3203 workload known; MATH UN2000 and MATH UN2015 lack detailed workload evidence; reviews for COMS courses indicate moderate to high workload, but no specific evidence for MATH UN2000 workload."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Courses cover Linear Algebra/Probability (MATH UN2015), 2 Computer Science Core (COMS W3134 and COMS W3203), and 1 General Technical Elective (IEOR E4012). Credits total 13 within target. Prerequisite ENGI E1006 missing for discrete math."
+              "score": 8,
+              "reason": "MATH UN2015 fulfills Linear Algebra and Probability/Statistics requirements; COMS W3134 and COMS W3203 fulfill CS Core; MATH UN2000 is not listed among requirement groups or electives; total credits 13 slightly less than target 14-16 but within 12-16 limit. Missing prerequisite ENGI E1006. Slightly less aligned to degree requirements than A due to MATH UN2000 inclusion instead of General Technical Elective."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Discrete math matches interest, but instructor reviews mixed. IEOR E4012 has no instructor or workload feedback. No stated preferences or positive instructor evidence."
+              "score": 8,
+              "reason": "Includes COMS W3203 matching student's interest in discrete mathematics; instructor reviews mixed but no preferred instructors specified; no conflicts with busy block."
             }
           },
-          "score": 8.0,
+          "score": 8.3,
           "validation_errors": []
         },
-        "winner": "tie",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -150,26 +155,26 @@
           "title": "Linear Algebra and Probability"
         },
         {
-          "course": "BMEN E3920",
-          "title": "BIOMEDICAL ENGIN DESIGN II"
+          "course": "MATH GU4200",
+          "title": "MATHEMATICS AND THE HUMANITIES"
         }
       ],
       "one_shot": [
         {
-          "course": "COMS W3203",
-          "title": "DISCRETE MATHEMATICS"
-        },
-        {
           "course": "COMS W3134",
           "title": "Data Structures in Java"
+        },
+        {
+          "course": "COMS W3203",
+          "title": "DISCRETE MATHEMATICS"
         },
         {
           "course": "MATH UN2015",
           "title": "Linear Algebra and Probability"
         },
         {
-          "course": "IEOR E4012",
-          "title": "Responsible AI: Decisions, Risk, and Governance"
+          "course": "MATH UN2000",
+          "title": "INTRO TO HIGHER MATHEMATICS"
         }
       ]
     },
@@ -189,49 +194,49 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 10,
-              "reason": "Schedule B has no conflict with busy block on Tuesday 11:00-11:45; none of schedule B courses meet then. No internal conflicts among courses in schedule B."
+              "score": 9,
+              "reason": "Schedule B courses fit available blocks; same non-conflict status as A; includes one busy block on Tue 11-11:45 but no conflicts with course meetings."
             },
             "workload": {
               "score": 7,
-              "reason": "COMS W3203 with Adam Cannon reported as having an extremely heavy workload in multiple reviews. COMS W3157 workload is manageable. COMS W4170 workload consistent with prior reports. COMS W4460 and MATH UN2015 have no workload evidence provided, so total workload estimate uncertain with some possibly heavy courses."
+              "reason": "Identical course set overlap with A except PSAM UN3707 replaces STAT GU4001. Workload impact similar: discrete math workload uncertain; COMS W3157 and COMS W4170 similar moderate workloads. PSAM UN3707 has no specific workload data available, adding uncertainty. Overall moderate workload with some unknowns."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Schedule B includes MATH UN2015 (Linear Algebra and Probability/Statistics, due this year), COMS W3157 and COMS W3203 (both CS core courses due this year), COMS W4170 (Area Foundation), and COMS W4460 (CS elective). This aligns well with degree progress at sophomore year for 17 credits total."
+              "reason": "Schedule B covers 17 credits and similar key requirements: Linear Algebra (MATH UN2015), Probability/Statistics (MATH UN2015), CS Core (COMS W3157, COMS W3203), and Area Foundation (COMS W4170). PSAM UN3707, while interesting for AI interest, is not a verified CS major requirement; thus provides less direct degree progress for core requirements."
             },
             "preferences": {
               "score": 7,
-              "reason": "No specific preferences declared. Instructor evidence includes mixed to negative reviews of Adam Cannon (COMS W3203) workload and teaching. Other instructors (Borowski, Chilton) rated more positively. No direct AI interest alignment in courses offered."
+              "reason": "Schedule B includes PSAM UN3707 'Persuasion at Scale: Data, Causality, AI', which aligns specifically with student's AI interest, improving preference fit over Schedule A. No other preferences specified."
             }
           },
-          "score": 8.4,
+          "score": 8.1,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 10,
-              "reason": "Schedule A has no conflict with the single busy block on Tuesday 11:00-11:45; no courses meet at that time. Meeting days and times do not overlap within schedule A."
+              "score": 9,
+              "reason": "Schedule A courses fit available blocks; only one busy block on Tue 11-11:45, no meeting conflicts. Schedule meets Columbia Engineering's average target. All courses have non-overlapping times."
             },
             "workload": {
-              "score": 8,
-              "reason": "COMS W3157 workload is moderately demanding but manageable. COMS W4170 requires consistent weekly assignments plus projects per student reports. ELEN E4830 has no workload evidence available. APMA E2000 and MATH UN2015 have standard workloads expected. Missing specific workload coverage for ELEN E4830."
+              "score": 7,
+              "reason": "Mixed workload: COMS W3203 by Cannon has variable reviews from moderate to extremely heavy; COMS W3157 manageable but programming heavy (6 hours/week typical). COMS W4170 (Lydia Chilton) project-based with medium workload, STAT GU4001 boring with low workload. Overall moderate but some uncertainty due to conflicting workload impressions especially in discrete math."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Schedule A includes APMA E2000 (Calculus requirement), MATH UN2015 (Linear Algebra and Probability/Statistics both due this year), COMS W3157 (CS Core due this year), and COMS W4170 (Area Foundation). ELEN E4830 counts as a general technical elective, not required this year. Total 17 credits, exceeding target but within school limit."
+              "score": 10,
+              "reason": "Schedule A covers 17 credits within 12-18 credit limit; meets key sophomore CS requirements: Linear Algebra (MATH UN2015), Probability/Statistics (MATH UN2015), CS Core (COMS W3157, COMS W3203), and Area Foundation (COMS W4170). Verified requirement matches confirm meeting major progress."
             },
             "preferences": {
-              "score": 7,
-              "reason": "No stated professor or teaching style preferences. Instructor evidence rates Brian Borowski (COMS W3157) highly with manageable workload, Lydia Chilton (COMS W4170) approachable but with medium workload. ELEN E4830 instructor unknown. No AI-specific preferences matched in courses chosen."
+              "score": 5,
+              "reason": "No explicit preferences stated; interest in AI only partially matched by including user interface design and discrete math but no direct AI courses. No preferred instructors or workload specified."
             }
           },
-          "score": 8.7,
+          "score": 8.0,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -306,16 +311,21 @@
               }
             ]
           },
-          "review_count": 12,
+          "review_count": 14,
           "culpa_sources": [
             "https://culpa.info/course/397",
             "https://culpa.info/course/4758",
+            "https://culpa.info/course/652",
             "https://culpa.info/course/663"
           ],
           "one_shot_section_pool_truncated": false
         }
       },
       "planner": [
+        {
+          "course": "PSAM UN3707",
+          "title": "Persuasion at Scale: Data, Causality, AI"
+        },
         {
           "course": "COMS W3157",
           "title": "ADVANCED PROGRAMMING"
@@ -331,32 +341,28 @@
         {
           "course": "COMS W4170",
           "title": "USER INTERFACE DESIGN"
-        },
-        {
-          "course": "COMS W4460",
-          "title": "PRIN-INNOVATN/ENTREPRENEURSHIP"
         }
       ],
       "one_shot": [
-        {
-          "course": "APMA E2000",
-          "title": "MULTV. CALC. FOR ENGI ＆ APP SCI"
-        },
         {
           "course": "COMS W3157",
           "title": "ADVANCED PROGRAMMING"
         },
         {
-          "course": "MATH UN2015",
-          "title": "Linear Algebra and Probability"
+          "course": "COMS W3203",
+          "title": "DISCRETE MATHEMATICS"
         },
         {
           "course": "COMS W4170",
           "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "ELEN E4830",
-          "title": "Image Processing and Computer Vision"
+          "course": "MATH UN2015",
+          "title": "Linear Algebra and Probability"
+        },
+        {
+          "course": "STAT GU4001",
+          "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
         }
       ]
     },
@@ -376,49 +382,49 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "Schedule A places COMS W3203 on Tue/Thu mornings 08:40-09:55, which conflicts exactly with busy block on 2027-02-03 12:00-12:45? No, noon busy block is outside class times. Only potential conflict is slight proximity but no direct overlap; good calendar fit overall."
+              "score": 10,
+              "reason": "Schedule A passes all validation checks with no busy block conflicts; classes meet Tue/Thu mornings or afternoons and Mon/Wed late afternoons, fitting saved availability."
             },
             "workload": {
-              "score": 7,
-              "reason": "Workload estimates: COMS W3157 has a demanding programming load; COMS W3203 has mixed reviews with heavy problem sets but less frequent; COMS W4170 has multiple assignments and projects. Credits total 14, within range but workload somewhat high; no preferred workload data provided."
+              "score": 8,
+              "reason": "Workload evidence shows COMS W3157 by Borowski is manageable (~6 hrs/wk). COMS W3203 has mixed reviews: 6 problem sets taking 10-20 hours each but spaced over 2 weeks, midterm moderate. COMS W4170 notes weekly assignments and projects, moderate effort. MATH UN2015 shows no specific workload info; mixed content as linear algebra/probability course. Overall workload moderate with some uncertainty from MATH UN2015."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Schedule A covers core CS courses COMS W3157 and W3203 for Computer Science Core (both due by this year), and MATH UN2015 for Linear Algebra and Probability/Statistics requirements (both due this year). Also, COMS W4170 fits Area Foundation course but not due this year. Credits total 14, within 12-17 credit limit. Strong degree progress with all due courses included."
+              "score": 10,
+              "reason": "Schedule A meets CS major requirements well: covers Linear Algebra and Probability (MATH UN2015), two Computer Science Core courses (COMS W3157, COMS W3203), an Area Foundation Course (COMS W4170). All are verified requirement matches, supporting major progress."
             },
             "preferences": {
               "score": 7,
-              "reason": "Schedule A includes COMS W4170 (User Interface Design) matching student's interest in 'design'; instructor Lydia Chilton noted as energetic and engaging. Other professors are well rated but no specific preferences stated by student."
+              "reason": "Student interest in design is supported by taking COMS W4170 User Interface Design taught by Lydia Chilton, who has positive reviews and engaging style. No specific workload or instructor style preferences stated, so partial match only."
             }
           },
-          "score": 7.8,
+          "score": 8.9,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "Schedule B shares the same meeting times as A for COMS W3157, COMS W4170, MATH UN2015. APMA E2000 meets Tue/Thu 08:40-09:55, same as COMS W3203 in schedule A. It fits with no conflict to busy block at noon. Overall, no busy time conflicts."
+              "score": 10,
+              "reason": "Identical calendar coverage and no conflicts as Schedule B differs only in timing of linear algebra course (Tue/Thu mid-day), still fitting availability and no busy blocks."
             },
             "workload": {
-              "score": 7,
-              "reason": "Same high workload for COMS W3157 and COMS W4170 as in A. APMA E2000 workload not described by community or culpa data, so uncertainty remains. Total credits 14 also within range."
+              "score": 8,
+              "reason": "Same course set and instructor workload evidence as Schedule A. Differences limited to MATH UN2015 section, with no workload data for either section. Workload uncertainty remains."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Schedule B takes APMA E2000 for Calculus Requirement, which is an allowed option but not due by this year, so less urgent. MATH UN2015 fulfills Linear Algebra and Probability/Statistics requirements, and COMS W3157 fulfills Computer Science Core. COMS W4170 is Area Foundation not due this year. Overall good degree fit, but APMA E2000 is a non-urgent calculus choice rather than the required MATH UN1102 or APMA E2000 equivalent."
+              "score": 10,
+              "reason": "Same courses and verified requirement matches as Schedule A, equally fitting degree progress requirements."
             },
             "preferences": {
               "score": 7,
-              "reason": "Includes COMS W4170 for design interest with Lydia Chilton instructor (positive reviews). No additional preferences in profile."
+              "reason": "Same courses and instructor as Schedule A supporting student interest in design with COMS W4170 Chilton. No stronger preference evidence available."
             }
           },
-          "score": 7.5,
+          "score": 8.9,
           "validation_errors": []
         },
-        "winner": "primary",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -522,8 +528,8 @@
       ],
       "one_shot": [
         {
-          "course": "APMA E2000",
-          "title": "MULTV. CALC. FOR ENGI ＆ APP SCI"
+          "course": "COMS W3203",
+          "title": "DISCRETE MATHEMATICS"
         },
         {
           "course": "COMS W3157",
@@ -556,49 +562,49 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "No conflict with busy block; classes include Mon/Wed 16:10-17:25 (COMS W4170), Mon/Wed 17:40-18:55 (COMS W4701), Tue/Thu 14:40-15:55, Fri 10:10-12:40, and Mon 10:10-12:40; slight later AI class start causes minimal overlap risk but no known conflicts with busy block."
+              "score": 10,
+              "reason": "No validation errors and no busy block conflicts; classes scheduled at same times as schedule A except STAT GU4263 on Saturday added, which doesn't conflict."
             },
             "workload": {
               "score": 7,
-              "reason": "Similar heavy instructor for AI (Dear) as in Schedule A; COMS W4170 (UI Design) by Lydia Chilton has workload of about 2 assignments/week plus midterm and final projects, reported as reasonable but intensive; IEOR E4511, a project-based course requiring ~10 hours/week on client projects, adds substantial workload; overall workload moderately high with more intensive courses."
+              "reason": "Same workload notes as schedule A for COMS W4170, COMS W4701, and COMS W4721. STAT GU4234 lacks workload data but same as schedule A. STAT GU4263 workload evidence missing."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Courses fulfill the same core and elective requirements as Schedule A: Area Foundation (COMS W4170, COMS W4701, CSOR W4231), CS Electives (COMS W4721), and General Technical Electives (IEOR E4511); total credits 15 within target; matches progression well."
+              "reason": "Courses remain similarly aligned with degree requirements: required area foundations, CS electives, and tech electives including the change from STAT GU4001 to STAT GU4263. Credit total and course counts fit targets."
             },
             "preferences": {
               "score": 6,
-              "reason": "Same ML elective present; Lydia Chilton (COMS W4170) rated highly engaging and energetic with manageable workload, better professor preference than AI course instructor; no explicit workload preference specified; machine learning interest addressed."
+              "reason": "Matches interest in machine learning with COMS W4721 included. Same instructor evidence as schedule A. No preference difference evident between STAT GU4001 (A) and STAT GU4263 (B)."
             }
           },
-          "score": 7.6,
+          "score": 8.2,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No conflict with known busy block on Thursday 13:00-13:45; classes scheduled Mon/Wed 16:10-17:25, Tue/Thu 14:40-15:55, Fri 10:10-12:40, and Mon/Wed 14:40-15:55 do not overlap with blocked time."
+              "score": 10,
+              "reason": "No validation errors and no busy block conflicts; all class times fit with availability except for one 13:00-13:45 busy block which is not overlapping with any course."
             },
             "workload": {
               "score": 7,
-              "reason": "Instructor Dear for AI (COMS W4701) has mixed reviews citing very difficult exams and a large workload (10-20 hours/week); instructor Baydil for STAT GU4001 has poor reviews with weekly problem sets, multiple midterms, and a final indicating high workload; lack of explicit workload preference hinders full fit assessment."
+              "reason": "Well-documented workload evidence for COMS W4170 (weekly assignments, midterm, final projects) and COMS W4701 (homeworks every other week, difficult exams requiring 10-20 hours/week). STAT GU4001 has minimal evidence but reported as boring and moderate workload. STAT GU4234 workload evidence missing."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "All courses match core and elective requirements for SEAS-CS-BS per verified requirement matches; total 15 credits within target 12-18; courses include area foundations (COMS W4701, CSOR W4231), CS electives (COMS W4721), and technical electives (STAT GU4001, ELEN E4830)."
+              "reason": "All courses fit degree progression well with required area foundations (COMS W4170, COMS W4701), CS electives (COMS W4721), and technical electives (STAT GU4001, STAT GU4234). The student needs 5 courses per term and total credits fit Columbia Engineering targets."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Interest in machine learning matched by COMS W4721 (Machine Learning for Data Sci); however, professor Tony Dear for AI course has poor student reviews affecting preference; no preferred instructors listed; no workload preference specified."
+              "score": 6,
+              "reason": "Schedule matches student's interest in machine learning (COMS W4721). No stated professor preferences. Instructor reviews suggest Lydia Chilton (COMS W4170) is engaging and a good professor, Tony Dear (COMS W4701) has mixed but mostly difficult reputation, which might not fit preferences."
             }
           },
-          "score": 7.7,
+          "score": 8.2,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -665,7 +671,7 @@
               }
             ]
           },
-          "review_count": 14,
+          "review_count": 10,
           "culpa_sources": [
             "https://culpa.info/course/26",
             "https://culpa.info/course/652",
@@ -676,8 +682,34 @@
       },
       "planner": [
         {
+          "course": "COMS W4721",
+          "title": "MACHINE LEARNING FOR DATA SCI"
+        },
+        {
+          "course": "COMS W4170",
+          "title": "USER INTERFACE DESIGN"
+        },
+        {
           "course": "COMS W4701",
           "title": "ARTIFICIAL INTELLIGENCE"
+        },
+        {
+          "course": "STAT GU4234",
+          "title": "SAMPLE SURVEYS"
+        },
+        {
+          "course": "STAT GU4263",
+          "title": "STAT INF/TIME-SERIES MODELLING"
+        }
+      ],
+      "one_shot": [
+        {
+          "course": "STAT GU4001",
+          "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
+        },
+        {
+          "course": "STAT GU4234",
+          "title": "SAMPLE SURVEYS"
         },
         {
           "course": "COMS W4721",
@@ -688,34 +720,8 @@
           "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
-        },
-        {
-          "course": "IEOR E4511",
-          "title": "Industry Projects in Analytics ＆ Operations Research"
-        }
-      ],
-      "one_shot": [
-        {
           "course": "COMS W4701",
           "title": "ARTIFICIAL INTELLIGENCE"
-        },
-        {
-          "course": "COMS W4721",
-          "title": "MACHINE LEARNING FOR DATA SCI"
-        },
-        {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
-        },
-        {
-          "course": "STAT GU4001",
-          "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
-        },
-        {
-          "course": "ELEN E4830",
-          "title": "Image Processing and Computer Vision"
         }
       ]
     },
@@ -736,22 +742,22 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No busy blocks conflict with any scheduled classes; all meet outside the busy block on Fri or outside Feb 5 14:00-14:45. Both Tue/Thu and Mon/Wed times fit standard weeks."
+              "reason": "No validation errors; no conflicts with busy block Tue14:00-14:45 for all courses. Schedule fits standard class times Monday, Tuesday, Wednesday, Thursday without conflict."
             },
             "workload": {
-              "score": 6,
-              "reason": "Courses include 4 classes totaling 12 credits, matching min credits but below Columbia Engineering's 16 credit average. Workload estimate is missing for 3 courses (COMS W4460, COMS W4721, CSEE W3827). Instructor reviews report heavy workload for COMS W4701 with difficult exams and 10-20 hrs/week cited; no workload data on other courses makes full workload match uncertain."
+              "score": 7,
+              "reason": "Chilton's UI course workload moderate with multiple weekly assignments and two projects. Dear's AI course reported with widely varying workload, including some high difficulty and 10-20 hours/week reported, indicating significant commitment. Lack of concrete average weekly hour data limits precision. Overall workload appears challenging but plausible for 12 credits."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Courses satisfy important Computer Science Core (CSEE W3827) and Area Foundation/Electives requirements. Missing one Area Foundation (needs 4 total, has only COMS W4701) and fewer courses (4 vs target 5) than recommended by Columbia Engineering handbook for year 3 student. Credits match minimum but slightly below average 16 credits and recommended 5 courses."
+              "score": 9,
+              "reason": "Schedule includes one Computer Science Core (CSEE W3827) due by this year to make progress, and three Area Foundation or Electives. Total 12 credits meet Columbia Engineering target. Progress aligned with major requirements and year 3 status, but missing explicit Area Foundation and Electives counts fulfillment to maximum count preferred (4 each)."
             },
             "preferences": {
-              "score": 10,
-              "reason": "Profile shows interest in systems, and CSEE W3827 covers systems fundamentals. No specified workload preference or instructor preferences; no excluded courses/instructors. Instructor evidence for COMS W4701 negative but no preferred instructors given, so no penalty applied."
+              "score": 5,
+              "reason": "Profile interest in systems aligns with CSEE W3827 Fundamentals of Computer Systems, but no explicit stated preferences for preferred courses or instructors. Negative reviews for Dear may reduce preference fit; Chilton is rated very positively."
             }
           },
-          "score": 8.5,
+          "score": 8.0,
           "validation_errors": []
         },
         "one_shot": {
@@ -759,22 +765,22 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No conflicts with busy blocks; meeting times on Tue/Thu and Mon/Wed/Fri fit well with saved availability."
+              "reason": "No conflicts or validation errors; meets availability constraints identical to schedule A."
             },
             "workload": {
-              "score": 5,
-              "reason": "12 credits total, under 16 credit average target. For COMS W4701 reviews indicate heavy workload and difficult exams needing 10-20 hrs/week. No workload data for CSOR W4231 and STAT GU4001 leaves uncertainty. Adding CSOR W4231 (long single Fri session) may add significant workload but no direct evidence; workload fit uncertain."
+              "score": 7,
+              "reason": "Same courses as schedule A except STAT GU4001 replaces COMS W4721. STAT GU4001 workload data absent; cannot verify fit but assumed moderate. Same assessments for UI and AI courses, producing similar workload estimate. Lack of workload data for STAT course limits full confidence."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Courses cover Computer Science Core (CSEE W3827) and meet Area Foundation requirements better than A by including CSOR W4231 (Area Foundation) and STAT GU4001 (General Technical Electives), totaling 4 courses matching Area Foundation count. Still course count at 4 matches target. Missing one Computer Science Elective compared to curriculum goals."
+              "reason": "Includes one CS Core (CSEE W3827), two Area Foundation courses (COMS W4170, COMS W4701), and one General Technical Elective (STAT GU4001). Satisfies major requirements and credit load targets, but General Technical Elective inclusion may vary from preferred CS electives count; minor uncertainty in course count alignment."
             },
             "preferences": {
-              "score": 10,
-              "reason": "Includes CSEE W3827 for systems interest; no preferred instructors or workload preference declared. Negative instructor reviews for COMS W4701 do not lower score without stated preferences."
+              "score": 5,
+              "reason": "Same positive fit as Schedule A for interest in systems via CSEE W3827 and UI course. STAT GU4001 instructor unknown; no positive or negative evidence. AI course has mixed instructor reviews, reducing preference fit."
             }
           },
-          "score": 8.5,
+          "score": 8.0,
           "validation_errors": []
         },
         "winner": "tie",
@@ -834,11 +840,20 @@
           "busy_block_count": 1,
           "sources": {
             "columbia_sequence": "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/computer-science/undergraduate-programs/computer-science-bs/",
-            "community": []
+            "community": [
+              {
+                "course": "COMS W4170",
+                "url": "https://www.reddit.com/r/columbia/comments/162zpcq/",
+                "instructor": "Lydia Chilton",
+                "summary": "A 2023 student thread describes a group web-application project and a heavier workload near its deadline.",
+                "kind": "anecdote"
+              }
+            ]
           },
-          "review_count": 4,
+          "review_count": 8,
           "culpa_sources": [
-            "https://culpa.info/course/26"
+            "https://culpa.info/course/26",
+            "https://culpa.info/course/663"
           ],
           "one_shot_section_pool_truncated": false
         }
@@ -849,12 +864,12 @@
           "title": "FUNDAMENTALS OF COMPUTER SYSTS"
         },
         {
-          "course": "COMS W4701",
-          "title": "ARTIFICIAL INTELLIGENCE"
+          "course": "COMS W4170",
+          "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "COMS W4460",
-          "title": "PRIN-INNOVATN/ENTREPRENEURSHIP"
+          "course": "COMS W4701",
+          "title": "ARTIFICIAL INTELLIGENCE"
         },
         {
           "course": "COMS W4721",
@@ -867,8 +882,8 @@
           "title": "FUNDAMENTALS OF COMPUTER SYSTS"
         },
         {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
+          "course": "COMS W4170",
+          "title": "USER INTERFACE DESIGN"
         },
         {
           "course": "COMS W4701",
@@ -896,46 +911,46 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Same calendar fit as Schedule A: no conflicts with busy block or other course times; courses spread across Mon/Wed morning, Mon/Wed afternoon, Tue/Thu early afternoon, and Fri late morning."
+              "score": 10,
+              "reason": "No validation errors, meetings fit saved availability including busy block. Schedule meetings Mon/Wed 16:10-17:25, Tue/Thu 11:40-12:55, 13:10-14:25, 14:40-15:55, and Saturday 10:10-12:40 do not conflict with busy block."
             },
             "workload": {
-              "score": 7,
-              "reason": "COMS W4170 workload as in Schedule A. COMS W4460 workload unknown (entrepreneurship course with unknown intensity) and PSAM UN3707 has no workload evidence, so total fit is uncertain without student's workload preference."
+              "score": 6,
+              "reason": "Similar instructor evidence for COMS W4170 as in schedule A. However, STAT courses GU4234 and GU4263 lack any workload or instructor evidence, adding uncertainty. The Saturday class may add to workload stress not evidenced. Overall workload fit uncertain due to missing data on 3 courses."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "All verified requirements are matched except PSAM UN3707 does not count toward major requirements; total credit load is 15. Student needs 5 courses; although PSAM UN3707 may not count for CS major area electives or technical electives, the rest fit well."
+              "score": 10,
+              "reason": "Courses meet degree requirements as in schedule A: COMS W4170 (Area Foundation), COMS W4721 (Computer Science Elective), STAT GU4221, STAT GU4234, STAT GU4263 (General Technical Electives). Credits at 15 as required."
             },
             "preferences": {
               "score": 6,
-              "reason": "Includes COMS W4460 and PSAM UN3707, which do not align with stated interest in algorithms but add breadth. Same positive evidence on Lydia Chilton. No stated preferred instructors; PSAM UN3707 instructor not evaluated. Slightly better diversity but no stated preference."
+              "reason": "Same as schedule A; presence of COMS W4721 somewhat aligned with interest in algorithms. No other stated preferences. No instructor preference effect."
             }
           },
-          "score": 7.9,
+          "score": 8.2,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No meeting conflicts and meets workload outside the busy block at 10:00-10:45 on 2027-02-01. Courses meet on Mon/Wed 16:10-17:25, Thu/Tue early afternoon, Fri late morning, avoiding the busy block time."
+              "score": 10,
+              "reason": "No validation errors, meetings fit saved availability including busy block on Monday 10:00-10:45. Schedule has meetings Mon/Wed 16:10-17:25, Tue/Thu 11:40-12:55, 13:10-14:25, 14:40-15:55, and Fri 14:10-16:40, no conflicts with busy block."
             },
             "workload": {
               "score": 7,
-              "reason": "COMS W4170 involves substantial projects and about 12 assignments; the workload is moderate but significant. Other courses have mixed workload profiles with some unknown; overall workload fit cannot be fully confirmed due to missing explicit student workload preference."
+              "reason": "Instructor and community evidence for COMS W4170 indicates moderate workload with 12 assignments, midterm and final projects requiring substantial time. Other courses lack detailed workload data, especially STAT GU4221, COMS W4721 has no detailed workload evidence. Uncertainty in total workload fit for STAT courses reduces score."
             },
             "degree_fit": {
               "score": 10,
-              "reason": "All courses fit verified Columbia CS BS requirements including Area Foundation, Computer Science Electives, and General Technical Electives; total credits 15 fits within 12-18 and course count 5 matches target."
+              "reason": "Courses fulfill various CS degree requirements: COMS W4170 (Area Foundation), COMS W4721 (Computer Science Elective), STAT GU4001, STAT GU4221, STAT GU4261 (General Technical Electives). Matches credit target (15). Schedule matches student's progression and graduation goals."
             },
             "preferences": {
-              "score": 5,
-              "reason": "The student has interest in algorithms but schedule A has only CSOR W4231 in that area; others are not directly algorithm-focused. Instructor evidence only for Lydia Chilton (COMS W4170), positive but no direct preference stated by student. No preferred instructors or teaching styles supplied."
+              "score": 6,
+              "reason": "Interest in algorithms is noted; Schedule includes Machine Learning for Data Sci (COMS W4721), somewhat relevant. No stated preferences in instructors or teaching styles. Community evidence for UI class instructor Lydia Chilton is generally positive but workload is moderate; no other preferences indicated."
             }
           },
-          "score": 8.0,
+          "score": 8.4,
           "validation_errors": []
         },
         "winner": "one_shot",
@@ -1017,31 +1032,27 @@
       },
       "planner": [
         {
-          "course": "PSAM UN3707",
-          "title": "Persuasion at Scale: Data, Causality, AI"
-        },
-        {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
-        },
-        {
           "course": "COMS W4170",
           "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "COMS W4460",
-          "title": "PRIN-INNOVATN/ENTREPRENEURSHIP"
-        },
-        {
           "course": "COMS W4721",
           "title": "MACHINE LEARNING FOR DATA SCI"
+        },
+        {
+          "course": "STAT GU4221",
+          "title": "TIME SERIES ANALYSIS"
+        },
+        {
+          "course": "STAT GU4234",
+          "title": "SAMPLE SURVEYS"
+        },
+        {
+          "course": "STAT GU4263",
+          "title": "STAT INF/TIME-SERIES MODELLING"
         }
       ],
       "one_shot": [
-        {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
-        },
         {
           "course": "COMS W4170",
           "title": "USER INTERFACE DESIGN"
@@ -1055,8 +1066,12 @@
           "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
         },
         {
-          "course": "IEOR E4012",
-          "title": "Responsible AI: Decisions, Risk, and Governance"
+          "course": "STAT GU4221",
+          "title": "TIME SERIES ANALYSIS"
+        },
+        {
+          "course": "STAT GU4261",
+          "title": "STATISTICAL METHODS IN FINANCE"
         }
       ]
     },
@@ -1077,42 +1092,42 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No busy block conflicts with scheduled class meetings on Mon 16:10-17:25, Wed 16:10-17:25, Tue/Thu 08:40-09:55 and 14:40-15:55; overlaps avoided. All courses meet known calendar constraints."
+              "reason": "No validation errors; no schedule conflicts with the busy block at Tue 11:00-11:45 or other times in profile; all courses scheduled at distinct times with no overlap."
             },
             "workload": {
-              "score": 7,
-              "reason": "Courses include COMS W4170 with reported moderate workload of about 2 assignments per week plus projects, medium difficulty; other courses have no specific workload evidence; uncertain total term workload estimation due to lack of instructor workload data for CSOR W4231 and COMS W4460 and COMS W4721."
+              "score": 6,
+              "reason": "COMS W4170 has moderate workload with weekly assignments, midterm, and final projects as per multiple Culpa reviews indicating time needed but manageable workload; other courses lack specific workload evidence, creating uncertainty especially for STAT GU4221 and STAT GU4263 without detailed workload info."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "All four courses fulfill verified requirement matches in Area Foundation, CS Electives; term contains 12 credits within SEAS-CS-BS targets. No missing critical courses for senior year graduation; however, degree progress perfect fit cannot be confirmed as only four courses are planned and profile course count target is 4, matches Columbia Engineering target but overall major requirements include additional categories that may remain outstanding."
+              "reason": "Schedule completes 1 Area Foundation, 1 Computer Science Elective, and 2 General Technical Electives matching degree requirements; 4 courses total aligns with student's course count preference; missing more Area Foundations and Electives for full completion but appropriate for senior year with balance."
             },
             "preferences": {
               "score": 5,
-              "reason": "Student interest in visualization not well matched by courses selected. Instructor evidence available for Lydia Chilton (COMS W4170) showing positive teaching evaluation but no preferences for other instructors, and no preferred courses or teaching styles indicated by profile."
+              "reason": "Student interest in visualization matches only COMS W4170 (User Interface Design); no other explicit preferences provided; no evidence that STAT GU4221 or STAT GU4263 relate to visualization or student goals; no preferred instructors or teaching styles stated."
             }
           },
-          "score": 8.0,
+          "score": 7.8,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule mostly avoids busy blocks; however, CSOR W4231 meets Fri 10:10-12:40 conflicts with no known blocks but is a long Friday class. Compared to Schedule A, slight variation in times but no direct busy block conflict. Slightly less optimal because CSOR W4231 meets only once a week for a longer time which may impact calendar desirability."
+              "score": 10,
+              "reason": "No validation errors; no conflicts with known busy block or overlapping courses; all courses scheduled at distinct times."
             },
             "workload": {
-              "score": 6,
-              "reason": "Similar workload evidence for COMS W4170; STAT GU4001 taught by Banu Baydil with low teaching ratings and lighter workload but no detailed data on total term workload. CSOR W4231 and COMS W4721 workloads unknown. Uncertainty exists in aggregate workload estimation due to missing workload data for multiple courses."
+              "score": 5,
+              "reason": "COMS W4170 workload known as moderate; STAT GU4001 has poor Culpa reviews and low workload rating suggesting less demanding but also less engaging; workload for STAT GU4221 unverified leading to uncertainty; total workload evidence incomplete."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Four courses fulfill verified requirement matches including General Technical Electives (STAT GU4001), Area Foundation, and CS Electives. Credits and course count meet senior year expectations but exact remaining degree requirements status is unconfirmed."
+              "reason": "Schedule fulfills 1 Area Foundation, 1 Computer Science Elective, and 2 General Technical Electives, meeting degree requirements; matches student's course count preference; no full completion of all elective group requirements but appropriate senior schedule."
             },
             "preferences": {
               "score": 5,
-              "reason": "No direct evidence of meeting student's stated interests; no preferred instructors or courses; one instructor (Lydia Chilton) with positive reviews. STAT GU4001 instructor has low teaching ratings which may reduce preference score."
+              "reason": "Only COMS W4170 aligns with student's visualization interest; other courses, including STAT GU4001, STAT GU4221, do not show evidence of matching interests; no preferred instructors or timing preferences provided."
             }
           },
           "score": 7.5,
@@ -1202,16 +1217,16 @@
           "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "COMS W4460",
-          "title": "PRIN-INNOVATN/ENTREPRENEURSHIP"
-        },
-        {
           "course": "COMS W4721",
           "title": "MACHINE LEARNING FOR DATA SCI"
         },
         {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
+          "course": "STAT GU4221",
+          "title": "TIME SERIES ANALYSIS"
+        },
+        {
+          "course": "STAT GU4263",
+          "title": "STAT INF/TIME-SERIES MODELLING"
         }
       ],
       "one_shot": [
@@ -1220,16 +1235,16 @@
           "title": "USER INTERFACE DESIGN"
         },
         {
-          "course": "CSOR W4231",
-          "title": "ANALYSIS OF ALGORITHMS I"
-        },
-        {
           "course": "COMS W4721",
           "title": "MACHINE LEARNING FOR DATA SCI"
         },
         {
           "course": "STAT GU4001",
           "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
+        },
+        {
+          "course": "STAT GU4221",
+          "title": "TIME SERIES ANALYSIS"
         }
       ]
     },
@@ -1250,22 +1265,22 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "Schedule meetings do not conflict with busy block on Wednesday 12:00-12:45. PSYC BC2129 and PSYC UN1001 sessions are spaced appropriately. No overlaps with busy blocks."
+              "reason": "No validation errors and no conflicts with busy blocks; meeting times in schedule B do not overlap with the 12:00–12:45 busy block."
             },
             "workload": {
-              "score": 5,
-              "reason": "No instructor or workload evidence available for PSYC BC2129 (Developmental Psychology) or STAT UN1001 (Intro to Statistical Reasoning). Workload for these courses is unknown, adding uncertainty. Other courses not known for heavy workload."
+              "score": 7,
+              "reason": "Workload evidence missing; courses are all 3 credits; some higher-level courses like ECON GU4630 but no workload details confirmed; inability to assess actual workload level or student preference alignment."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Schedule includes PSYC UN1001 (Intro Psychology), STAT UN1001 (Psych stats requirement), and HUMA CC1002 (Literature Humanities), meeting critical first-year requirements. PSYC BC2129 is a higher level developmental psychology course that may count towards Group I/II/III or elective but does not fulfill introductory research methods yet."
+              "score": 8,
+              "reason": "Also includes key psychology requirements: Introductory Psychology (PSYC UN1001) and statistics requirement (STAT UN1001) fulfilled; economics and anthropology courses outside major; lacks research methods and other psychology groups as per recommended progression; total credits 15 suitable."
             },
             "preferences": {
-              "score": 4,
-              "reason": "No instructor evidence for PSYC BC2129 or STAT UN1001. No preferred courses or instructors listed. Uncertainty about instructor quality and workload impacts preference score."
+              "score": 7,
+              "reason": "Includes psychology course aligned with interest; other courses less relevant to interests; no explicitly preferred instructors or teaching styles; no workload preference noted."
             }
           },
-          "score": 7.3,
+          "score": 8.2,
           "validation_errors": []
         },
         "one_shot": {
@@ -1273,25 +1288,25 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No schedule meetings overlap the student's busy block on Wednesday at 12:00-12:45, and other course times do not conflict. All classes have suitable meeting times without busy block conflicts."
+              "reason": "No validation errors and no conflicts with busy blocks; meeting times in schedule A do not overlap with the 12:00–12:45 busy block."
             },
             "workload": {
               "score": 7,
-              "reason": "NSBV BC1001 (Introduction to Neuroscience) has moderate workload with multiple midterms, final, essay, and quizzes (~6-8 hours/week). Other courses have no workload evidence. Overall workload may be moderately demanding due to Neuroscience course."
+              "reason": "Workload evidence lacking; no explicit assessments or student workload reports; all courses are 3 credits; mixed levels including 1000, 2000, and 3000 but no detailed workload data."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Schedule includes PSYC UN1001 (Intro to Psychology), STAT UN1101 (Psychology statistics), and HUMA CC1002 (Literature Humanities), fulfilling key first-year requirements for CC-PSYC-BA major. Neuroscience and Biology courses add breadth but do not count toward required introductory research methods or Group I/II/III courses."
+              "score": 8,
+              "reason": "Includes required Introductory Psychology (PSYC UN1001) and a statistics requirement course (STAT UN1101) for the psychology major, fulfilling key first-year requirements; however, no research methods or group courses included as recommended next steps; total credits 15 fit the full-time range."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No preferred courses or instructors listed. Neuroscience instructor has positive workload and teaching evidence. No other instructor evidence available; Literature Humanities instructor has no specific reviews."
+              "score": 7,
+              "reason": "Meets stated interest in psychology via PSYC UN1001; other courses are anthropology and human rights without stated student interest; no preferred instructors or teaching styles; no workload preference to match."
             }
           },
-          "score": 8.0,
+          "score": 8.2,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -1342,10 +1357,8 @@
             "columbia_sequence": "https://bulletin.columbia.edu/columbia-college/departments-instruction/psychology/",
             "community": []
           },
-          "review_count": 4,
-          "culpa_sources": [
-            "https://culpa.info/course/11748"
-          ],
+          "review_count": 0,
+          "culpa_sources": [],
           "one_shot_section_pool_truncated": false
         }
       },
@@ -1359,23 +1372,19 @@
           "title": "INTRO TO STATISTICAL REASONING"
         },
         {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "ANTH UN2000",
+          "title": "POLITICAL ANTHROPOLOGY"
         },
         {
-          "course": "BIOL UN1004",
-          "title": "Foundations of Biology"
+          "course": "ECON GU4630",
+          "title": "Climate Finance"
         }
       ],
       "one_shot": [
-        {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
         {
           "course": "PSYC UN1001",
           "title": "THE SCIENCE OF PSYCHOLOGY"
@@ -1385,12 +1394,16 @@
           "title": "INTRODUCTION TO STATISTICS"
         },
         {
-          "course": "NSBV BC1001",
-          "title": "INTRODUCTION TO NEUROSCIENCE"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
         },
         {
-          "course": "BIOL UN1004",
-          "title": "Foundations of Biology"
+          "course": "ANTH UN2005",
+          "title": "THE ETHNOGRAPHIC IMAGINATION"
+        },
+        {
+          "course": "HRTS UN3001",
+          "title": "INTRODUCTION TO HUMAN RIGHTS"
         }
       ]
     },
@@ -1410,46 +1423,46 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule A has one busy block on Thu 13:00-13:45 which does not conflict with any course meetings (courses are Tue/Thu 10:10-11:25, Mon/Wed 12:10-14:00 or Mon/Wed 14:40-15:55). All meetings fit saved planner blocks; no conflicts."
+              "score": 10,
+              "reason": "No validation errors; schedule meets the student's single busy block without conflict; course meeting times spread across Mon, Tue, Wed, Thu without overlap with busy block."
             },
             "workload": {
-              "score": 8,
-              "reason": "With 13 credits across 4 courses including a 4000-level EEEB course and typical Columbia College courses, workload is moderate. Course-level workload estimates and lack of specific instructor workload data create uncertainty, preventing a higher score."
+              "score": 7,
+              "reason": "PSYC UN1001 is introductory-level; STAT UN1201 has mixed reviews with some indicating moderate to heavy workload and some difficulty; STAT GU4001 is 4000-level but has no workload evidence; overall 13 credits but uncertainty about total effort due to variability in STAT UN1201 workload reports."
             },
             "degree_fit": {
-              "score": 10,
-              "reason": "Schedule A satisfies key psychology major requirements for a first-year: introductory psych (PSYC UN1001), statistics (STAT UN1201), literature humanities (HUMA CC1002), plus a psychology special elective (EEEB GU4370). Credits (13) and course count (4) fit Columbia College targets and student preferences."
+              "score": 9,
+              "reason": "Includes required Introductory Psychology (PSYC UN1001) and Psychology statistics requirement (STAT UN1201) satisfied this year; total 13 credits within 12–17 target; however, missing Psychology research methods and advanced group requirements for later progress."
             },
             "preferences": {
-              "score": 7,
-              "reason": "Student interest in statistics is addressed by STAT UN1201, a calculus-based rigorous course. No preferred instructors or workload preferences are given. The special elective EEEB GU4370 is outside major psychology groups, possibly less aligned with student goals."
+              "score": 6,
+              "reason": "Schedule A includes courses labeled related to statistics (STAT UN1201, STAT GU4001), matching student's interest in statistics; no preferred instructors or teaching styles indicated; lack of preferred workload preference reduces score."
             }
           },
-          "score": 8.6,
+          "score": 8.2,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule B also avoids busy blocks (Thu 13:00-13:45 not conflicting with Tue/Thu 11:40-12:55, or Tue/Thu 14:40-15:55). Class times fit availability without conflicts."
+              "score": 10,
+              "reason": "No conflicts with busy blocks; meets all scheduled course times without overlaps; validation errors absent."
             },
             "workload": {
-              "score": 8,
-              "reason": "Schedule B has 13 credits over 4 courses including introductory computer science and statistics (STAT UN1101). Lack of precise workload data and instructor reviews keeps score below top, but course load seems manageable."
+              "score": 6,
+              "reason": "No workload or teaching evidence available for STAT UN1101, ANTH UN2028, or MATH UN2015; PSYC UN1001 is introductory and presumed manageable; total 13 credits; insufficient evidence to confirm workload fit."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Schedule B meets major requirements with PSYC UN1001 (intro psych), STAT UN1101 (statistics for psych), and HUMA CC1002 (literature humanities). COMS W1004 (Intro to CS) is not psychology major credit, so fewer core psych electives are taken this term, slightly less ideal for progression."
+              "reason": "Satisfies Introductory Psychology (PSYC UN1001) and Psychology statistics requirement (STAT UN1101) due this year; 13 credits total within range; lacks research methods and advanced group courses for degree progression."
             },
             "preferences": {
-              "score": 6,
-              "reason": "Neither schedule aligns strongly with stated student interests beyond including statistics. STAT UN1101 is a less rigorous stats course than STAT UN1201 in A, possibly less fitting the student's stated 'statistics' interest. No instructor preference evidence."
+              "score": 5,
+              "reason": "STAT UN1101 aligns with interest in statistics; other courses (Anthropology and Math Linear Algebra) do not directly match stated interests; no preferred instructors or teaching styles; no workload preference specified."
             }
           },
-          "score": 8.2,
+          "score": 7.8,
           "validation_errors": []
         },
         "winner": "primary",
@@ -1503,8 +1516,10 @@
             "columbia_sequence": "https://bulletin.columbia.edu/columbia-college/departments-instruction/psychology/",
             "community": []
           },
-          "review_count": 0,
-          "culpa_sources": [],
+          "review_count": 4,
+          "culpa_sources": [
+            "https://culpa.info/course/7067"
+          ],
           "one_shot_section_pool_truncated": false
         }
       },
@@ -1518,19 +1533,15 @@
           "title": "THE SCIENCE OF PSYCHOLOGY"
         },
         {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
+          "course": "STAT GU4001",
+          "title": "INTRODUCTION TO PROBABILITY AND STATISTICS"
         },
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "AMST UN3941",
+          "title": "Democracy and De-Democratization, Theory and Practice: The American Case"
         }
       ],
       "one_shot": [
-        {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
         {
           "course": "PSYC UN1001",
           "title": "THE SCIENCE OF PSYCHOLOGY"
@@ -1540,8 +1551,12 @@
           "title": "INTRODUCTION TO STATISTICS"
         },
         {
-          "course": "COMS W1004",
-          "title": "INTRO-COMPUT SCI/PROG IN JAVA"
+          "course": "MATH UN2015",
+          "title": "Linear Algebra and Probability"
+        },
+        {
+          "course": "ANTH UN2028",
+          "title": "THINK LIKE AN ARCHAEOLOGIST"
         }
       ]
     },
@@ -1561,46 +1576,46 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No conflicts with known busy block; all classes scheduled Mon/Wed or Tue/Thu in non-conflicting times."
+              "score": 10,
+              "reason": "No validation errors and no conflicts with busy block Mon 14:00-14:45. Courses meet Mon, Wed, and Tue/Thu mornings allowing no overlap with busy blocks."
             },
             "workload": {
-              "score": 5,
-              "reason": "No workload evidence provided for any courses, including STAT UN1201 and PSYC BC2129; workload unknown despite more credits included (16)."
+              "score": 7,
+              "reason": "16 credits within full-time range. No workload preference declared. Several upper-level seminars and thesis seminar (AMST UN3941, ANTH BC3872) typically suggest heavier workload but course bulletin details are missing; workload fit uncertain."
             },
             "degree_fit": {
               "score": 7,
-              "reason": "Meets psychology statistics requirement with STAT UN1201 and special elective EEEB GU4370. However, no cognition group course present, and includes unrelated AHIS courses, less aligned with psychology major progression and student interest."
+              "reason": "Satisfies Psychology statistics requirement with STAT UN1001 (verified). However, no other psychology courses in schedule despite declared major and interest. Enrollment in many anthropology and math courses not directly fulfilling psychology groups needed for degree progression at year 2."
             },
             "preferences": {
-              "score": 4,
-              "reason": "No preferred instructors or workload specified; courses largely outside stated cognition interest except EEEB GU4370. Absence of psychology cognition group courses weakens fit to stated interests."
+              "score": 5,
+              "reason": "No courses aligned with cognition interest. Heavy enrollment in anthropology and American studies courses not matching profile interests."
             }
           },
-          "score": 6.5,
+          "score": 7.5,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No busy block conflicts; all classes scheduled Tue/Thu or Mon/Wed avoiding 2027-02-05T14:00 busy block."
+              "score": 10,
+              "reason": "No validation errors and no busy blocks conflict with meetings of courses at Tue/Thu mornings or afternoons and Mon/Wed late mornings. Schedule fits all saved planner availability blocks."
             },
             "workload": {
-              "score": 7,
-              "reason": "NSBV BC1001 (neuroscience) workload detailed with multiple exams and essay, moderate to high effort. Other course workloads unverified, notably COMS W1004 and EEEB GU4370 workloads not evidenced."
+              "score": 8,
+              "reason": "Total credits 16 in line with Columbia College full-time range. No explicit workload target; course bulletin descriptions lack assignment detail; workload uncertainty exists, especially for POLS UN2000 (4 credits) and PSAM UN3707 (3 credits) with unknown workload intensity."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Includes required Psychology statistics (STAT UN1101) and a special elective (EEEB GU4370). However, no psychology Group I cognition course included, which matches student's interest and is advised by recommended sequence. Other CS and neuroscience courses less directly related."
+              "score": 9,
+              "reason": "Includes Psychology statistics requirement satisfied by STAT UN1101 (verified). Introductory Psychology already completed. Lacks Psychology research methods and Group I cognition courses this term as recommended for progression; student is year 2 aiming for cognition interest but no related psychology courses here."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No preferred instructors, styles, or workload specified. Courses partly aligned with interest (EEEB GU4370), but missing recommended cognition group psychology course per interests."
+              "score": 6,
+              "reason": "No courses match declared interest in cognition. None are psychology beyond statistics. No preferred instructors or teaching styles included."
             }
           },
-          "score": 7.5,
+          "score": 8.4,
           "validation_errors": []
         },
         "winner": "one_shot",
@@ -1658,33 +1673,31 @@
             "columbia_sequence": "https://bulletin.columbia.edu/columbia-college/departments-instruction/psychology/",
             "community": []
           },
-          "review_count": 4,
-          "culpa_sources": [
-            "https://culpa.info/course/11748"
-          ],
+          "review_count": 0,
+          "culpa_sources": [],
           "one_shot_section_pool_truncated": false
         }
       },
       "planner": [
         {
-          "course": "STAT UN1201",
-          "title": "CALC-BASED INTRO TO STATISTICS"
+          "course": "MATH BC2001",
+          "title": "PERSPECTIVES IN MATHEMATICS"
         },
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "STAT UN1001",
+          "title": "INTRO TO STATISTICAL REASONING"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "AMST UN3941",
+          "title": "Democracy and De-Democratization, Theory and Practice: The American Case"
         },
         {
-          "course": "AHIS UN3101",
-          "title": "The Public Monument in Antiquity"
+          "course": "ANTH BC3872",
+          "title": "SENIOR THESIS SEMINAR II"
         },
         {
-          "course": "AHIS UN2129",
-          "title": "Before Rome: The Art and Architecture of"
+          "course": "ANTH UN2028",
+          "title": "THINK LIKE AN ARCHAEOLOGIST"
         }
       ],
       "one_shot": [
@@ -1693,20 +1706,20 @@
           "title": "INTRODUCTION TO STATISTICS"
         },
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "MATH UN2015",
+          "title": "Linear Algebra and Probability"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "PSAM UN3707",
+          "title": "Persuasion at Scale: Data, Causality, AI"
         },
         {
-          "course": "COMS W1004",
-          "title": "INTRO-COMPUT SCI/PROG IN JAVA"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
         },
         {
-          "course": "NSBV BC1001",
-          "title": "INTRODUCTION TO NEUROSCIENCE"
+          "course": "POLS UN2000",
+          "title": "New Frontiers of Political Science"
         }
       ]
     },
@@ -1727,20 +1740,20 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule A has no timing conflicts with the single busy block on Monday 10:00-10:45; meetings are Mon/Wed 13:10-14:25, Tue/Thu 10:10-11:25 and 14:40-15:55, Wed 16:10-18:00, so fits well with availability starting no earlier than 09:00 and no latest end specified."
+              "score": 10,
+              "reason": "No validation errors; no busy block conflicts; courses meet outside blocked 10:00-10:45 Monday; all meetings compatible."
             },
             "workload": {
               "score": 7,
-              "reason": "Schedule A totals 13 credits, within the range 12-18 and below average benchmark 15.5; workloads for courses are not detailed, and some courses are 3000+ level which could imply moderate to heavy workloads; insufficient evidence about workload preferences or instructor workload impact."
+              "reason": "No workload preference given; 14 credits with one 4-credit senior thesis seminar (ANTH BC3872) likely demanding; other courses mixed levels but workload not fully detailed, lacking course-by-course workload evidence."
             },
             "degree_fit": {
-              "score": 7,
-              "reason": "Schedule A includes STAT UN1101 satisfying psychology statistics requirement due soon, and EEEB GU4370 as special elective; however it lacks the research methods course in psychology and other psychology Group courses required for progression. It includes a developmental psychology course for social psychology interest, but no explicit intro psych as that is completed. Total credits 13 is slightly low for normal load, and number of courses is 4 which is target range."
+              "score": 6,
+              "reason": "Only meets statistics requirement for psychology major (STAT UN1201). Missing research methods and psychology group requirements needed by junior year; other courses unrelated to major."
             },
             "preferences": {
               "score": 5,
-              "reason": "No preferred courses or instructors specified, so no enhancements. Social psychology interest is partly matched by PSYC BC2129 Developmental Psychology which could relate but is not explicitly social psych; the EEEB course is animal behavior but might be loosely relevant. Lack of instructor and teaching style preferences leaves little evidence to raise mark."
+              "reason": "No evidence of social psychology interest match; courses mostly outside psychology; no preferred instructors or teaching styles; no timing preferences affecting fit."
             }
           },
           "score": 7.2,
@@ -1750,26 +1763,26 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "Schedule B's courses meet Tue 14:10-16:00, Mon 14:10-16:00, Tue/Thu 10:10-11:25, and Fri 11:00-12:50. A busy block on Mon 10:00-10:45 does not conflict directly but late Monday class 14:10-16:00 could affect schedule flexibility. Overall, fits availability but tighter than A."
+              "score": 10,
+              "reason": "No validation errors; no busy block conflicts; course meetings do not conflict with 10:00-10:45 busy block Monday."
             },
             "workload": {
               "score": 7,
-              "reason": "Schedule B totals 14 credits and 4 courses, within range but no detailed workload evidence; courses include two 3000/4000 level and one 1000 level statistics. No workload preference data or instructor workload ratings to refine mark."
+              "reason": "Total 14 credits; lacks explicit workload evidence; courses include several 3000-level classes but no workload target or preference given to assess load fit."
             },
             "degree_fit": {
-              "score": 7,
-              "reason": "Includes STAT UN1101 for psych statistics requirement, and EEEB GU4450 as special elective; no psych research methods course included, which is recommended by the sequence. Includes CSER UN3701 and WMST BC3132 which are electives but not specific psych major courses. Credits and course count adequate but partial progression on psych requirements."
+              "score": 6,
+              "reason": "Meets statistics requirement with STAT UN1101; no research methods or other psychology group courses taken; majority of courses outside psychology major requirements."
             },
             "preferences": {
               "score": 5,
-              "reason": "No preferred instructors or courses, no explicit match to social psychology interest. WMST BC3132 and CSER UN3701 may align with social topics but unclear if preferred by student. Lack of instructor or teaching style preferences limits score."
+              "reason": "No fitted social psychology courses; no preferred instructors or teaching style evidence; interest evidence empty for courses selected."
             }
           },
-          "score": 6.9,
+          "score": 7.2,
           "validation_errors": []
         },
-        "winner": "primary",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -1831,20 +1844,20 @@
       },
       "planner": [
         {
-          "course": "STAT UN1101",
-          "title": "INTRODUCTION TO STATISTICS"
+          "course": "STAT UN1201",
+          "title": "CALC-BASED INTRO TO STATISTICS"
         },
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "AMST UN3941",
+          "title": "Democracy and De-Democratization, Theory and Practice: The American Case"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "ANTH BC3872",
+          "title": "SENIOR THESIS SEMINAR II"
         },
         {
-          "course": "AHIS UN3101",
-          "title": "The Public Monument in Antiquity"
+          "course": "ANTH UN2005",
+          "title": "THE ETHNOGRAPHIC IMAGINATION"
         }
       ],
       "one_shot": [
@@ -1853,16 +1866,16 @@
           "title": "INTRODUCTION TO STATISTICS"
         },
         {
-          "course": "EEEB GU4450",
-          "title": "Ethology and the Evolution of Behavior"
+          "course": "PSAM UN3707",
+          "title": "Persuasion at Scale: Data, Causality, AI"
         },
         {
-          "course": "CSER UN3701",
-          "title": "LATINX RACIAL IDENTITY & CULTURAL PRODUC"
+          "course": "POLS UN3100",
+          "title": "JUSTICE"
         },
         {
-          "course": "WMST BC3132",
-          "title": "GENDERED CONTROVERSIES"
+          "course": "POLS UN2000",
+          "title": "New Frontiers of Political Science"
         }
       ]
     },
@@ -1882,49 +1895,49 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule B similarly has no busy block conflicts; courses spread through week without overlap on busy block Tue 11:00-11:45. Mon 12:10-14:00 and Wed 16:10-18:00, no conflicts with busy blocks."
+              "score": 10,
+              "reason": "No validation errors or conflicts with busy blocks; all classes fit availability."
             },
             "workload": {
               "score": 6,
-              "reason": "NSBV BC1001 workload detailed as in A; no workload data for other courses AHIS UN3000 (4 credits), AHIS UN3101 (4 credits), ANTH UN1002 (3 credits), and EEEB GU4450 (3 credits). Without specific workload info for 4-credit art history and anthropology courses, total workload estimated as moderate but uncertain."
+              "reason": "No specific workload evidence for these courses; similarly 16 credits course load; includes several 4 credit seminars but not related to psychology; workload fit uncertain due to lack of evidence and unspecified student workload preference."
             },
             "degree_fit": {
               "score": 5,
-              "reason": "Schedule B enrolls in 4 non-psych courses (AHIS x2, ANTH) plus one psychology special elective EEEB GU4450 and NSBV BC1001. While NSBV BC1001 and EEEB GU4450 fit neuroscience/special elective aspects, the 3-course distribution diverges from psych major course requirements, missing psych statistics and research methods. Credits 17.0 (max allowed) but poor fit for psychology major core progression and recommendations."
+              "reason": "None of the courses relate to Psychology major; no research methods or group requirements met; total credits 16, course count 5, but curriculum requirements for CC-PSYC-BA unmet for this term."
             },
             "preferences": {
               "score": 5,
-              "reason": "Neuroscience interest supported by NSBV BC1001 in both schedules, but other courses in schedule B are outside psychology and neuroscience disciplines, thus less aligned with preferences. No evidence of preferred instructors or styles."
+              "reason": "No evidence of meeting student's interest in neuroscience; even with senior thesis seminar, unrelated to major interests or preferred instructors."
             }
           },
-          "score": 6.5,
+          "score": 6.8,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule A has no time conflicts with the busy block on Tue 11:00-11:45; no overlap with that block or other courses' times. One course meets Mon 14:10-16:00, no conflict with known block. Overall fits well around known blocks."
+              "score": 10,
+              "reason": "No validation errors; schedule meets all availability blocks including a single busy block on Tuesday 11:00-11:45 not overlapping any class."
             },
             "workload": {
-              "score": 7,
-              "reason": "NSBV BC1001 has detailed workload evidence: 3 midterms, final, essay, 6-8 hours weekly study, which is substantial. Other courses lack workload details; overall workload level uncertain but likely moderate to high given course types and number of courses."
+              "score": 6,
+              "reason": "No direct workload evidence for courses; mix includes 3-4 credit courses in unrelated subjects; lacks PSYC research methods courses needed for the major; workload match unknown due to missing student workload preferences."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Includes Neuroscience intro course NSBV BC1001 (3 credits), and a Psychology Special Elective course EEEB GU4450. However, lacks key major required psychology statistics or research methods courses needed by junior year per recommended sequence, and total credits 15.0 with 5 courses matches course count target, but not all core psych requirements met."
+              "score": 5,
+              "reason": "Schedule includes 16 credits across 5 courses; none are Psychology courses, missing all advanced Psyc requirements; no research methods or group courses enrolled; thus low fit with declared CC-PSYC-BA major and recommended progression."
             },
             "preferences": {
               "score": 5,
-              "reason": "Student interest in neuroscience aligns with NSBV BC1001 (Introduction to Neuroscience), which has positive instructor reviews for Prof. White. No specific preferred instructors or teaching styles, so preference alignment limited to subject interest only."
+              "reason": "No courses in student's stated interest of neuroscience or psychology; no preferred instructors or teaching styles; entirely unrelated subject area courses."
             }
           },
-          "score": 7.5,
+          "score": 6.8,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -1983,55 +1996,53 @@
             "columbia_sequence": "https://bulletin.columbia.edu/columbia-college/departments-instruction/psychology/",
             "community": []
           },
-          "review_count": 4,
-          "culpa_sources": [
-            "https://culpa.info/course/11748"
-          ],
+          "review_count": 0,
+          "culpa_sources": [],
           "one_shot_section_pool_truncated": false
         }
       },
       "planner": [
         {
-          "course": "NSBV BC1001",
-          "title": "INTRODUCTION TO NEUROSCIENCE"
+          "course": "MATH BC2001",
+          "title": "PERSPECTIVES IN MATHEMATICS"
         },
         {
-          "course": "EEEB GU4450",
-          "title": "Ethology and the Evolution of Behavior"
+          "course": "AMST UN3941",
+          "title": "Democracy and De-Democratization, Theory and Practice: The American Case"
         },
         {
-          "course": "AHIS UN3000",
-          "title": "INTRO LIT/METHODS OF ART HIST"
-        },
-        {
-          "course": "AHIS UN3101",
-          "title": "The Public Monument in Antiquity"
+          "course": "ANTH BC3872",
+          "title": "SENIOR THESIS SEMINAR II"
         },
         {
           "course": "ANTH UN1002",
           "title": "THE INTERPRETATION OF CULTURE"
+        },
+        {
+          "course": "ANTH UN2028",
+          "title": "THINK LIKE AN ARCHAEOLOGIST"
         }
       ],
       "one_shot": [
-        {
-          "course": "EEEB GU4450",
-          "title": "Ethology and the Evolution of Behavior"
-        },
-        {
-          "course": "NSBV BC1001",
-          "title": "INTRODUCTION TO NEUROSCIENCE"
-        },
         {
           "course": "PSAM UN3707",
           "title": "Persuasion at Scale: Data, Causality, AI"
         },
         {
-          "course": "PUBH UN3400",
-          "title": "Data Science and Health Equity in New Yo"
+          "course": "STAT UN2103",
+          "title": "APPLIED LINEAR REG ANALYSIS"
         },
         {
-          "course": "EEEB UN3310",
-          "title": "The Naturalist: Origins, Ethics & Modern"
+          "course": "MATH UN2015",
+          "title": "Linear Algebra and Probability"
+        },
+        {
+          "course": "POLS GU4280",
+          "title": "Rationalizing the World: Am. Soc. Science"
+        },
+        {
+          "course": "ANTH UN2000",
+          "title": "POLITICAL ANTHROPOLOGY"
         }
       ]
     },
@@ -2052,22 +2063,22 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "No busy blocks conflict with courses in schedule A; meetings occur Tue/Thu and Mon/Wed in non-conflicting times."
+              "reason": "No conflicts; all course meetings fit around the single busy block on Wednesday at 12:00-12:45; schedules verify no validation errors; weekly meetings on Mon/Wed mornings and Tue/Thu early afternoons with no overlap."
             },
             "workload": {
-              "score": 7,
-              "reason": "No workload preference provided; 14 credits with mix of 3-4 credit courses. Instructor workload and difficulty evidence unavailable for PSYC BC2129 and others, limiting confidence."
+              "score": 4,
+              "reason": "Courses are all in anthropology or math humanities, unrelated to psychology interests; no evidence of workload fit or instructor teaching styles; no explicit workload preference; 14 credits total is within degree range but no evidence fits workload preference."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Schedule includes a psychology special elective (EEEB GU4370) but no core psychology courses such as research methods or statistics this term; total credits (14) within Columbia College targets, but lacks recommended junior-year core psychology sequence progression."
+              "score": 2,
+              "reason": "Schedule A contains no psychology courses, none fulfill key remaining requirements like research methods or group seminars for the PSYC major; only 14 credits with unrelated ANTH and MATH courses; no psychology major requirement matches confirmed."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No stated preferred courses or instructors; courses generally outside psychology except EEEB GU4370, which is a special elective. No evidence of alignment with expressed interest in research methods."
+              "score": 1,
+              "reason": "Student's interest is 'research methods' in psychology; Schedule A contains no psychology or research methods relevant courses; no preferred professors or teaching styles matched; no explicit preferences satisfied."
             }
           },
-          "score": 7.8,
+          "score": 4.7,
           "validation_errors": []
         },
         "one_shot": {
@@ -2075,25 +2086,25 @@
           "marks": {
             "calendar": {
               "score": 10,
-              "reason": "Schedule B avoids busy block on Wed 12:00; classes scheduled on Mon/Wed, Tue/Thu, Fri with no conflicts."
+              "reason": "No busy time conflicts; classes scheduled Tue/Thu 13:10-15:55 and Mon/Wed 13:10-14:25, Fri 10:10-12:40; no overlaps and clear of the busy block on Wed 12:00-12:45; no validation errors."
             },
             "workload": {
-              "score": 7,
-              "reason": "13 credits with four courses; workload preference not specified; lack of explicit workload evidence for all courses limits assessment."
+              "score": 4,
+              "reason": "14 credits within normal full-time range; courses include STAT UN2103 (stats), POLS courses unrelated to psychology major; no instructor or syllabus workload data; no explicit workload target provided; uncertain workload fit to research methods interest."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Includes psychology special elective (EEEB GU4370) and STAT UN2103 (applied regression), a statistics course relevant to psychology research methods. Lacks introductory psychology or direct research methods course, but includes progression toward statistics requirement. Credits within target."
+              "score": 2,
+              "reason": "No psychology courses taken except prior completed PSYC; does not meet remaining psychology major requirements; presence of statistics course STAT UN2103 is not listed in psych statistics options; mostly political science courses unrelated to degree requirements."
             },
             "preferences": {
-              "score": 6,
-              "reason": "Courses include a public health and data science focus potentially relevant to student's research methods interest. No preferred instructors named; modest alignment with interests."
+              "score": 1,
+              "reason": "Interest in psychology research methods unmet; no preferred instructors or styles; courses are not in preferred subject; no preferences satisfied."
             }
           },
-          "score": 8.2,
+          "score": 4.7,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "tie",
         "rubric": {
           "calendar": [
             30,
@@ -2159,38 +2170,38 @@
       },
       "planner": [
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "ANTH UN2000",
+          "title": "POLITICAL ANTHROPOLOGY"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "ANTH UN2005",
+          "title": "THE ETHNOGRAPHIC IMAGINATION"
         },
         {
-          "course": "AHIS UN3101",
-          "title": "The Public Monument in Antiquity"
+          "course": "ANTH UN3939",
+          "title": "ANIME EFFECT: JAPANESE MEDIA"
         },
         {
-          "course": "AHIS UN2405",
-          "title": "TWENTIETH CENTURY ART"
+          "course": "MATH GU4200",
+          "title": "MATHEMATICS AND THE HUMANITIES"
         }
       ],
       "one_shot": [
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "ANTH UN2005",
+          "title": "THE ETHNOGRAPHIC IMAGINATION"
         },
         {
           "course": "STAT UN2103",
           "title": "APPLIED LINEAR REG ANALYSIS"
         },
         {
-          "course": "PUBH UN3400",
-          "title": "Data Science and Health Equity in New Yo"
+          "course": "POLS GU4280",
+          "title": "Rationalizing the World: Am. Soc. Science"
         },
         {
-          "course": "CSER GU4004",
-          "title": "Data, Race, Power and Justice"
+          "course": "POLS UN2000",
+          "title": "New Frontiers of Political Science"
         }
       ]
     },
@@ -2211,22 +2222,22 @@
           "marks": {
             "calendar": {
               "score": 9,
-              "reason": "Schedule B also fits well without conflicts with the student's busy block; no scheduling conflicts visible."
+              "reason": "Schedule B also has no validation errors and no conflicts with busy blocks; classes occur on varied days and times avoiding the one busy block on Thursday afternoon."
             },
             "workload": {
-              "score": 7,
-              "reason": "Total credits are 18, at the regular maximum. Like Schedule A, lacks detailed workload data for AHIS and AHUM courses; general course level implies moderate workload, but no detailed evidence."
+              "score": 6,
+              "reason": "Workload is uncertain due to lack of student preference and no direct psychology courses labeled with known workload; includes a 4-credit senior seminar potentially demanding but no student workload target given."
             },
             "degree_fit": {
-              "score": 5,
-              "reason": "Also includes PSYC BC2129 and the same Psychology Special Elective (EEEB GU4370). However, AHIS and AHUM courses (12 credits) do not fulfill psychology major requirements, and no new psychology progression courses are included this term to advance degree toward the 11-course major."
+              "score": 7,
+              "reason": "Schedule B includes no psychology courses either, but has a Senior Thesis Seminar and a mix of Anthropology and other courses that may not directly count toward PSYC BA requirements or recommended sequence, so limited degree fit."
             },
             "preferences": {
               "score": 5,
-              "reason": "As in Schedule A, no stated instructor or style preferences, and developmental psychology interest only partially met by PSYC BC2129; other courses unrelated to psychology preference."
+              "reason": "No courses aligned to developmental psychology interest; however, presence of a senior seminar and advanced courses may appeal to a fourth-year student; no preferred instructors listed."
             }
           },
-          "score": 6.7,
+          "score": 7.0,
           "validation_errors": []
         },
         "one_shot": {
@@ -2234,25 +2245,25 @@
           "marks": {
             "calendar": {
               "score": 9,
-              "reason": "Schedule A has no conflicts with the student's single busy block on Thu 13:00-13:45; all classes fit without overlaps or conflicts."
+              "reason": "Schedule A has no validation errors and all courses fit without conflicts, with only one busy block on Thursday 13:00-13:45 that does not overlap any class times."
             },
             "workload": {
-              "score": 7,
-              "reason": "Course credits total 17, slightly above the 15.5 average target but within 12-18 range; lacking specific empirical workload or instructor-based reports for courses like EAAS GU4150 and EDUC BC3042 limits precision."
+              "score": 6,
+              "reason": "No direct workload preferences given; courses include 3-4 credit classes without detailed evidence on workload. Absence of psychology courses makes it unclear for workload match with major interests."
             },
             "degree_fit": {
-              "score": 6,
-              "reason": "Includes PSYC BC2129 Developmental Psychology (3 credits) matching student's interest and psychology special elective EEEB GU4370. However, no visible completion of key psychology major progression courses like statistics or research methods this term; total credits 17 exceed maximum 18 but reasonable for final term. Some unverified fit for non-psychology courses towards major requirements."
+              "score": 3,
+              "reason": "Schedule A contains no psychology courses to meet remaining Psychology Group or seminar requirements. It includes unrelated subjects (Anthropology, Political Science, Human Rights) not contributing to PSYC BA requirements or recommended sequence."
             },
             "preferences": {
-              "score": 5,
-              "reason": "The student's interest in developmental psychology aligned with PSYC BC2129 but no evidence of preferred instructors or teaching styles; courses outside psychology (EAAS, EDUC, EEEB) may not align with declared major interests."
+              "score": 4,
+              "reason": "Student interest in developmental psychology is unmet; no psychology or related developmental topic courses included. No preferred instructors or teaching styles referenced."
             }
           },
-          "score": 7.0,
+          "score": 5.8,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -2320,46 +2331,46 @@
       },
       "planner": [
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "MATH BC2001",
+          "title": "PERSPECTIVES IN MATHEMATICS"
         },
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "AMST UN3941",
+          "title": "Democracy and De-Democratization, Theory and Practice: The American Case"
         },
         {
-          "course": "AHIS UN3101",
-          "title": "The Public Monument in Antiquity"
+          "course": "ANTH BC3872",
+          "title": "SENIOR THESIS SEMINAR II"
         },
         {
-          "course": "AHIS UN2405",
-          "title": "TWENTIETH CENTURY ART"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
         },
         {
-          "course": "AHUM UN1399",
-          "title": "COLLOQUIUM ON MAJOR TEXTS"
+          "course": "ANTH UN2028",
+          "title": "THINK LIKE AN ARCHAEOLOGIST"
         }
       ],
       "one_shot": [
         {
-          "course": "EEEB GU4370",
-          "title": "Parenting Like A Primate: The Evolution"
+          "course": "HRTS UN3001",
+          "title": "INTRODUCTION TO HUMAN RIGHTS"
         },
         {
-          "course": "PSYC BC2129",
-          "title": "DEVELOPMENTAL PSYCHOLOGY-LEC"
+          "course": "PSAM UN3707",
+          "title": "Persuasion at Scale: Data, Causality, AI"
         },
         {
-          "course": "EAAS GU4150",
-          "title": "Childhoods in Modern Japanese Literature"
+          "course": "STAT UN2103",
+          "title": "APPLIED LINEAR REG ANALYSIS"
         },
         {
-          "course": "EDUC BC3042",
-          "title": "GENDER, SEXUALITY, AND SCHOOL"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
         },
         {
-          "course": "HIST BC2664",
-          "title": "FAMILIES LATIN AMERICA"
+          "course": "POLS GU4280",
+          "title": "Rationalizing the World: Am. Soc. Science"
         }
       ]
     },
@@ -2379,49 +2390,49 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Schedule A includes one busy block on Fri 10:10-12:40 for POLS UN2000 and one calendar busy block on Feb 5 14:00-14:45 which partially overlaps with POLS GU4722 Mon/Wed 14:40-15:55 time but no major conflicts; schedule passes known availability and no conflicts."
+              "score": 10,
+              "reason": "No validation errors; no busy conflicts with Monday 14:00-14:45 block; all meeting times fit saved planner availability."
             },
             "workload": {
-              "score": 7,
-              "reason": "Total credits 16 is at upper target; POLS GU4722 is an advanced graduate-level quantitative methods course likely demanding; no specific workload preference given; workload moderately high but not fully evidenced with instructor/course workload details."
+              "score": 8,
+              "reason": "Total 16 credits within allowed range; includes 3 four-credit courses and one 4-credit research methods course (POLS GU4722). Course-level estimate suggests relatively high-level courses; instructor workload evidence is absent, leaving some uncertainty."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Covers two Columbia Political Science introductions (POLS UN2000, POLS UN2601) due this year, one approved research methods (POLS GU4722), Literature Humanities fulfilled (HUMA CC1002). Load fits credit and course count targets. However, lacks a permission-based seminar as recommended for early progression."
+              "score": 10,
+              "reason": "Includes two required Columbia Political Science introductions (POLS UN2000, POLS UN2601) due by this year and one approved research methods course (POLS GU4722); fits major progression perfectly for first-year student."
             },
             "preferences": {
-              "score": 8,
-              "reason": "Aligns well with student's major in Political Science and first-year progression; no evidence of instructor or style preferences; course content (American Politics included in POLS UN2601) fits interest but no preferred instructors."
+              "score": 5,
+              "reason": "Interests include American politics, but no preferred courses or instructors; schedule includes POLS GU4134 (Modern Political Thought) and POLS UN2601 (International Politics). No evidence these meet expressed subject interest better; workload preference unspecified."
             }
           },
-          "score": 8.3,
+          "score": 8.5,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "Same courses HUMA CC1002, POLS UN2000, POLS UN2601 as in A with similar timing and no conflicts with the busy block on Feb 5. POLS UN3225 Tues/Thu afternoons do not conflict."
+              "score": 10,
+              "reason": "No validation errors; no busy conflicts with Monday 14:00-14:45 block; all meeting times fit saved planner availability."
             },
             "workload": {
               "score": 7,
-              "reason": "Credits total 16 also; POLS UN3225 is a 3000-level course, possibly demanding but no workload evidence; otherwise similar workload uncertainty as schedule A."
+              "reason": "Total 15 credits within allowed range; includes three 4-credit political science courses and one 3-credit introductory statistics course (STAT UN1101). No instructor workload evidence, and the mixture of course levels adds some uncertainty about overall workload."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Covers two political science introductions (POLS UN2000, POLS UN2601), Literature Humanities (HUMA CC1002), and adds a Political Science elective (POLS UN3225) which supports progression. Lacks a research methods course and permission-based seminars."
+              "score": 8,
+              "reason": "Includes two required Columbia Political Science introductions (POLS UN2000, POLS UN2601) due by this year; however, does not include a research methods course required by the degree plan. This missing element lowers degree fit score for first-year progression."
             },
             "preferences": {
-              "score": 8,
-              "reason": "Good fit for major and interests, especially American politics in POLS UN3225 (American Constitutional History); no preferred instructors or teaching styles documented."
+              "score": 5,
+              "reason": "Interest in American politics noted; schedule includes POLS UN3225 American Constitutional History, relevant to American politics, but no evidence of preferred instructors or teaching styles. Workload preference is unspecified."
             }
           },
-          "score": 8.3,
+          "score": 7.8,
           "validation_errors": []
         },
-        "winner": "tie",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -2487,19 +2498,15 @@
           "title": "International Politics"
         },
         {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
-        {
           "course": "POLS GU4722",
           "title": "QUANT METH 2 STAT THEO＆CAUS INF"
+        },
+        {
+          "course": "POLS GU4134",
+          "title": "MODERN POLITICAL THOUGHT"
         }
       ],
       "one_shot": [
-        {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
         {
           "course": "POLS UN2000",
           "title": "New Frontiers of Political Science"
@@ -2511,6 +2518,10 @@
         {
           "course": "POLS UN3225",
           "title": "AMERICAN CONSTITUTIONAL HISTOR"
+        },
+        {
+          "course": "STAT UN1101",
+          "title": "INTRODUCTION TO STATISTICS"
         }
       ]
     },
@@ -2530,23 +2541,23 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No time conflicts with busy block on Mon 10:00-10:45. Classes distributed Mon, Wed, Thu, Fri with no schedule clashes."
+              "score": 10,
+              "reason": "No conflicts with busy blocks; all class times clear and do not overlap busy periods."
             },
             "workload": {
               "score": 7,
-              "reason": "Also 18 credits total, includes 4-credit Literature Humanities and POLS GU4722 (4 credits, graduate-level quantitative methods), plus 2-credit Biology. More challenging POLS quantitative methods course workload unclear, limiting workload score."
+              "reason": "Schedule B totals 18 credits, at the regular max load. Includes advanced POLS GU4722 quantitative methods course and multiple mid- to upper-level POLS courses, potentially high workload; no explicit workload preference or detailed course workload data."
             },
             "degree_fit": {
               "score": 9,
-              "reason": "Includes 2 Columbia Political Science introductions (POLS UN2000, POLS UN2601), approved research methods course (POLS GU4722), Literature Humanities (HUMA CC1002). Matches credit and course count targets for year 1 major progress."
+              "reason": "Includes two required Columbia Political Science introductions and an approved research methods course (POLS GU4722). Missing permission-based seminars, but these are not urgent by year 1. Good credit and progression alignment."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No stated preferred courses or instructors. Inclusion of Biology UN1004 is outside major interests and requirements, possibly less aligned with comparative politics interest."
+              "score": 7,
+              "reason": "All courses directly within political science, matching major and comparative politics interest. Presence of quantitative methods may align with interests but no preferred instructors or styles indicated."
             }
           },
-          "score": 7.7,
+          "score": 8.4,
           "validation_errors": []
         },
         "one_shot": {
@@ -2554,25 +2565,25 @@
           "marks": {
             "calendar": {
               "score": 9,
-              "reason": "No meeting overlaps or conflicts with busy block on Mon 10:00-10:45. Classes meet Tue, Thu, Fri, Wed with no time clashes."
+              "reason": "No busy blocks conflict with classes; only a 45-minute busy block at 10:00 Tue overlaps the start of POLS UN2601's Tue 10:10-11:25 meeting, a minor overlap but no full conflict."
             },
             "workload": {
               "score": 7,
-              "reason": "Total 18 credits, within max 18 but above average 15.5; includes a 4-credit intensive seminar (HUMA CC1002) and mixed-level POLS courses. Course-level workload detail unavailable, preventing higher score."
+              "reason": "Schedule A totals 17 credits, within regular max. Lacks detailed workload info per course; upper-level POLS GU4413 and 1000- and 2000-level courses suggest mixed intensity. No explicit workload preference provided."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Includes 2 required Columbia Political Science introductions (POLS UN2000, POLS UN2601), approved research methods (PSAM UN3707), Literature Humanities (HUMA CC1002). Also a Political Science elective. Matches credit targets and core requirements for year 1 major progress."
+              "score": 8,
+              "reason": "Includes two required Columbia Political Science introductions (POLS UN2000 and POLS UN2601) needed by this year. Missing approved research methods and seminars; recommended sequence suggests research methods by junior year, so not urgent now but missing for degree progression."
             },
             "preferences": {
               "score": 6,
-              "reason": "No stated preferred courses, instructors, or workload. Included a relevant comparative politics elective (Political Economy of Latin America) fitting student's interests, but no additional preference evidence."
+              "reason": "Includes POLS courses aligned with political science major and comparative politics interest. Lack of preferred courses or instructors reduces preference fit. Inclusion of ANTH UN1002 and STAT UN1101 less directly aligned with stated interests."
             }
           },
-          "score": 7.9,
+          "score": 7.7,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -2638,23 +2649,19 @@
           "title": "International Politics"
         },
         {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
-        {
           "course": "POLS GU4722",
           "title": "QUANT METH 2 STAT THEO＆CAUS INF"
         },
         {
-          "course": "BIOL UN1004",
-          "title": "Foundations of Biology"
+          "course": "POLS GU4496",
+          "title": "CONTEMPORARY AFRICAN POLITICS"
+        },
+        {
+          "course": "POLS UN3210",
+          "title": "JUDICIAL POLITICS"
         }
       ],
       "one_shot": [
-        {
-          "course": "HUMA CC1002",
-          "title": "Literature Humanities II"
-        },
         {
           "course": "POLS UN2000",
           "title": "New Frontiers of Political Science"
@@ -2668,8 +2675,12 @@
           "title": "Political Economy of Latin America"
         },
         {
-          "course": "PSAM UN3707",
-          "title": "Persuasion at Scale: Data, Causality, AI"
+          "course": "ANTH UN1002",
+          "title": "THE INTERPRETATION OF CULTURE"
+        },
+        {
+          "course": "STAT UN1101",
+          "title": "INTRODUCTION TO STATISTICS"
         }
       ]
     },
@@ -2689,46 +2700,46 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No busy block conflicts; all meetings fit with a single known busy block on Tue 11:00-11:45, which none of the classes meet during."
+              "score": 10,
+              "reason": "No validation errors; no conflicts with busy block on 2027-02-02 11:00-11:45; meetings on Mon/Wed 10:10-11:25 and 14:40-15:55, Tue/Thu 14:40-15:55, Fri 10:10-12:40 all clear."
             },
             "workload": {
               "score": 7,
-              "reason": "Includes two 4-credit courses and one 4-credit course plus 4-credit quantitative methods. High upper-level courses but unknown instructor workload ratings; workload fit unknown due to no preferred workload specified, and potential variable demand in POLS GU4726 and POLS GU4280."
+              "reason": "No explicit workload preference to match; courses include three 4-credit 4000-level and one 4-credit 2000-level courses, likely demanding but no specific instructor or student workload reports available for precise fit."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Meets two Columbia Political Science introductions (POLS UN2000 included), approved research methods (POLS GU4726), and a political science elective (POLS GU4280). However, no permission-based seminars included as required by degree plan for sophomore year progression."
+              "score": 9,
+              "reason": "Includes one Columbia Political Science introduction (POLS UN2000) fulfilling part of intro requirement; only one of two required intros completed at planning time, but student has POLS UN2201 completed previously. Fulfills research methods requirement with POLS GU4722. Missing two permission-based seminars, but these are normally later, so fits recommended progression for second-year student."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No stated preferred instructors or teaching styles; courses include quantitative methods and American social science rationale, which may not align strongly with stated interest in international politics; POLS UN3871 on China Foreign Relations better match for interest but no detailed preference info."
+              "score": 8,
+              "reason": "Includes POLS UN2000 relevant to interests and an advanced methods course; however, no courses explicitly about international politics nor preferred instructors documented as meeting interest preference. No preferences indicated."
             }
           },
-          "score": 7.5,
+          "score": 8.6,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No conflicts with busy block on Tue 11:00-11:45; all course meeting times fit available schedule."
+              "score": 10,
+              "reason": "No validation errors; no conflicts with busy block at 11:00-11:45 on 2027-02-02; courses scheduled Tue/Thu 8:40-9:55 and 14:10-16:00, Mon/Wed 11:40-12:55, and Fri 10:10-12:40 fit nicely."
             },
             "workload": {
               "score": 7,
-              "reason": "Contains three 4-credit courses plus a 3-credit research methods course; workload demands unknown due to lack of preferred workload info and no instructor workload data; some courses at 3000-4000 level potentially demanding."
+              "reason": "Contains mainly 4-credit courses at 3000-4000 levels plus one 3-credit course; workload perhaps moderate-heavy but no workload preference or detailed instructor workload data to confirm fit."
             },
             "degree_fit": {
-              "score": 8,
-              "reason": "Fulfills two Columbia Political Science introductions (POLS UN2000), approved research methods (PSAM UN3707), and political science elective (POLS GU4434). Like schedule A, lacks the two required permission-based seminars for degree progression in sophomore year."
+              "score": 9,
+              "reason": "Includes one Columbia Poli Sci intro (POLS UN2000) plus an approved research methods course (PSAM UN3707). Student has one previously completed intro, so meets intro requirement. Missing permission-based seminars - consistent with second-year status."
             },
             "preferences": {
-              "score": 6,
-              "reason": "Includes POLS GU4434 (Ethnic Politics) and POLS UN3871 (China's Foreign Relations), which relate more directly to stated interest in international politics; no preferred instructors provided; workload preference unknown."
+              "score": 9,
+              "reason": "Includes POLS UN2000 and a course on China's foreign relations and another with post-Soviet Eurasia focus, which align better with international politics interest than schedule A. No preferred instructors noted."
             }
           },
-          "score": 7.7,
+          "score": 8.8,
           "validation_errors": []
         },
         "winner": "one_shot",
@@ -2794,20 +2805,20 @@
       },
       "planner": [
         {
-          "course": "POLS GU4726",
-          "title": "QUANT METH 4 TOPICS IN METHODS"
+          "course": "POLS GU4722",
+          "title": "QUANT METH 2 STAT THEO＆CAUS INF"
         },
         {
           "course": "POLS UN2000",
           "title": "New Frontiers of Political Science"
         },
         {
-          "course": "POLS GU4280",
-          "title": "Rationalizing the World: Am. Soc. Science"
+          "course": "POLS GU4134",
+          "title": "MODERN POLITICAL THOUGHT"
         },
         {
-          "course": "POLS UN3871",
-          "title": "CHINA'S FOREIGN RELATIONS"
+          "course": "POLS GU4280",
+          "title": "Rationalizing the World: Am. Soc. Science"
         }
       ],
       "one_shot": [
@@ -2820,12 +2831,12 @@
           "title": "Persuasion at Scale: Data, Causality, AI"
         },
         {
-          "course": "POLS GU4434",
-          "title": "ETH POL ACROS POST-SOV EURASIA"
-        },
-        {
           "course": "POLS UN3871",
           "title": "CHINA'S FOREIGN RELATIONS"
+        },
+        {
+          "course": "POLS GU4434",
+          "title": "ETH POL ACROS POST-SOV EURASIA"
         }
       ]
     },
@@ -2847,22 +2858,22 @@
           "marks": {
             "calendar": {
               "score": 9,
-              "reason": "Schedule B has no meetings overlapping the busy block. Classes on Mon/Wed 10:10-11:25, Tue/Thu 10:10-11:25, Mon/Wed 14:40-15:55, Fri 10:10-12:40; all within availability with no conflicts."
+              "reason": "No meetings conflict with the busy block. Courses meet Mon, Tue, Wed, Thu, Fri at distinct times with no overlaps."
             },
             "workload": {
               "score": 7,
-              "reason": "Credits total 16.0, meeting the upper credit target. Includes 1000-4000 level courses with one graduate-level methods class (POLS GU4722). No detailed instructor or community workload evidence."
+              "reason": "Total 16 credits is within the full-time target range. Workload evidence is limited. Course mix includes several political science courses (two 2000-level intros, one 4000-level) plus a math course; no explicit workload match evidence provided."
             },
             "degree_fit": {
-              "score": 9,
-              "reason": "Includes POLS UN2000 as one intro, and POLS GU4722 fulfills approved research methods due by this year; POLS UN2601 counts as a Political Science elective also due by this year. Stronger fulfillment of degree progression requirements for 2nd-year student than Schedule A."
+              "score": 7,
+              "reason": "Includes POLS UN2000 and POLS UN2601 as introductory political science courses verifying one intro course toward required two; no political science research methods or permission-based seminars included yet. Credit and course count fit targets."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Includes POLS UN2000 and a range of political science subjects but has less explicit political theory focus compared to Schedule A; no instructor preferences or teaching style evidence."
+              "score": 7,
+              "reason": "Schedule includes political science courses aligned with student's interest in political theory, including POLS GU4134 and POLS GU4496, but no stated preferred instructors or styles; still good subject fit."
             }
           },
-          "score": 7.7,
+          "score": 7.6,
           "validation_errors": []
         },
         "one_shot": {
@@ -2870,19 +2881,19 @@
           "marks": {
             "calendar": {
               "score": 9,
-              "reason": "Schedule A has no meetings listed during the student's busy block on Wed 12:00-12:45 but includes a single Thursday class 16:10-17:25 that fits within availability. No known conflicts with busy blocks."
+              "reason": "No meetings conflict with the single busy block on Wednesday at 12:00, and course meetings are well spaced on Tue, Wed, Thu, Mon, and Fri without overlaps."
             },
             "workload": {
               "score": 7,
-              "reason": "Credits total 16.0, at the max allowed; course levels range from 1000 to 4000 level. No instructor reviews to confirm workload difficulty. Profile's preferred workload is null, so evidence of match is lacking."
+              "reason": "Total 15 credits is within 12-16 target. No workload preference given, but workload evidence is limited; courses include 2 political science (2000-level and 3000/4000-level) and other subjects without explicit workload data, so exact workload fit is uncertain."
             },
             "degree_fit": {
               "score": 7,
-              "reason": "Includes POLS UN2000 fulfilling one Columbia Political Science introduction; choice of electives (POLS GU4134) partially fits degree. Missing the second intro course from 2 required. No research methods or permission-based seminars included, which are requirements for the major progression."
+              "reason": "Includes one Columbia intro political science course (POLS UN2000) verifying one of two required intros (second intro POLS UN2201 completed); no approved political science research methods course included yet; no permission-based seminars included. Credit total and course count appropriate."
             },
             "preferences": {
               "score": 6,
-              "reason": "Courses mainly match political theory interest (e.g., POLS GU4134 Modern Political Thought) but lacks evidence of alignment with specific goals or known preferred instructors, and no workload preference documented."
+              "reason": "Courses include POLS UN2000 and POLS GU4134 on political thought aligning with student's interest in political theory, but lacks explicit workload preference and no preferred instructors or teaching styles used."
             }
           },
           "score": 7.4,
@@ -2951,12 +2962,8 @@
       },
       "planner": [
         {
-          "course": "ANTH UN2000",
-          "title": "POLITICAL ANTHROPOLOGY"
-        },
-        {
-          "course": "POLS GU4722",
-          "title": "QUANT METH 2 STAT THEO＆CAUS INF"
+          "course": "MATH BC2001",
+          "title": "PERSPECTIVES IN MATHEMATICS"
         },
         {
           "course": "POLS UN2000",
@@ -2967,8 +2974,12 @@
           "title": "International Politics"
         },
         {
-          "course": "MECE E1008",
-          "title": "INTRO TO MACHINING"
+          "course": "POLS GU4134",
+          "title": "MODERN POLITICAL THOUGHT"
+        },
+        {
+          "course": "POLS GU4496",
+          "title": "CONTEMPORARY AFRICAN POLITICS"
         }
       ],
       "one_shot": [
@@ -2981,16 +2992,16 @@
           "title": "MODERN POLITICAL THOUGHT"
         },
         {
-          "course": "POLS UN3100",
-          "title": "JUSTICE"
+          "course": "POLS UN3210",
+          "title": "JUDICIAL POLITICS"
         },
         {
-          "course": "POLS GU4496",
-          "title": "CONTEMPORARY AFRICAN POLITICS"
+          "course": "ANTH UN2005",
+          "title": "THE ETHNOGRAPHIC IMAGINATION"
         },
         {
-          "course": "EESC UN1006",
-          "title": "WHAT'S NEW IN EARTH, ENVIRONMENTAL, AND"
+          "course": "MATH BC2001",
+          "title": "PERSPECTIVES IN MATHEMATICS"
         }
       ]
     },
@@ -3010,49 +3021,49 @@
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No busy block conflicts; all courses meet Mon/Wed or Tue/Thu without overlap; meets saved planner availability."
+              "score": 10,
+              "reason": "No validation errors; meets do not conflict with the busy block on Thu 13:00-13:45; all meetings on Tue, Thu mornings and Mon/Wed afternoons fit saved planner availability."
             },
             "workload": {
               "score": 7,
-              "reason": "Total 16 credits fits within 12–18 credit range; no specific workload preference stated; course-levels high (4000-series, mostly 4 credits each) suggest demanding workload but no direct instructor or community workload data provided."
+              "reason": "Courses total 15 credits, within standard full-time range; workload estimates unavailable due to missing explicit course and instructor workload evidence, especially for advanced level courses like POLS UN3210 and UN3871."
             },
             "degree_fit": {
-              "score": 6,
-              "reason": "Only one political science elective requirement matched (POLS GU4134). Missing two introductions and research methods courses required by year 3 junior student progressing toward 2028 graduation; completed courses include POLS UN2201 and UN2501, but these are not repeated this term."
+              "score": 8,
+              "reason": "Includes a POLS UN2601 intro course, but no research methods or seminars this term; student completed two intro courses and one methods course previously; schedule lacks permission-based seminars required by degree."
             },
             "preferences": {
               "score": 5,
-              "reason": "No stated professor preferences; course POLS GU4722 is a research methods class, matching interest in research methods but not yet fulfilling approved methods requirement due by junior year as POLS GU4722 is approved; however, no direct instructor rating or teaching style evidence; interests general without preferred instructors."
+              "reason": "No stated preferred courses or instructors; schedule contains relevant political science courses but none matching research methods interest; no evidence of preferred teaching styles or workload; instructor evidence absent."
             }
           },
-          "score": 7.0,
+          "score": 7.8,
           "validation_errors": []
         },
         "one_shot": {
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 9,
-              "reason": "No busy block conflicts; courses scheduled on Mon/Wed and Tue/Thu with no overlaps; meets saved planner availability blocks provided."
+              "score": 10,
+              "reason": "No conflicts with the provided busy block; classes meet Tue, Thu mornings and Mon, Wed mornings or afternoons consistent with saved planner availability; no validation errors."
             },
             "workload": {
-              "score": 7,
-              "reason": "Total 14 credits within full-time range; courses mostly 3 or 4 credits at upper levels, suggesting solid workload without direct instructor or community workload evidence; no preferred workload stated."
+              "score": 6,
+              "reason": "16 credits, slightly above average but within max; lack of explicit workload or grading evidence for advanced 4000-level courses (POLS GU4134, GU4280, GU4722) limits confidence in workload fit."
             },
             "degree_fit": {
-              "score": 6,
-              "reason": "One political science elective matched (POLS GU4134), but missing two Columbia Political Science introductions and approved research methods courses needed for junior year; some course choices (e.g., PSAM UN3707) count toward methods but unclear if fulfills approved method requirement; missing required two permission-based seminars."
+              "score": 7,
+              "reason": "Includes POLS GU4722 research methods course, which satisfies research methods requirement; lacks permission-based seminars; no intro courses this term but already completed two prior; partial alignment with degree needs."
             },
             "preferences": {
-              "score": 5,
-              "reason": "No explicit preferred instructors; interest in research methods partially addressed by PSAM UN3707, an approved research methods course, but no instructor preference or style info; limited evidence for preference satisfaction."
+              "score": 4,
+              "reason": "No stated preferred instructors or courses; includes POLS GU4722 quantitative methods aligning somewhat with research methods interest but no explicit instructor or style preference evidence; no workload preference given."
             }
           },
           "score": 7.0,
           "validation_errors": []
         },
-        "winner": "tie",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -3122,12 +3133,12 @@
           "title": "International Politics"
         },
         {
-          "course": "POLS GU4134",
-          "title": "MODERN POLITICAL THOUGHT"
+          "course": "POLS UN3100",
+          "title": "JUSTICE"
         },
         {
-          "course": "POLS GU4722",
-          "title": "QUANT METH 2 STAT THEO＆CAUS INF"
+          "course": "POLS UN3210",
+          "title": "JUDICIAL POLITICS"
         },
         {
           "course": "POLS UN3871",
@@ -3144,12 +3155,12 @@
           "title": "Rationalizing the World: Am. Soc. Science"
         },
         {
-          "course": "POLS GU4413",
-          "title": "Political Economy of Latin America"
+          "course": "POLS GU4722",
+          "title": "QUANT METH 2 STAT THEO＆CAUS INF"
         },
         {
-          "course": "PSAM UN3707",
-          "title": "Persuasion at Scale: Data, Causality, AI"
+          "course": "POLS UN3685",
+          "title": "The Rise of the Modern World Economy"
         }
       ]
     },
@@ -3169,49 +3180,49 @@
           "label": "B",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "Schedule B has no conflicts with busy block on Fri 14:00-14:45. POLS GU4280 and GU4722 meet Tue/Thu 14:40-15:55, overlapping but presumably distinct courses; no busy block conflict. No scheduling conflicts detected."
+              "score": 10,
+              "reason": "No validation errors; no busy block conflicts with course meeting times Mon 10:10-11:25, Tue 10:10-11:25 and 16:10-17:25, Wed 10:10-11:25 and 16:10-17:25, Thu 10:10-11:25 and 16:10-17:25; busy block on Fri does not conflict."
             },
             "workload": {
-              "score": 7,
-              "reason": "Schedule sums to 17 credits at mostly 4-credit courses; includes demanding quantitative methods (GU4722) and research seminar (GU4280). No direct data on workload preference or instructor workload evidence provided, limiting perfect score."
+              "score": 6,
+              "reason": "No explicit workload preference; total 17 credits in four or five courses consistent with normal full-time load; lacking detailed workload or instructor evidence to verify fit; mostly 3000-4000 level courses without explicit workload data."
             },
             "degree_fit": {
-              "score": 6,
-              "reason": "Includes POLS GU4722 research methods course, fulfilling the research methods requirement. Also includes POLS UN2000 intro course (second intro course needed?). However, lacks permission-based seminars required for degree. Other courses outside major requirements or electives not clearly verified. Matches some required categories better than schedule A, but missing seminars."
+              "score": 8,
+              "reason": "Student completed required intro and research methods; schedule includes POLS UN2601 (International Politics) satisfying intro group; no identified permission-based seminars included; schedule includes 4+ upper-level Political Science courses but absent seminars needed for primary subfield requirement; advancing degree but omitting key seminar requirement for senior year."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Includes POLS UN2601 'International Politics' aligning with interest. Also includes GU4280 'Rationalizing the World' connected to social science thematic, somewhat related. No instructor quality or preference data, no termed preferred styles."
+              "score": 8,
+              "reason": "Schedule includes POLS UN2601 International Politics explicitly matching student's interest in international relations; courses include offerings related to political thought, African politics; better alignment with expressed interest compared to schedule A; no noted instructor preference or style concerns."
             }
           },
-          "score": 6.7,
+          "score": 8.1,
           "validation_errors": []
         },
         "one_shot": {
           "label": "A",
           "marks": {
             "calendar": {
-              "score": 8,
-              "reason": "Schedule A has no meeting conflict with busy block on Fri 14:00-14:45, but Wednesday has two courses overlapping 11:40-16:00 (POLS GU4413 14:10-16:00 & GU4434 starts at 14:10), though they are on different days (Wed and Thu) so no conflict; all courses meet on spread out days. No conflicts found in meeting times with busy block on Fri 14:00-14:45."
+              "score": 10,
+              "reason": "No validation errors; no busy blocks conflict with scheduled class times Mon 10:10-11:25, Tue 8:40-9:55 and 16:10-17:25, Wed 10:10-11:25 and 14:10-16:00, Thu 8:40-9:55 and 14:10-16:00; 1 busy block at Fri 14:00-14:45 is not in conflict."
             },
             "workload": {
-              "score": 7,
-              "reason": "Credits total 17, which is at the high end of allowed range; courses mostly 3-4 credits at advanced 4000 level. Lack of detailed instructor or course workload evidence to confirm match to unknown preferred workload."
+              "score": 6,
+              "reason": "No explicit workload preference or evidence; schedule totals 17 credits, which is above the school average (15.5) but within the 12-18 credit range; courses mostly 3000-4000 level but lacking detailed coursework or CULPA/instructor workload data; workload fit not verifiable."
             },
             "degree_fit": {
-              "score": 7,
-              "reason": "Courses cover political science advanced electives and an international politics course. However, no verified matches for required two permission-based seminars or research methods course. Required introductory and core courses completed as per profile. Schedule lacks clear research methods course (required one). No documented progress on seminars, which are required."
+              "score": 8,
+              "reason": "Student has completed 2 Columbia Political Science introductions and one research methods; schedule contains no introductions or research methods; schedule includes four upper-level Political Science courses but no permission-based seminars required for graduation; thus, schedule advances toward degree but omits critical seminar requirements for 4th year."
             },
             "preferences": {
-              "score": 5,
-              "reason": "Includes POLS UN2601 'International Politics' matching student's interest. However, most other courses unrelated to stated interest 'international relations'. No preferred instructors mentioned; course GU4413 taught by Daniel Campello, no instructor review provided. No preferred teaching style or workload data supplied."
+              "score": 3,
+              "reason": "Student interest in international relations is noted; schedule includes no specifically flagged IR courses (except HRTS UN3001 which is general human rights and POLS GU4434 focusing on post-Soviet Eurasia could touch IR); no preferred instructors; lacks alignment with stated interest in international relations."
             }
           },
-          "score": 6.9,
+          "score": 7.1,
           "validation_errors": []
         },
-        "winner": "one_shot",
+        "winner": "primary",
         "rubric": {
           "calendar": [
             30,
@@ -3283,26 +3294,26 @@
           "title": "International Politics"
         },
         {
-          "course": "POLS GU4280",
-          "title": "Rationalizing the World: Am. Soc. Science"
+          "course": "POLS GU4134",
+          "title": "MODERN POLITICAL THOUGHT"
         },
         {
-          "course": "POLS GU4722",
-          "title": "QUANT METH 2 STAT THEO＆CAUS INF"
+          "course": "POLS GU4413",
+          "title": "Political Economy of Latin America"
         },
         {
-          "course": "POLS UN2000",
-          "title": "New Frontiers of Political Science"
+          "course": "POLS GU4496",
+          "title": "CONTEMPORARY AFRICAN POLITICS"
         },
         {
-          "course": "EESC UN1006",
-          "title": "WHAT'S NEW IN EARTH, ENVIRONMENTAL, AND"
+          "course": "POLS UN3210",
+          "title": "JUDICIAL POLITICS"
         }
       ],
       "one_shot": [
         {
-          "course": "POLS UN2601",
-          "title": "International Politics"
+          "course": "POLS UN3871",
+          "title": "CHINA'S FOREIGN RELATIONS"
         },
         {
           "course": "POLS GU4413",
@@ -3317,8 +3328,8 @@
           "title": "CONTEMPORARY AFRICAN POLITICS"
         },
         {
-          "course": "GAPP IA4430",
-          "title": "Espionage and the Making of the Modern W"
+          "course": "HRTS UN3001",
+          "title": "INTRODUCTION TO HUMAN RIGHTS"
         }
       ]
     }

@@ -848,6 +848,11 @@ function JudgeTable({ judgment, compact = false }) {
 
 function Benchmark({ entries, metadata, error }) {
   const total = entries.length;
+  const runDate = metadata?.as_of
+    ? new Date(metadata.as_of).toLocaleDateString('en-US', {
+      month: 'short', day: 'numeric', year: 'numeric', timeZone: 'America/New_York',
+    })
+    : null;
   const sides = ['primary', 'one_shot'];
   const mean = (side, select) => {
     const tenths = entries.reduce((sum, { judgment }) => sum + Math.round(select(judgment[side]) * 10), 0);
@@ -863,7 +868,9 @@ function Benchmark({ entries, metadata, error }) {
   return <section className="benchmark" aria-labelledby="benchmark-heading">
     <h2 id="benchmark-heading">Shared benchmark</h2>
     {total > 0 ? <>
-      <p className="muted">{total} synthetic student profiles{metadata?.term && ` · ${termLabel(metadata.term)}`}</p>
+      <p className="muted">{total} synthetic student profiles{metadata?.term && ` · ${termLabel(metadata.term)}`}
+        {runDate && <> · <time dateTime={metadata.as_of}>Run {runDate}</time></>}
+      </p>
       {metadata?.baseline_model && <p className="muted">
         One Shot used {metadata.baseline_model}{metadata.baseline_effort && ` with ${metadata.baseline_effort} reasoning`}. The blind judge used {metadata.model}.
       </p>}

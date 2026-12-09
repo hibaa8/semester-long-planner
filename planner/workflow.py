@@ -1,5 +1,6 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from hashlib import sha256
 from itertools import combinations
 from time import monotonic
@@ -19,7 +20,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v14"
+SCORING_VERSION = "columbia-rubric-v15"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -371,6 +372,16 @@ class SchedulingAgent:
         for i in reversed(range(len(groups))):
             major_suffix[i] = major_suffix[i + 1] + bool(bundles[i] and in_major[i])
 
+        group_credit_ranges = []
+        for choices in bundles:
+            totals = [sum(section.credits for section in bundle) for bundle in choices]
+            group_credit_ranges.append((min(totals, default=0), max(totals, default=0)))
+
+        @lru_cache(maxsize=1024)
+        def remaining_credit_range(indices, remaining):
+            lows, highs = zip(*(group_credit_ranges[i] for i in indices))
+            return sum(sorted(lows)[:remaining]), sum(sorted(highs, reverse=True)[:remaining])
+
         def visit(indices, sections, credits, target, meetings, phase, minimum_major, major_count):
             nonlocal examined, limited
             examined += 1
@@ -390,6 +401,10 @@ class SchedulingAgent:
             if target is not None:
                 remaining = target - count_courses(sections)
                 if remaining <= 0 or len(indices) < remaining or major_needed > remaining:
+                    return
+                minimum, maximum = remaining_credit_range(indices, remaining)
+                if (credits + minimum > request.profile.max_credits
+                        or credits + maximum < request.profile.min_credits):
                     return
             used = {exclusive[s.course_id] for s in sections if s.course_id in exclusive}
             scheduled = {s.course_id for s in sections}
@@ -523,6 +538,12 @@ class SchedulingAgent:
 
         if target:
             active = [proposals(target, all_indices)]
+            if not candidates and all_indices:
+                # A tight cap can require a low-credit course buried in the ranked pool.
+                lowest_credit = min(group_credit_ranges[i][0] for i in all_indices)
+                credit_anchors = [i for i in all_indices if group_credit_ranges[i][0] == lowest_credit]
+                if len(credit_anchors) < len(all_indices):
+                    active.insert(0, proposals(target, all_indices, anchors=credit_anchors))
         elif use_load_target and policy and policy["targets"]:
             # Produce a feasible lightweight candidate before spending the bounded
             # search on the school's preferred number of courses.

@@ -97,8 +97,9 @@ async def benchmark(output, *, electives=False, student_needs=False, review_mode
     if frozen:
         rows = []
         date = datetime.fromisoformat(frozen["cases"][0]["catalog_observed_at"])
-        row_count = frozen["metadata"]["directory_rows"]
-        print(f"Replaying frozen Supabase catalog: {row_count:,} Directory sections", flush=True)
+        row_count = frozen["metadata"].get("directory_rows")
+        coverage = f": {row_count:,} Directory sections" if row_count is not None else ""
+        print(f"Replaying frozen catalog{coverage}", flush=True)
     else:
         catalog = CatalogDatabase(os.environ["PLANNER_CATALOG_DATABASE_URL"])
         rows, date = await asyncio.to_thread(catalog.latest_rows, TERM)
