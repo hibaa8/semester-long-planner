@@ -99,9 +99,13 @@ async def identity(
         data = response.json()
         if data.get("is_anonymous") or data.get("role") != "authenticated":
             raise ValueError("Authenticated users only")
-        return UUID(data["id"])
+        user_id = UUID(data["id"])
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(401, "Invalid session.", {"WWW-Authenticate": "Bearer"}) from exc
+    email = data.get("email")
+    if not isinstance(email, str) or not email.lower().endswith("@columbia.edu"):
+        raise HTTPException(403, "Sign in with a columbia.edu email address.")
+    return user_id
 
 
 def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None = None,

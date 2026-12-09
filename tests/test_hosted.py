@@ -3,12 +3,40 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
+import httpx
 from fastapi.testclient import TestClient
 
 from planner.api import GUEST_COOKIE, create_app, identity
 
 
 class HostedPlanner(unittest.TestCase):
+    def test_authenticated_requests_require_columbia_email(self):
+        email = ["student@columbia.edu"]
+        owner = uuid4()
+        real_client = httpx.AsyncClient
+
+        def respond(request):
+            self.assertEqual(request.url.path, "/auth/v1/user")
+            return httpx.Response(200, json={
+                "id": str(owner), "role": "authenticated", "email": email[0],
+            })
+
+        with patch.dict(os.environ, {"SUPABASE_URL": "https://example.supabase.co",
+                                  "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_test"}), \
+             patch("planner.api.httpx.AsyncClient", side_effect=lambda **kwargs: real_client(
+                 transport=httpx.MockTransport(respond), **kwargs)):
+            with TestClient(create_app()) as client:
+                headers = {"Authorization": "Bearer test-session"}
+                for address in ("student@columbia.edu", "STUDENT@COLUMBIA.EDU"):
+                    email[0] = address
+                    self.assertEqual(client.get("/v1/profile", headers=headers).status_code, 200)
+                for address in ("student@gmail.com", "student@alumni.columbia.edu",
+                                "student@columbia.edu.evil.com", ""):
+                    email[0] = address
+                    result = client.get("/v1/profile", headers=headers)
+                    self.assertEqual(result.status_code, 403, address)
+                    self.assertIn("columbia.edu", result.json()["detail"])
+
     def test_guest_mode_profiles_are_private_to_each_browser(self):
         with patch.dict(os.environ, {"PLANNER_CATALOG_DATABASE_URL": "", "VERCEL": "1", "OPENAI_API_KEY": "unused"}):
             app = create_app(guest_mode=True)

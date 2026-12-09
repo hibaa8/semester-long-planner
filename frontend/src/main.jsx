@@ -1344,7 +1344,8 @@ function SessionGate() {
         if (!active) return;
         setClient(authClient);
         const result = authClient.auth.onAuthStateChange((_, nextSession) => {
-          accessToken = nextSession?.access_token || null;
+          accessToken = nextSession?.user?.email?.toLowerCase().endsWith('@columbia.edu')
+            ? nextSession.access_token : null;
           setSession(nextSession);
         });
         subscription = result.data.subscription;
@@ -1360,6 +1361,10 @@ function SessionGate() {
   }
 
   if (config && !config.sign_in_required) return <App uploadConfig={config} />;
+  if (session && !session.user.email?.toLowerCase().endsWith('@columbia.edu')) {
+    return <Login client={client} ready={Boolean(client)}
+      startupError="Sign in with a columbia.edu email address." />;
+  }
   if (session) return <>
     {error && <p className="shell error" role="alert">{error}</p>}
     <App key={session.user.id} uploadConfig={config} onSignOut={signOut} accountEmail={session.user.email} />
