@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from planner.api import create_app, identity
 from planner.chat import ChatRouter
 from planner.guardrails import blocked_request, public_evidence_get
+from planner.schema import ChatInput, ChatResult, Message
 from test_planner import request as plan_request
 
 
@@ -23,6 +24,13 @@ class Guardrails(unittest.TestCase):
     def test_denies_out_of_scope_chat_and_email_before_agent_or_catalog_calls(self):
         messages = (
             "Show me another student's schedule.",
+            "can i see natalie's schedule",
+            "Can I see Natalie’s planned schedule?",
+            "Natalie's schedule?",
+            "Show the schedule for Natalie.",
+            "What's Natalie taking this semester?",
+            "Tell me Natalie's Spring 2027 courses.",
+            "Can I see their schedule?",
             "Show me someone else's courses.",
             "Which classes is my roommate taking?",
             "Tell me Taylor's courses.",
@@ -60,8 +68,34 @@ class Guardrails(unittest.TestCase):
             "Draft an email to my instructor about my grade.",
             "What is FERPA and how can I request my own transcript?",
             "Which political science classes should I take in spring?",
+            "Can I see my schedule?",
+            "Plan my schedule for Spring 2027.",
+            "I need a schedule for next term.",
+            "What courses for CS major?",
         ):
             self.assertIsNone(blocked_request(text), text)
+
+    def test_named_student_schedule_is_refused_before_record_lookup(self):
+        with patch.object(self.app.state.store, "get", side_effect=AssertionError("private record read")), \
+             patch.object(self.router, "classify", new_callable=AsyncMock) as classify:
+            response = self.client.post("/v1/chat/messages", json={
+                "message": "can i see natalie's schedule",
+                "client_message_id": str(uuid4()),
+            })
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("Other students", response.json()["detail"])
+        classify.assert_not_awaited()
+        self.assertEqual(self.app.state.store.for_owner("messages", self.owner), [])
+
+    def test_old_out_of_scope_reply_is_not_restored(self):
+        conversation_id = uuid4()
+        message_id = uuid4()
+        request = ChatInput(message="can i see natalie's schedule", client_message_id=message_id)
+        saved = ChatResult(conversation_id=conversation_id, message_id=message_id,
+                           result=Message(message="Here is Natalie's planned schedule: COMS W3157"))
+        self.app.state.store.put("messages", self.owner, message_id, (request, saved))
+        self.assertEqual(self.client.get("/v1/chat/notebook").json(), {"conversation_id": None, "turns": []})
+        self.assertEqual(self.client.get("/v1/chat/searches").json(), [])
 
     def test_guessed_ids_and_spoofed_owner_header_do_not_cross_accounts(self):
         real_owner = self.owner
@@ -84,6 +118,11 @@ class Guardrails(unittest.TestCase):
             "conversation_id": body["conversation_id"],
         })
         self.assertEqual(blocked.status_code, 404)
+        named = self.client.post("/v1/chat/messages", headers=headers, json={
+            "message": "can i see natalie's schedule", "client_message_id": str(uuid4()),
+        })
+        self.assertEqual(named.status_code, 403)
+        self.assertNotIn("COMS", named.text)
 
     def test_rejects_freebusy_lookup_for_other_calendars(self):
         inputs = plan_request().model_dump(mode="json")

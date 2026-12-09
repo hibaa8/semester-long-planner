@@ -88,7 +88,7 @@ export default function Login({ client, ready, startupError }) {
           </p>
           {signInButton}
           <p className="landing-note">
-            You’ll go to Google to sign in. The planner receives your name and email address.
+            Sign in with a columbia.edu Google account. The planner receives your name and email address.
           </p>
           {message && <p role="alert" className="error">{message}</p>}
         </div>

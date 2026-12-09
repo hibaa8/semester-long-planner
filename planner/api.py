@@ -99,9 +99,13 @@ async def identity(
         data = response.json()
         if data.get("is_anonymous") or data.get("role") != "authenticated":
             raise ValueError("Authenticated users only")
-        return UUID(data["id"])
+        user_id = UUID(data["id"])
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise HTTPException(401, "Invalid session.", {"WWW-Authenticate": "Bearer"}) from exc
+    email = data.get("email")
+    if not isinstance(email, str) or not email.lower().endswith("@columbia.edu"):
+        raise HTTPException(403, "Sign in with a columbia.edu email address.")
+    return user_id
 
 
 def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None = None,
@@ -854,12 +858,14 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     def saved_searches(user: Student, response: Response):
         response.headers["Cache-Control"] = "private, no-store"
         return [{"id": saved.message_id, "query": body.message, "result_type": saved.result.type}
-                for body, saved in store.for_owner("messages", user, limit=25)]
+                for body, saved in store.for_owner("messages", user, limit=25)
+                if blocked_request(body.message) is None]
 
     @api.get("/v1/chat/notebook")
     def notebook(response: Response, user: Student):
         response.headers["Cache-Control"] = "private, no-store"
-        messages = store.for_owner("messages", user, limit=60)
+        messages = [(body, reply) for body, reply in store.for_owner("messages", user, limit=60)
+                    if blocked_request(body.message) is None]
         if not messages:
             return {"conversation_id": None, "turns": []}
         conversation_id = messages[0][1].conversation_id
