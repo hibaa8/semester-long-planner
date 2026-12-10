@@ -45,6 +45,7 @@ from .preference_evidence import same_instructor
 from .comparison import ONE_SHOT_PROMPT, ONE_SHOT_VERSION, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
 from .guardrails import blocked_request, CHAT_REFUSAL
+from .library_hours import library_hours_answer, library_hours_question
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .policy_retrieval import SCHOOLS, policy_query, policy_response, schools_in
 from .schema import (
@@ -1473,7 +1474,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         export_requested = bool(inputs is None and not suggesting_courses
                                 and (CALENDAR_EXPORT.search(query) or removing_calendar))
         zone = ZoneInfo("America/New_York")
-        availability = availability_request(query, datetime.now(zone).date()) if inputs is None else None
+        local_date = datetime.now(zone).date()
+        availability = availability_request(query, local_date) if inputs is None else None
+        library_lookup = inputs is None and library_hours_question(query)
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
         policy_lookup = (policy_query(body.message, conversation.last_policy)
                          if inputs is None and not (drafting_requested or export_requested or compound_drop) else None)
@@ -1500,7 +1503,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses
-                       or availability or connection_question or follow_up_question or policy_lookup or comparing_workload)
+                       or availability or library_lookup or connection_question or follow_up_question or policy_lookup or comparing_workload)
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
@@ -1598,6 +1601,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             policy_lookup = policy_lookup.model_copy(update={"schools": schools, "term": term})
             with span("agent", "Academic Research Agent"):
                 outcome = policy_response(policy_lookup)
+        elif library_lookup and not (drafting_requested or export_requested) and intent and intent.action != "unsupported":
+            outcome = await library_hours_answer(query, today=local_date)
         elif suggesting_courses and not drafting_requested and intent and intent.action != "unsupported":
             with span("agent", "Course Assistant") as details:
                 outcome = await suggest_courses(user, query, discovery_topic)

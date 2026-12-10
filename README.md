@@ -35,6 +35,7 @@ The FastAPI backend checks prerequisites, credits, and conflicts before ranking 
 - Generate a schedule, compare alternatives, or build a saved draft one course at a time.
 - Ask follow-up questions about a schedule, degree requirements, instructors, and workload evidence.
 - Check Google Calendar availability, preview Calendar updates, and edit email drafts before sending.
+- Ask which libraries are open now or check a library’s hours on a specific day. [Columbia Libraries hours](https://hours.library.columbia.edu/locations/)
 
 Verified Spring 2027 coverage includes Computer Science, Mechanical Engineering, and Earth and Environmental Engineering in Columbia Engineering. Columbia College and General Studies coverage includes Computer Science, Psychology, and Political Science.
 
