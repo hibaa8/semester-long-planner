@@ -110,6 +110,15 @@ PUBLIC_SOURCE_PATHS = {
         "/general-studies/the-core/music-humanities/",
     ),
     "academic.cuit.columbia.edu": ("/opendataservice/doc/json",),
+    "hours.library.columbia.edu": (
+        "/api/v1/locations/open_now",
+        "/api/v1/locations/butler-24",
+        "/api/v1/locations/butler",
+        "/api/v1/locations/avery",
+        "/api/v1/locations/lehman",
+        "/api/v1/locations/math",
+        "/api/v1/locations/science-engineering",
+    ),
     "psychology.columbia.edu": ("/content/special-elective",),
     "culpa.info": ("/api/course/search", "/api/professor/search"),
 }
