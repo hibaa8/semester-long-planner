@@ -36,7 +36,8 @@ from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
                    INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
-                   ChatRouter, CourseAssistant, PreferencesIntake, course_codes, local_schedule_changes, mentioned_courses,
+                   ChatRouter, CourseAssistant, PreferencesIntake, course_codes, course_discovery_topic,
+                   local_schedule_changes, mentioned_courses,
                    requested_term)
 from .course_load import count_courses
 from .course_suggestions import addition_reason, fitting_sections, suggestion_card
@@ -1190,41 +1191,62 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             )
         return update_calendar_note(result, unavailable), source
 
-    async def suggest_courses(user, query):
+    async def suggest_courses(user, query, topic):
         record = selected_plan_for(user)
         selected = record.view() if record else await selected_plan(Response(), user)
-        if selected is None:
-            return Message(message="Save your current schedule first so I can check which courses fit around it.")
         saved = await read_profile(user) if record is None else None
         inputs = record.inputs if record else saved.to_plan_input() if saved else None
         if inputs is None:
-            return Message(message="Save your planning profile so I can check your preferences and prerequisites.")
-        if (term := requested_term(query)) and term != inputs.term:
+            return Message(message="Save your planning profile so I can check which Columbia courses match your completed courses and availability.")
+        term = requested_term(query) or inputs.term
+        explicitly_adding = bool(re.search(r"\b(?:add|fit around|overlap|conflict|current schedule|saved schedule)\b", query, re.I))
+        if explicitly_adding and selected and term != inputs.term:
             return Message(message="That term differs from your saved schedule. Select a schedule for that term first.")
-        schedule = selected.plan.recommended.candidate
-        if any(not section.meetings for section in schedule.sections):
+
+        using_saved = bool(selected and term == inputs.term)
+        empty = ScheduleDraft(term=term).candidate()
+        schedule = selected.plan.recommended.candidate if using_saved else schedule_draft(user, term).candidate()
+        if any(not section.meetings for section in schedule.sections) and explicitly_adding:
             return Message(message="Some saved classes have unpublished meeting times. I can check additions once their times are available.")
-        if calendar_connected(user) and not inputs.google_calendar_ids:
-            inputs = inputs.model_copy(update={"google_calendar_ids": ["primary"]})
+
+        inputs = inputs.model_copy(update={"term": term})
+        if not using_saved and selected:
+            # An earlier term's fixed commitments do not constrain this term.
+            inputs = inputs.model_copy(update={"busy_blocks": []})
         inputs, calendar_unavailable = await optional_calendar_availability(user, inputs)
         try:
             async with asyncio.timeout(10):
                 source = await live_planner.load_snapshot(inputs) if live_planner else record.snapshot if record else snapshot
-        except (TimeoutError, SourceUnavailable, httpx.HTTPError):
+        except SourceUnavailable as exc:
+            return Message(message=str(exc))
+        except (TimeoutError, httpx.HTTPError):
             return Message(message="I couldn’t verify current section availability. Try again shortly.")
-        if source.term != inputs.term or (record is None and not {s.id for s in schedule.sections} <= {s.id for s in source.sections}):
+        if (source.term, source.major) != (inputs.term, inputs.profile.major):
+            return Message(message="I couldn’t find a verified Columbia catalog for your program and requested term.")
+        if using_saved and record is None and not {s.id for s in schedule.sections} <= {s.id for s in source.sections}:
             return Message(message="I couldn’t match your saved classes to the term catalog. Open Current Schedule and check the term.")
 
-        cs_only = CS_REPLACEMENT.search(query) is not None
-        with span("skill", "Check open sections against saved classes and calendar") as details:
-            options = fitting_sections(
-                workflow, inputs, source, schedule, cs_only=cs_only,
-                humanities=bool(re.search(r"\b(?:humanities|liberal arts)\b", query, re.I)),
-            )
-            details.update(saved_sections=len(schedule.sections), calendar_blocks=len(inputs.busy_blocks),
+        cs_only = CS_REPLACEMENT.search(query) is not None or topic.casefold() in {"cs", "computer science"}
+        humanities = bool(re.search(r"\b(?:humanities|liberal arts)\b", query, re.I))
+        match = {"cs_only": cs_only, "humanities": humanities,
+                 "query": "" if cs_only or humanities else topic, "one_section_per_course": True}
+
+        with span("skill", "Find eligible sections in the term catalog") as details:
+            options = fitting_sections(workflow, inputs, source, schedule, **match)
+            needs_change = bool(not options and topic and schedule.sections and not explicitly_adding)
+            if needs_change:
+                scheduled = {section.course_id for section in schedule.sections}
+                available = source.model_copy(update={"sections": [
+                    section for section in source.sections if section.course_id not in scheduled
+                ]})
+                schedule = empty
+                options = fitting_sections(workflow, inputs, available, schedule, **match)
+            details.update(fixed_sections=len(schedule.sections), calendar_blocks=len(inputs.busy_blocks),
                            matching_section_ids=[sections[0].id for sections in options])
         if not options:
-            return Message(message="I found no open sections I could verify within your saved schedule, availability, prerequisites, and credit limit.")
+            if needs_change:
+                return Message(message="I found no open sections matching that subject that I could verify against your course history and availability.")
+            return Message(message="I found no open sections I could verify within your course history, availability, timetable, and credit limit.")
 
         leads = [sections[0] for sections in options]
         # Teacher enrichment checks the course and instructor identity in stored reviews.
@@ -1240,15 +1262,25 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             except (TimeoutError, httpx.HTTPError):
                 pass
         calendar_checked = bool(inputs.google_calendar_ids and not calendar_unavailable)
-        checks = "your current classes and connected calendar" if calendar_checked else (
-            "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
-        )
         coverage = (" Google Calendar availability could not be verified." if calendar_unavailable else
-                    "" if calendar_checked else " Google Calendar was not checked.")
+                    " I checked your connected Google Calendar." if calendar_checked else "")
+        if needs_change:
+            message = ("These Columbia sections match your course history and availability. "
+                       "They would require a change to your current timetable or credit load.")
+        elif using_saved:
+            checks = "your current classes and connected calendar" if calendar_checked else (
+                "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
+            )
+            message = f"These open sections fit around {checks}."
+            if calendar_checked:
+                coverage = ""
+        else:
+            message = ("These open Columbia sections fit your current draft." if schedule.sections else
+                       "These open Columbia sections fit your saved course history and time preferences.")
         for card in cards:
             card.fit_reason = addition_reason(card.sections[0], inputs, source, schedule)
-        return Message(message=f"These open sections fit around {checks}.{coverage} Each is a separate option.",
-                       course_suggestions=cards)
+        return Message(message=f"{message}{coverage} Each is a separate option.",
+                       course_suggestions=cards, can_propose_addition=using_saved and not needs_change)
 
     async def professor_reviews(message, plan, conversation, *, catalog=None, include_reviews=True):
         recommendation = plan.recommended if plan else None
@@ -1426,8 +1458,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 compound_drop = True
         new_schedule = bool(inputs is None and NEW_PLAN.search(query.casefold()))
         course_instructor_question = COURSE_INSTRUCTOR_OPINION.search(query) if inputs is None else None
+        discovery_topic = course_discovery_topic(query) if inputs is None else ""
         suggesting_courses = bool(inputs is None and not course_instructor_question
-                                  and not FRESH_PLAN.search(query) and COURSE_SUGGESTIONS.search(query))
+                                  and not FRESH_PLAN.search(query) and (discovery_topic or COURSE_SUGGESTIONS.search(query)))
         if suggesting_courses:
             new_schedule = False
         professor_only = professor and not query
@@ -1567,7 +1600,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 outcome = policy_response(policy_lookup)
         elif suggesting_courses and not drafting_requested and intent and intent.action != "unsupported":
             with span("agent", "Course Assistant") as details:
-                outcome = await suggest_courses(user, query)
+                outcome = await suggest_courses(user, query, discovery_topic)
                 details["summary"] = outcome.message
         elif connection_question:
             if re.search(r"\bgmail\b", query, re.I):

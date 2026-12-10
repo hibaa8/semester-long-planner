@@ -1265,7 +1265,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                       </p>}
                     </>}
                     <AssistantMarkdown>{turn.result.suggested_change}</AssistantMarkdown>
-                    <CourseSuggestions suggestions={turn.result.course_suggestions} onAdd={pending ? null : code => send(`Add ${code}`)} />
+                    <CourseSuggestions suggestions={turn.result.course_suggestions}
+                      onAdd={pending || turn.result.can_propose_addition === false ? null : code => send(`Add ${code}`)} />
                     <SourceLinks sources={turn.result.citations} />
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}

@@ -25,6 +25,19 @@ class ScheduleCuration(unittest.TestCase):
         })
         sections["DEMO-CS1-A"].linked_section_ids = [lab.id]
         snapshot.sections.append(lab)
+        econ = sections["DEMO-CS2-A"].model_copy(update={
+            "id": "econ-intro-a", "course_id": "ECON UN1105", "title": "Principles of Economics",
+        })
+        snapshot.sections.extend([
+            econ,
+            econ.model_copy(update={"id": "econ-intro-b"}),
+            econ.model_copy(update={"id": "econ-eligible", "course_id": "ECON UN2257", "title": "Economic Data"}),
+            econ.model_copy(update={"id": "econ-prereq", "course_id": "ECON GU4000",
+                                    "prerequisites": [["ECON UN3211"]]}),
+            econ.model_copy(update={"id": "econ-closed", "course_id": "ECON GU4800", "status": "closed"}),
+            econ.model_copy(update={"id": "other-department", "course_id": "IEOR E4444",
+                                    "title": "Applied Economics for Engineers"}),
+        ])
         self.app = create_app(snapshot=snapshot, db_path=self.database, router=ChatRouter(model=""))
         self.addCleanup(self.app.state.store.close)
         self.owner = uuid4()
@@ -94,6 +107,47 @@ class ScheduleCuration(unittest.TestCase):
         self.assertEqual(self.client.get(self.path).json()["sections"], [])
         self.assertEqual(self.change(0, "DEMO-CS1-B", "remove").status_code, 404)
         self.assertIsNone(self.client.get("/v1/plans/selected").json())
+
+    def test_economics_course_discovery_with_and_without_a_saved_schedule(self):
+        self.profile["max_credits"] = 12
+        self.assertEqual(self.client.put("/v1/profile", json=self.profile).status_code, 200)
+
+        def ask(message):
+            response = self.client.post("/v1/chat/messages", json={
+                "message": message, "client_message_id": str(uuid4()),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["result"]
+
+        def codes(result):
+            return [item["sections"][0]["course_id"] for item in result["course_suggestions"]]
+
+        question = "what are some courses in econ i can take"
+        browse = ask(question)
+        self.assertCountEqual(codes(browse), ["ECON UN1105", "ECON UN2257"])
+        self.assertIn("saved course history", browse["message"])
+        self.assertFalse(browse["can_propose_addition"])
+        self.assertIsNone(self.client.get("/v1/plans/selected").json())
+        self.assertEqual(self.client.get(self.path).json()["sections"], [])
+        self.assertCountEqual(codes(ask("Which economics classes can I take in Spring 2027?")), codes(browse))
+        self.assertIn("requested term", ask("What courses in econ can I take in Fall 2027?")["message"])
+
+        for revision, section in enumerate(("DEMO-CS1-B", "DEMO-CS2-A", "DEMO-CS4-A", "DEMO-MATH-A")):
+            added = self.change(revision, section)
+            self.assertEqual(added.status_code, 200, added.text)
+        plan = self.review(4).json()
+        selected = self.client.post(f"/v1/plans/{plan['plan_id']}/selection", json={
+            "candidate_id": plan["recommended"]["candidate"]["id"], "expected_revision": 0,
+            "idempotency_key": str(uuid4()),
+        })
+        self.assertEqual(selected.status_code, 200, selected.text)
+
+        browse = ask(question)
+        self.assertCountEqual(codes(browse), ["ECON UN1105", "ECON UN2257"])
+        self.assertIn("require a change", browse["message"])
+        self.assertFalse(browse["can_propose_addition"])
+        self.assertEqual(codes(ask("Which econ classes can I add?")), [])
+        self.assertEqual(self.client.get("/v1/plans/selected").json()["plan"]["plan_id"], plan["plan_id"])
 
     def test_completed_history_changes_eligibility(self):
         self.profile["completed_course_codes"] = ["COMS W3134"]

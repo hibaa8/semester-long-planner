@@ -50,11 +50,35 @@ COURSE_SUGGESTIONS = re.compile(
     r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?)\b"
     r"|\b(?:courses?|class(?:es)?)\b[^.!?]*\b(?:suggest|recommend|suggestions?|recommendations?"
     r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
-    r"|\b(?:what|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?) "
+    r"|\b(?:what(?: are(?: some)?)?|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?) "
     r"(?:can|could|should) i (?:add|take)\b"
     r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
     re.I,
 )
+DEPARTMENT_COURSE_QUESTION = re.compile(
+    r"^\s*(?:what|which|show(?: me)?|list|find|suggest|recommend|are there)\b"
+    r"[^.!?]*?\b(?:courses?|class(?:es)?|electives?)\s+(?:in|from|on)\s+"
+    r"(?P<topic>[\w -]{2,80}?)(?=\s+(?:i (?:can|could|should)|that\b|this (?:term|semester)|"
+    r"are (?:open|available)|(?:can|could|should) i\b)|[.!?,;]|$)", re.I,
+)
+SUBJECT_COURSE_QUESTION = re.compile(
+    r"^\s*(?:(?:what|which)(?: are(?: some)?)?|show(?: me)?|list|find|suggest|recommend|are there)\s+"
+    r"(?:(?:some|other|any)\s+)?(?P<topic>[\w -]{2,80}?)\s+"
+    r"(?:courses?|class(?:es)?|electives?)(?=\s+(?:can|could|should) i\b|\s+i (?:can|could|should)\b|"
+    r"\s+(?:are (?:open|available)|this (?:term|semester))\b|[.!?,;]|$)", re.I,
+)
+
+
+def course_discovery_topic(message):
+    query = re.sub(r"\s+(?:in|for)\s*(?=[.!?]?$)", "", TERM.sub("", message)).strip()
+    match = DEPARTMENT_COURSE_QUESTION.search(query) or SUBJECT_COURSE_QUESTION.search(query)
+    topic = match["topic"].strip() if match else ""
+    words = set(topic.casefold().split())
+    if words & {"the", "my", "this", "that", "these", "those", "reviews", "ratings", "culpa"}:
+        return ""
+    return "" if topic.casefold() in {"some", "any", "other", "additional"} else topic
+
+
 INSTRUCTOR_QUESTION = re.compile(
     r"\bwho(?:\s+(?:teaches|(?:is\s+)?teaching|is\s+the\s+(?:professor|instructor))|['’]s\s+teaching)\b",
     re.I,

@@ -1,14 +1,22 @@
 from statistics import mean
 
 from .course_load import load_guidance
-from .preference_evidence import interest_evidence, matches_interest, same_instructor
+from .preference_evidence import interest_evidence, matches_interest, phrase, same_instructor
 from .programs import computer_science_subject, major_course_codes
 from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
 from .workflow import automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment
 
 
-def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False, query="", limit=3):
+DEPARTMENT_ALIASES = {
+    "econ": "ECON", "economics": "ECON", "math": "MATH", "mathematics": "MATH", "stats": "STAT", "statistics": "STAT",
+    "psych": "PSYC", "psychology": "PSYC", "political science": "POLS", "mechanical engineering": "MECE",
+    "biology": "BIOL", "chemistry": "CHEM", "physics": "PHYS", "history": "HIST", "philosophy": "PHIL",
+}
+
+
+def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False,
+                     query="", one_section_per_course=False, limit=3):
     """Find individual additions while keeping every saved meeting fixed."""
     profile = inputs.profile
     policy = load_guidance(profile.major)
@@ -23,13 +31,21 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
         "profile": profile.model_copy(update={"min_credits": 0, "max_credits": remaining, "course_count": None}),
         "busy_blocks": [*inputs.busy_blocks, *fixed],
     })
-    eligible = eligible_sections(snapshot.sections, request)
+    topic = phrase(query)
+    department = DEPARTMENT_ALIASES.get(topic)
+    if not department and topic and any(section.course_id.partition(" ")[0] == topic.upper()
+                                       for section in snapshot.sections):
+        department = topic.upper()
+    pool = snapshot.sections
+    if department:
+        pool = [section for section in pool if section.course_id.partition(" ")[0] == department]
+    eligible = eligible_sections(pool, request)
     available = {section.id for section in eligible}
     covered = existing | set(profile.completed_courses)
     redundant = set().union(*(choices - set(profile.preferred_courses)
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
-    words = query.casefold().split()
+    words = query.casefold().split() if not department else []
     compact = "".join(words)
     suggestions = []
     interest_option = None
@@ -62,9 +78,9 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
                     suggestions.append(sections)
                 if interest_option is None and any(matches_interest(section, interest) for interest in profile.interests):
                     interest_option = sections
-                if not words or len(suggestions) >= limit:
+                if (not words and not department) or one_section_per_course or len(suggestions) >= limit:
                     break
-        if len(suggestions) == limit and (words or interest_option or not profile.interests):
+        if len(suggestions) == limit and (words or department or interest_option or not profile.interests):
             break
     if interest_option and interest_option not in suggestions:
         suggestions[-1] = interest_option
@@ -120,4 +136,6 @@ def addition_reason(section, inputs, snapshot, schedule):
         }[evidence])
     if section.enrolled is not None and section.capacity:
         reasons.append(f"Published enrollment was {section.enrolled} of {section.capacity}.")
-    return " ".join(reasons) or "Fits your current timetable and credit limit."
+    fallback = ("Fits your current timetable and credit limit." if schedule.sections
+                else "Fits your saved course history, time preferences, and credit limit.")
+    return " ".join(reasons) or fallback

@@ -311,6 +311,7 @@ class Message(StrictModel):
     message: str
     citations: list[Citation] = Field(default_factory=list)
     course_suggestions: list[CourseSuggestion] = Field(default_factory=list)
+    can_propose_addition: bool = True
     email_draft_id: UUID | None = None
     show_email_composer: bool = False
     email_example: EmailContent | None = None
