@@ -52,6 +52,7 @@ COURSE_SUGGESTIONS = re.compile(
     r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
     r"|\b(?:what(?: are(?: some)?)?|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?|electives?) "
     r"(?:can|could|should) i (?:add|take)\b"
+    r"|\b(?:what|which|any)\b[^.!?]*\balternative\s+(?:(?:cs|computer science)\s+)?(?:courses?|class(?:es)?|electives?)\b"
     r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
     re.I,
 )

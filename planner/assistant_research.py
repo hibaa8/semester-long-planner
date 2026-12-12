@@ -73,9 +73,13 @@ class AcademicResearchAgent:
             order = (0, 1, 2)
         outcomes = []
         citations = []
+        completed = completed_course_codes(profile.profile.completed_courses) if profile else set()
         compare_times = term is None or term == snapshot.term
         for i in order:
             code, title, reason = choices[i]
+            if code in completed:
+                continue
+            citations.append(course_sources[i])
             rows = [s for s in snapshot.sections if s.course_id == code and s.credits] if compare_times else []
             timed = [s for s in rows if s.meetings]
             conflicts = [
@@ -97,11 +101,15 @@ class AcademicResearchAgent:
             "once they reach senior standing." if profile and profile.profile.year < 4 else
             "CBS also lets eligible undergraduate seniors cross-register for select MBA electives when seats are available."
         )
+        if not outcomes:
+            return Message(message=("The Business School examples I checked are all in your completed courses. "
+                                    "Check the eligible electives for your term in Vergil."),
+                           citations=[course_sources[-1]])
         options = "\n".join(line for _, line in sorted(outcomes, key=lambda item: item[0]))
         return Message(message=(
             "I'd start with these Columbia Business School offerings for undergraduates.\n"
             f"{options}\n\n{note} Check Vergil for the term, meeting times, and registration eligibility."
-        ), citations=[*(course_sources[i] for i in order), *citations, course_sources[-1]])
+        ), citations=[*citations, course_sources[-1]])
 
     @staticmethod
     def catalog_answer(question: str, snapshot: TermSnapshot, profile: PlanInput | None = None) -> Message | None:
