@@ -85,6 +85,27 @@ class Sources(unittest.TestCase):
         self.assertTrue(matches_interest(section, "AI"))
         self.assertFalse(matches_interest(section, "machine learning"))
 
+    def test_advanced_cs_catalog_prose_requires_the_stated_preparation(self):
+        cases = (
+            ("COMS W4232", "see notes re: points COMS W4231", ["COMS W4231"]),
+            ("COMS W4261", '<a class="bubblelink">COMS W3261</a> OR <a class="bubblelink">CSOR W4231</a>; '
+             "Comfort with basic discrete math and probability.", ["CSOR W4231", "COMS W3203", "STAT GU4001"]),
+            ("COMS W3770", "(MATH UN2010 or MATH UN2015) and (MATH UN1201 or APMA E2000) and "
+             "(STAT UN1201 or MATH UN2015) Familiarity with mathematical proof writing",
+             ["MATH UN2015", "APMA E2000", "COMS W3203"]),
+            ("COMS W4774", "COMS W4771 Background in probability and statistics, linear algebra, "
+             "and multivariate calculus. Ability to program and familiarity with basic algorithm design.",
+             ["COMS W4771", "COMS W3134", "CSOR W4231", "APMA E2000", "MATH UN2015"]),
+        )
+        for code, description, completed in cases:
+            with self.subTest(code=code):
+                block = BeautifulSoup(f'<div><span class="prereq">Prerequisites: {description}</span></div>',
+                                      "html.parser").div
+                options = prerequisites(block, code)
+                self.assertTrue(any(set(option) <= set(completed) for option in options))
+                for course in completed:
+                    self.assertFalse(any(set(option) <= set(completed) - {course} for option in options))
+
     def test_lecture_description_in_sibling_can_verify_intro_has_no_prerequisites(self):
         html = course(4, "M").replace("<p class=\"courseblockdesc\">An introductory course.</p>",
                                      '<p class="courseblockdesc"></p>'
