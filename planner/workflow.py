@@ -11,8 +11,9 @@ from .tracing import span
 from .course_load import count_courses, load_guidance, minimum_recommended_courses, recommendation_counts
 from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
                          peak_weekly_class_hours, published_coursework, reported_weekly_hours)
-from .preference_evidence import interest_evidence, matches_interest, review_supports_style, same_instructor
-from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
+from .preference_evidence import (DIRECT_INTEREST_MATCH, interest_evidence, interest_program, matches_interest,
+                                  review_supports_style, same_instructor)
+from .programs import (MODELED_PROGRAMS, CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
                        computer_science_subject, completed_course_codes, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
@@ -20,7 +21,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v17"
+SCORING_VERSION = "columbia-rubric-v18"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -74,6 +75,43 @@ def eligible_sections(sections, request, *, calendar_exempt=()):
         ))
     ]
 
+
+
+def interest_fit_notes(request, snapshot, candidate):
+    eligible = eligible_sections(snapshot.sections, request)
+    planned = [section for section in candidate.sections if section.credits]
+    completed = completed_course_codes(request.profile.completed_courses)
+    notes = []
+    for interest in request.profile.interests:
+        program = interest_program(interest)
+        if not program:
+            if not any(matches_interest(section, interest) for section in planned):
+                notes.append(f"No verified course match for {interest} made this schedule.")
+            continue
+        if any(section.course_id.split()[0] in program.subjects for section in planned):
+            continue
+        if any(section.course_id.split()[0] in program.subjects for section in eligible):
+            notes.append(f"No {program.name} course made this schedule. Some sections were individually eligible, "
+                         "but the final recommendation also accounts for degree progress and schedule conflicts.")
+            continue
+        offerings = [section for section in snapshot.sections if section.course_id.split()[0] in program.subjects]
+        reasons = set()
+        for section in offerings:
+            if section.course_id in completed:
+                reasons.add("already completed")
+            elif section.status != "open":
+                reasons.add("closed or unconfirmed")
+            elif needs_college_seminar_permission(section.course_id):
+                reasons.add("instructor permission required")
+            elif section.prerequisites is None:
+                reasons.add("enrollment or prerequisite details unverified")
+            elif section.prerequisites and not any(set(option) <= completed for option in section.prerequisites):
+                reasons.add("prerequisites unmet")
+            else:
+                reasons.add("time or other planning constraints")
+        detail = f" The catalog showed sections with these limits: {', '.join(sorted(reasons))}." if reasons else ""
+        notes.append(f"No eligible {program.name} section was verified for this term.{detail}")
+    return notes
 
 def automatic_alternatives(major, requirements):
     # A student may explicitly request another course in these slots, but
@@ -776,7 +814,7 @@ class EvaluationAgent:
                 citations[source.id] = source
         preference_count = len(preferred) + len(interests)
         preference_hits = len(preferred & courses) + sum(
-            max((matches_interest(section, interest) for section in candidate.sections), default=0) / 2
+            min(2, max((matches_interest(section, interest) for section in candidate.sections), default=0)) / 2
             for interest in interests
         )
         for interest in sorted(interests):
@@ -888,6 +926,7 @@ class EvaluationAgent:
             interest_matches = [tuple(matches_interest(section, interest) for section in candidate.sections
                                       if section.credits) for interest in request.profile.interests]
             interest_coverage = sum(any(strengths) for strengths in interest_matches)
+            direct_interest_coverage = sum(DIRECT_INTEREST_MATCH in strengths for strengths in interest_matches)
             interest_fit = sum(sum(sorted((strength for strength in strengths if strength), reverse=True)[:2])
                                for strengths in interest_matches)
             major_count = len(courses & major_courses)
@@ -908,7 +947,8 @@ class EvaluationAgent:
             progress_tier = (
                 -sum(course in sequence and priority >= (3 if snapshot.demo else 2) for course, priority in credited.items()),
                 -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3],
-                -interest_coverage if not snapshot.demo else 0, -interest_fit if not snapshot.demo else 0,
+                -interest_coverage if not snapshot.demo else 0, -direct_interest_coverage if not snapshot.demo else 0,
+                -interest_fit if not snapshot.demo else 0,
                 -levels[2], -(major_count if snapshot.demo else min(major_count, major_focus)), -professors, -major_count,
                 -levels[1], concentration, -related_electives,
                 unrelated if not snapshot.demo else 0,
@@ -1143,7 +1183,10 @@ class PlanningWorkflow:
             courses = {section.course_id for section in winner.candidate.sections if section.credits}
             credited = course_requirement_priorities(snapshot.requirements, completed, courses)
             related = (courses & major_courses) | {course for course, priority in credited.items() if priority >= 3}
-            if related:
+            if request.profile.major not in MODELED_PROGRAMS and related:
+                major_fit_note = (f"{len(related)} of {len(courses)} courses are in your major’s subject area. "
+                                  "Check elective credit in Stellic.")
+            elif related:
                 major_fit_note = f"{len(related)} of {len(courses)} courses are in your major or advance a published major requirement."
                 if len(related) * 2 < len(courses):
                     major_fit_note += " Check open sections and prerequisites for other ways to advance your major this term."
@@ -1189,4 +1232,6 @@ class PlanningWorkflow:
                               demo=snapshot.demo, scoring_version=SCORING_VERSION, warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
-                              load_guidance=policy["description"] if policy else None, major_fit_note=major_fit_note)
+                              load_guidance=policy["description"] if policy else None, major_fit_note=major_fit_note,
+                              interest_fit_notes=interest_fit_notes(request, snapshot, winner.candidate)
+                              if request.profile.interests and not snapshot.demo else [])

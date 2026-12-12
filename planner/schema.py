@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .major_registry import resolve_major
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -97,29 +99,12 @@ class ProfileSettings(StrictModel):
         return self
 
     def to_plan_input(self) -> PlanInput | None:
-        school = "".join(self.school.casefold().split())
-        major = "".join(self.major.casefold().split())
-        seas = school in {"seas", "columbiaengineering", "engineering", "schoolofengineeringandappliedscience",
-                          "fufoundationschoolofengineeringandappliedscience"}
-        cs = major in {"computerscience", "cs", "seas-cs-bs", "computersciencebs", "computerscience(b.s.)"}
-        mece = major in {"mechanicalengineering", "mece", "seas-mece-bs"}
-        eee = major in {"earthandenvironmentalengineering", "earthenvironmentalengineering", "eee", "seas-eee-bs"}
-        college = school in {"cc", "columbiacollege"}
-        gs = school in {"gs", "generalstudies", "schoolofgeneralstudies", "columbiageneralstudies"}
-        arts_school = "GS" if gs else "CC"
-        code = ("SEAS-CS-BS" if seas and cs else
-                "SEAS-EEE-BS" if seas and eee else
-                "SEAS-MECE-BS" if seas and mece else
-                f"{arts_school}-CS-BA" if (college or gs) and (cs or major == f"{arts_school.lower()}-cs-ba") else
-                f"{arts_school}-PSYC-BA" if (college or gs) and major in {
-                    "psychology", "psyc", f"{arts_school.lower()}-psyc-ba"} else
-                f"{arts_school}-POLS-BA" if (college or gs) and major in {
-                    "politicalscience", "polisci", "pols", f"{arts_school.lower()}-pols-ba"} else None)
+        code = resolve_major(self.school, self.major)
         if code is None:
             return None
         return PlanInput(term=self.term, profile=Profile(
             major=code, year=self.year, graduation_term=self.graduation_term,
-            min_credits=12, max_credits=min(self.max_credits, 18) if (college or gs) else self.max_credits,
+            min_credits=12, max_credits=min(self.max_credits, 18) if code.startswith(("CC-", "GS-")) else self.max_credits,
             interests=self.interests,
             preferred_workload=self.preferred_workload,
             preferred_courses=self.preferred_courses or [],
@@ -251,6 +236,7 @@ class ScheduleResult(StrictModel):
     rubric: dict[str, float] = Field(default_factory=dict)
     load_guidance: str | None = None
     major_fit_note: str | None = None
+    interest_fit_notes: list[str] = Field(default_factory=list)
     revision_note: str | None = None
     generated_count: int
     validated_count: int

@@ -16,11 +16,15 @@ import httpx
 from .coursework import catalog_expectations
 from .directory import bulletin_index_fingerprint, directory_rows, merge_directory
 from .guardrails import public_evidence_get
-from .preference_evidence import TEACHING_STYLES, catalog_search_terms, normalized_name, same_instructor, supports_style
-from .programs import (ENGINEERING_CORE, mechanical_engineering_rules, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS, CS_PROGRAM,
-                       ENGINEERING, GS, PROGRAM_URLS, PSYCHOLOGY_SPECIAL_ELECTIVE, college_core_rules,
-                       college_rules, computer_science_subject, engineering_core_rules, environmental_engineering_rules,
-                       expand_college_science, gs_core_rules)
+from .major_registry import MAJORS
+from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest_program, normalized_name, same_instructor, supports_style
+from .programs import (
+    APMA_CODE, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS,
+    CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
+    PSYCHOLOGY_SPECIAL_ELECTIVE, applied_mathematics_rules, college_core_rules, college_rules,
+    computer_science_subject, engineering_core_rules, environmental_engineering_rules,
+    expand_college_science, gs_core_rules, mechanical_engineering_rules,
+)
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
 from .tracing import span
 
@@ -400,9 +404,9 @@ def elective_rules(sections, major="SEAS-CS-BS"):
     ]
 
 
-async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
+async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None, interest_urls=()) -> TermSnapshot:
     if major not in PROGRAM_URLS:
-        raise SourceUnavailable("No verified degree rules are configured for this school and major.")
+        raise SourceUnavailable("The Columbia Bulletin program could not be matched for this school and major.")
     if term not in TERM_DATES:
         if not re.fullmatch(r"20\d{2}-(spring|summer|fall)", term):
             raise SourceUnavailable("Specify a term such as Spring 2027.")
@@ -413,12 +417,20 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         detail = "Section data was found, but verified instructional dates are missing." if rows else "No verified section data and instructional dates were available."
         raise SourceUnavailable(f"Cannot build a verified schedule for {term}. {detail}")
     program_url = PROGRAM_URLS[major]
-    core_rules = []
-    if major in ARTS_PROGRAMS:
-        urls = [program_url, *(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS),
-                *(f"{CORE}/{page}/" for page in CORE_COURSES)]
-        core_rules = gs_core_rules() if major.startswith("GS-") else college_core_rules()
-        if major.startswith("GS-"):
+    program = MAJORS[major]
+    is_engineering = major.startswith("SEAS-")
+    is_gs = major.startswith("GS-")
+    has_major_rules = major in MODELED_PROGRAMS
+    core_pages = [f"{CORE}/{page}/" for page in CORE_COURSES]
+    if not is_engineering:
+        urls = [program_url]
+        if major in ARTS_PROGRAMS:
+            urls.extend(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS)
+        elif program.catalog_url:
+            urls.append(program.catalog_url)
+        urls.extend(core_pages)
+        core_rules = gs_core_rules() if is_gs else college_core_rules()
+        if is_gs:
             urls.extend(rule.source.url for rule in core_rules)
             urls.extend((f"{COLLEGE}/english/", f"{COLLEGE}/art-history-archaeology/"))
         else:
@@ -427,6 +439,12 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             urls.append(PSYCHOLOGY_SPECIAL_ELECTIVE)
         if major.endswith("-CS-BA"):
             urls.extend(f"{BULLETIN}/{subject}/" for subject in SUBJECTS)
+    elif major not in {"SEAS-CS-BS", "SEAS-EEE-BS", "SEAS-MECE-BS"}:
+        urls = [program_url, program.catalog_url, f"{COLLEGE}/economics/"]
+        urls += [f"{CORE}/{page}/" for page in ("university-writing", "art-humanities", "music-humanities")]
+        if major == APMA_CODE:
+            urls.extend((f"{COLLEGE}/mathematics/", f"{COLLEGE}/statistics/"))
+        core_rules = engineering_core_rules(ENGINEERING_CORE)
     else:
         subjects = SUBJECTS if major == "SEAS-CS-BS" else (
             "earth-environmental-engineering", "applied-physics-applied-mathematics", "chemical-engineering",
@@ -442,7 +460,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                 *(f"{COLLEGE}/{subject}/" for subject in related),
                 f"{CORE}/university-writing/", f"{CORE}/art-humanities/", f"{CORE}/music-humanities/"]
         core_rules = engineering_core_rules(ENGINEERING_CORE)
-    urls = list(dict.fromkeys(urls))
+    urls = list(dict.fromkeys(url for url in (*urls, *interest_urls) if url))
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -455,7 +473,9 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                                    return_exceptions=True)
     directory = results.pop()
     rows, method, directory_date = directory if isinstance(directory, tuple) else ([], "bulletin", None)
-    if isinstance(results[0], BaseException) or isinstance(results[1], BaseException):
+    if major in {"SEAS-CS-BS", "SEAS-EEE-BS", "SEAS-MECE-BS", *ARTS_PROGRAMS} and any(
+        isinstance(result, BaseException) for result in results[:2]
+    ):
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
     requirements = []
     if major == "SEAS-CS-BS":
@@ -492,7 +512,9 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         requirements.extend(environmental_engineering_rules())
     elif major == "SEAS-MECE-BS":
         requirements.extend(mechanical_engineering_rules())
-    else:
+    elif major == APMA_CODE:
+        requirements.extend(applied_mathematics_rules())
+    elif major in ARTS_PROGRAMS:
         requirements.extend(college_rules(major, [*templates.values(), *section_records],
                                           special_electives=special_electives))
     requirements.extend(core_rules)
@@ -506,7 +528,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         "bulletin": "The Course Directory API and local backup were unavailable. Using public Bulletin observations.",
     }[method]
     as_of = datetime.now(timezone.utc)
-    digest = sha256((method + bulletin_index_fingerprint() + "".join(
+    digest = sha256((major + method + bulletin_index_fingerprint() + "".join(
         value for value in results if isinstance(value, str)) + str(rows)).encode()).hexdigest()[:14]
     return TermSnapshot(id=f"columbia-{term}-{digest}", term=term, major=major, as_of=as_of,
                         demo=False, sections=section_records, requirements=requirements,
@@ -528,8 +550,14 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                             ),
                             *(["Mechanical Engineering uses named Standard Track courses. Confirm track, entry-year rules, technical elective credits, and Core choices in Stellic."]
                               if major == "SEAS-MECE-BS" else []),
+                            *([f"For {program.name}, the planner uses published subject areas and school Core rules. "
+                                "Check which courses count toward your major in the Bulletin or Stellic."]
+                              if not has_major_rules else []),
+                            *(["Applied Mathematics planning includes named courses and published substitutions. "
+                               "Confirm the required APMA E2001 recitation and any adviser-approved choices in Vergil or Stellic."]
+                              if major == APMA_CODE else []),
                             f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
-                            *["An additional Bulletin subject page was unavailable." for item in results[2:]
+                            *["An additional Bulletin subject page was unavailable." for item in results
                               if isinstance(item, BaseException)],
                         ])
 
@@ -668,7 +696,9 @@ class LivePlanner:
 
     async def load_snapshot(self, request):
         term, major = request.term, request.profile.major
-        key = term, major
+        interest_urls = tuple(sorted({program.catalog_url or program.url for interest in request.profile.interests
+                                      if (program := interest_program(interest))}))
+        key = term, major, interest_urls
         with span("skill", "Load term sections and program rules", term=term) as details:
             cached = self.snapshots.get(key)
             if cached and monotonic() < cached[0]:
@@ -677,7 +707,8 @@ class LivePlanner:
             else:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=True,
                                              transport=self.transport) as client:
-                    snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored)
+                    snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored,
+                                                    interest_urls=interest_urls)
                 self.snapshots[key] = (monotonic() + 300, snapshot)
                 details["cache_hit"] = False
             details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)

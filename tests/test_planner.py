@@ -208,6 +208,43 @@ class Workflows(unittest.TestCase):
         courses = {section.course_id for section in result.recommended.candidate.sections}
         self.assertTrue({"ELEN E4830", "MECE E4602", "COMS W4460"} <= courses, courses)
 
+    def test_custom_interests_use_evidence_without_registered_aliases(self):
+        fixture, inputs = demo_snapshot(), request()
+        template = fixture.sections[0]
+        cases = (
+            ("COMS W4991", "Interaction Lab", "Build tangible devices and evaluate haptics in user studies.", []),
+            ("COMS W4992", "Databases for Geospatial Analysis", "", []),
+            ("COMS W4993", "Data Systems", "Use image databases and information retrieval.", []),
+            ("COMS W4994", "Humanities Seminar", "", ["curatorial", "practices"]),
+            ("COMS W4996", "System Design", "", []),
+            ("COMS W4997", "Software Studio", "", []),
+        )
+        offered = []
+        for i, (code, title, description, catalog_terms) in enumerate(cases):
+            meeting = template.meetings[0]
+            offered.append(template.model_copy(update={
+                "id": code, "course_id": code, "title": title, "description": description, "topics": [],
+                "catalog_terms": catalog_terms, "prerequisites": [],
+                "meetings": [meeting.model_copy(update={
+                    "start": meeting.start + timedelta(days=i), "end": meeting.end + timedelta(days=i),
+                })],
+            }))
+        self.assertEqual(interest_evidence(offered[0], "I want to learn about haptics"), "catalog topics")
+        self.assertEqual(interest_evidence(offered[1], "geospatial database"), "course title")
+        self.assertIsNone(interest_evidence(offered[2], "geospatial database"))
+        self.assertEqual(interest_evidence(offered[3], "curatorial practice"), "catalog topics")
+        self.assertIsNone(interest_evidence(offered[3], "robot navigation"))
+
+        inputs.profile.max_credits = 15
+        inputs.profile.interests = ["learning about haptics", "geospatial database", "curatorial practice"]
+        inputs.profile.completed_courses = ["COMS W4993"]
+        snapshot = fixture.model_copy(update={"demo": False, "sections": offered, "requirements": [], "reviews": []})
+        result = PlanningWorkflow().run(inputs, snapshot)
+        self.assertEqual(result.type, "schedule_result", result)
+        picked = {section.course_id for section in result.recommended.candidate.sections}
+        self.assertTrue({"COMS W4991", "COMS W4992", "COMS W4994"} <= picked)
+        self.assertNotIn("COMS W4993", picked)
+
     def test_only_validator_and_evaluation_can_remove_candidates(self):
         workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
         built, limited = workflow.scheduling.generate(workflow.preferences.order(inputs, snapshot), inputs)

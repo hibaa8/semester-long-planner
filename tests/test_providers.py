@@ -127,6 +127,17 @@ class Sources(unittest.TestCase):
         self.assertEqual({meeting.start.weekday() for meeting in updated.meetings}, {1, 3})
         self.assertEqual({meeting.location for meeting in updated.meetings}, {"CHA CHANDLER"})
 
+    def test_directory_consolidates_duplicate_times_and_keeps_the_published_room(self):
+        term = "2027-spring"
+        section = list(bulletin_sections(course(1, "F"), PROGRAM, term))[0]
+        row = {"Term": "20271", "Course": "COMS1001W001", "CallNumber": "10001",
+               "EnrollmentStatus": "O", "TypeCode": "LC", "NumFixedUnits": "030",
+               "Meets1": "F 09:00A-05:00PBTBA RTBA", "Meets2": "F 09:00A-05:00PMUD SEELEY W. MU633"}
+        [updated] = merge_directory([section], [row], term, meetings_for)
+        slots = [(meeting.start, meeting.end) for meeting in updated.meetings]
+        self.assertEqual(len(slots), len(set(slots)))
+        self.assertEqual({meeting.location for meeting in updated.meetings}, {"MUD SEELEY W. MU633"})
+
     def test_calendar_preview_includes_instructor_and_meeting_location(self):
         section = list(bulletin_sections(course(1, "M"), PROGRAM, "2027-spring"))[0]
         self.assertEqual(section.meetings[0].location, "Room")
