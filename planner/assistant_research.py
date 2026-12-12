@@ -42,6 +42,68 @@ class AcademicResearchAgent:
     """
 
     @staticmethod
+    def business_courses(profile, plan, snapshot, term=None) -> Message:
+        course_sources = [
+            Citation(id="cbs-marketing-management", kind="section", title="CBS · Marketing Management",
+                     url="https://courses.business.columbia.edu/B3021"),
+            Citation(id="cbs-financial-accounting", kind="section", title="CBS · Financial Accounting",
+                     url="https://courses.business.columbia.edu/B4013"),
+            Citation(id="cbs-entrepreneurship", kind="section", title="CBS · Foundations of Entrepreneurship",
+                     url="https://courses.business.columbia.edu/B4518"),
+            Citation(id="cbs-mba-cross-registration", kind="policy", title="CBS · MBA elective cross-registration",
+                     url="https://students.business.columbia.edu/records-registration/cross-registration/xreg-mba"),
+        ]
+        saved_sections = plan.recommended.candidate.sections if plan else []
+        scheduled = {s.course_id for s in saved_sections}
+        interests = " ".join(profile.profile.interests + profile.profile.goals).casefold() if profile else ""
+        marketing = ("Pairs with your User Interface Design course by adding customer research and positioning."
+                     if "COMS W4170" in scheduled else
+                     "Useful for understanding customers, positioning products, and making pricing decisions.")
+        choices = [
+            ("BUSI UN3021", "Marketing Management", marketing),
+            ("BUSI GU4013", "Financial Accounting", "Builds fluency in financial statements and how to assess a business."),
+            ("BUSI GU4518", "Foundations of Entrepreneurship",
+             "Covers how founders develop and evaluate a business idea. Check the listed prerequisite and approval rules."),
+        ]
+        if re.search(r"\b(?:startups?|entrepreneurship|founder)\b", interests):
+            order = (2, 0, 1)
+        elif re.search(r"\b(?:accounting|finance|investing)\b", interests):
+            order = (1, 0, 2)
+        else:
+            order = (0, 1, 2)
+        outcomes = []
+        citations = []
+        compare_times = term is None or term == snapshot.term
+        for i in order:
+            code, title, reason = choices[i]
+            rows = [s for s in snapshot.sections if s.course_id == code and s.credits] if compare_times else []
+            timed = [s for s in rows if s.meetings]
+            conflicts = [
+                {kept.course_id for kept in saved_sections if any(
+                    meeting.overlaps(existing) for meeting in section.meetings for existing in kept.meetings or ()
+                )}
+                for section in timed
+            ]
+            blocked = bool(timed and len(timed) == len(rows) and all(conflicts))
+            if blocked:
+                classes = ", ".join(sorted(set().union(*conflicts)))
+                reason += f" The published meeting times overlap {classes} in your saved plan."
+                citations.extend(s.source for s in timed)
+            elif code in scheduled and compare_times:
+                reason += " This is already in your saved plan."
+            outcomes.append((blocked, f"• {code} · {title} — {reason}"))
+        note = (
+            "Your saved year is below senior standing. CBS lists select MBA electives for eligible undergraduates "
+            "once they reach senior standing." if profile and profile.profile.year < 4 else
+            "CBS also lets eligible undergraduate seniors cross-register for select MBA electives when seats are available."
+        )
+        options = "\n".join(line for _, line in sorted(outcomes, key=lambda item: item[0]))
+        return Message(message=(
+            "I'd start with these Columbia Business School offerings for undergraduates.\n"
+            f"{options}\n\n{note} Check Vergil for the term, meeting times, and registration eligibility."
+        ), citations=[*(course_sources[i] for i in order), *citations, course_sources[-1]])
+
+    @staticmethod
     def catalog_answer(question: str, snapshot: TermSnapshot, profile: PlanInput | None = None) -> Message | None:
         codes = set(course_codes(question))
         if not codes or not re.search(r"\b(?:what is|what does|describe|learn|covers?|prerequisites?|credits?|am i eligible|can i take)\b", question, re.I):

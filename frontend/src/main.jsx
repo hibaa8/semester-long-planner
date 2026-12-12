@@ -613,10 +613,10 @@ function SourceLinks({ sources = [] }) {
   </details>;
 }
 
-function CourseSuggestions({ suggestions, onAdd, addLabel = 'Propose addition', disabled = false }) {
+function CourseSuggestions({ suggestions, onAdd, addLabel = 'Propose addition', heading = 'Open sections that fit', disabled = false }) {
   if (!suggestions?.length) return null;
   return <section className="course-suggestions" aria-label="Courses that fit">
-    <h3>Open sections that fit</h3>
+    <h3>{heading}</h3>
     {suggestions.map(({ sections, review_summary, review_source, fit_reason }) => {
       const [course] = sections;
       const callNumber = course.id.match(/:(\d{5})$/)?.[1];
@@ -1266,7 +1266,11 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
                     </>}
                     <AssistantMarkdown>{turn.result.suggested_change}</AssistantMarkdown>
                     <CourseSuggestions suggestions={turn.result.course_suggestions}
-                      onAdd={pending || turn.result.can_propose_addition === false ? null : code => send(`Add ${code}`)} />
+                      heading={turn.result.replacement_course ? 'Replacement options' : undefined}
+                      addLabel={turn.result.replacement_course ? 'Propose replacement' : undefined}
+                      onAdd={pending || turn.result.can_propose_addition === false ? null : code => send(turn.result.replacement_course
+                        ? `Replace ${turn.result.replacement_course} with ${code}`
+                        : `Add ${code}`)} />
                     <SourceLinks sources={turn.result.citations} />
                   </>}
                 {!turn.result && !turn.error && <p role="status" className="muted">Running…</p>}

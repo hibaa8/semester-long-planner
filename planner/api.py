@@ -30,17 +30,17 @@ from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
 from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import AcademicResearchAgent, contextual_guidance, public_question, search_public
-from .chat import (ANOTHER_SCHEDULE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
+from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
                    COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT,
                    DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN, INSTRUCTOR_OPINION,
                    INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
-                   PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION,
+                   PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION, REPLACEMENT_ADVICE, REPLACEMENT_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, course_discovery_topic,
                    local_schedule_changes, mentioned_courses,
                    requested_term)
 from .course_load import count_courses
-from .course_suggestions import addition_reason, fitting_sections, suggestion_card
+from .course_suggestions import addition_reason, cs_watchlist, fitting_sections, suggestion_card, suggestion_credit_cap
 from .preference_evidence import same_instructor
 from .comparison import ONE_SHOT_PROMPT, ONE_SHOT_VERSION, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
@@ -48,6 +48,7 @@ from .guardrails import blocked_request, CHAT_REFUSAL
 from .library_hours import library_hours_answer, library_hours_question
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .policy_retrieval import SCHOOLS, policy_query, policy_response, schools_in
+from .programs import computer_science_subject
 from .schema import (
     Blocked, CalendarExportApproval, ChatInput, ChatResult, Citation, DraftChange, DraftOptions, DraftRevision,
     EmailApproval, EmailContent, EmailContext, EmailDraft, EmailRequest, Message, NeedsInput, PlanInput, PlanView,
@@ -1192,7 +1193,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             )
         return update_calendar_note(result, unavailable), source
 
-    async def suggest_courses(user, query, topic):
+    async def suggest_courses(user, query, topic, *, replacement=False):
         record = selected_plan_for(user)
         selected = record.view() if record else await selected_plan(Response(), user)
         saved = await read_profile(user) if record is None else None
@@ -1207,7 +1208,20 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         using_saved = bool(selected and term == inputs.term)
         empty = ScheduleDraft(term=term).candidate()
         schedule = selected.plan.recommended.candidate if using_saved else schedule_draft(user, term).candidate()
-        if any(not section.meetings for section in schedule.sections) and explicitly_adding:
+        if replacement and not using_saved:
+            return Message(message="Select your current schedule for this term so I can check replacements.")
+        original = schedule
+        outgoing = None
+        if replacement:
+            named = mentioned_courses(query, original.sections)
+            if not named and record is not None:
+                named = mentioned_courses(query, previously_dropped_sections(user, record))
+            if len(named) != 1:
+                return Message(message="Which class should I use for the replacement? Give me its name or course code.")
+            outgoing = next(iter(named))
+            kept = [s for s in original.sections if s.course_id != outgoing]
+            schedule = original.model_copy(update={"sections": kept, "credits": sum(s.credits for s in kept)})
+        if any(not section.meetings for section in schedule.sections) and (explicitly_adding or replacement):
             return Message(message="Some saved classes have unpublished meeting times. I can check additions once their times are available.")
 
         inputs = inputs.model_copy(update={"term": term})
@@ -1227,14 +1241,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if using_saved and record is None and not {s.id for s in schedule.sections} <= {s.id for s in source.sections}:
             return Message(message="I couldn’t match your saved classes to the term catalog. Open Current Schedule and check the term.")
 
-        cs_only = CS_REPLACEMENT.search(query) is not None or topic.casefold() in {"cs", "computer science"}
         humanities = bool(re.search(r"\b(?:humanities|liberal arts)\b", query, re.I))
+        cs_only = bool(CS_REPLACEMENT.search(query) or topic.casefold() in {"cs", "computer science"} or (
+            outgoing and not topic and not humanities and computer_science_subject(outgoing.split()[0])
+        ))
         match = {"cs_only": cs_only, "humanities": humanities,
-                 "query": "" if cs_only or humanities else topic, "one_section_per_course": True}
+                 "query": "" if cs_only or humanities else topic, "one_section_per_course": True, "replacing": outgoing}
 
         with span("skill", "Find eligible sections in the term catalog") as details:
             options = fitting_sections(workflow, inputs, source, schedule, **match)
-            needs_change = bool(not options and topic and schedule.sections and not explicitly_adding)
+            needs_change = bool(not options and topic and schedule.sections and not (explicitly_adding or replacement or cs_only))
             if needs_change:
                 scheduled = {section.course_id for section in schedule.sections}
                 available = source.model_copy(update={"sections": [
@@ -1244,10 +1260,44 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 options = fitting_sections(workflow, inputs, available, schedule, **match)
             details.update(fixed_sections=len(schedule.sections), calendar_blocks=len(inputs.busy_blocks),
                            matching_section_ids=[sections[0].id for sections in options])
+        calendar_checked = bool(inputs.google_calendar_ids and not calendar_unavailable)
+        coverage = (" Google Calendar availability could not be verified." if calendar_unavailable else
+                    "" if calendar_checked else " Google Calendar was not checked.")
+        replacing_in_plan = outgoing if schedule.sections != original.sections else None
+        context = (f"Taking {outgoing} out would leave {schedule.credits:g} credits."
+                   if replacing_in_plan else
+                   f"{outgoing} is already out of this plan, which has {schedule.credits:g} credits."
+                   if outgoing else f"Your saved plan has {schedule.credits:g} credits.")
+        completed = set(inputs.profile.completed_courses)
+        before = requirement_assignment(source.requirements, completed,
+                                        [s.course_id for s in original.sections if s.credits])
+        kept = [s.course_id for s in schedule.sections if s.credits]
+        without = requirement_assignment(source.requirements, completed, kept)
+        affected = {index for index, _ in before.keys() - without.keys()}
+        citations = {source.requirements[index].source.id: source.requirements[index].source for index in sorted(affected)}
         if not options:
             if needs_change:
                 return Message(message="I found no open sections matching that subject that I could verify against your course history and availability.")
-            return Message(message="I found no open sections I could verify within your course history, availability, timetable, and credit limit.")
+            category = "CS " if cs_only else "humanities " if humanities else ""
+            cap = suggestion_credit_cap(inputs.profile)
+            spare = max(0, cap - schedule.credits)
+            lines = [f"{context} There {'is' if spare == 1 else 'are'} {spare:g} "
+                     f"credit{'' if spare == 1 else 's'} available under your {cap:g}-credit cap. "
+                     f"I couldn't verify an open {category}section that fits."]
+            if citations:
+                lines.append("Deferring it would leave a slot in " + ", ".join(
+                    item.title for item in citations.values()
+                ) + " outstanding.")
+            if cs_only:
+                watchlist = cs_watchlist(workflow, inputs, source, schedule, replacing=outgoing)
+                if watchlist:
+                    lines.append("These are worth checking in Vergil:")
+                    for section, reason in watchlist:
+                        lines.append(f"• {section.course_id} · {section.title} ({section.credits:g} credits) — {reason}.")
+                        citations[section.source.id] = section.source
+                if not outgoing:
+                    lines.append("If you’re open to a swap, name a course you could defer and I’ll check CS options against the rest of your schedule.")
+            return Message(message="\n".join(lines) + coverage, citations=list(citations.values()))
 
         leads = [sections[0] for sections in options]
         # Teacher enrichment checks the course and instructor identity in stored reviews.
@@ -1262,26 +1312,38 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     cards = [suggestion_card(sections, [*source.reviews, *reviews]) for sections in options]
             except (TimeoutError, httpx.HTTPError):
                 pass
-        calendar_checked = bool(inputs.google_calendar_ids and not calendar_unavailable)
-        coverage = (" Google Calendar availability could not be verified." if calendar_unavailable else
-                    " I checked your connected Google Calendar." if calendar_checked else "")
         if needs_change:
-            message = ("These Columbia sections match your course history and availability. "
-                       "They would require a change to your current timetable or credit load.")
-        elif using_saved:
-            checks = "your current classes and connected calendar" if calendar_checked else (
-                "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
-            )
-            message = f"These open sections fit around {checks}."
-            if calendar_checked:
-                coverage = ""
-        else:
+            for card in cards:
+                card.fit_reason = addition_reason(card.sections[0], inputs, source, empty)
+            return Message(message=("These Columbia sections match your course history and availability. "
+                                    "They would require a change to your current timetable or credit load." + coverage),
+                           course_suggestions=cards, can_propose_addition=False)
+
+        checks = "your current classes and connected calendar" if calendar_checked else (
+            "your current classes and saved availability" if inputs.busy_blocks else "your current classes"
+        )
+        for card in cards:
+            section = card.sections[0]
+            total = schedule.credits + sum(s.credits for s in card.sections)
+            after = requirement_assignment(source.requirements, completed, [*kept, section.course_id])
+            lost = {index for index, _ in before.keys() - after.keys()} & affected
+            degree_note = " Still outstanding: " + ", ".join(
+                source.requirements[index].source.title for index in sorted(lost)
+            ) + "." if lost else ""
+            card.fit_reason = (f"{total:g} credits with this option. "
+                               + addition_reason(section, inputs, source, schedule) + degree_note)
+        label = "CS " if cs_only else "humanities " if humanities else ""
+        if replacing_in_plan:
+            checks = checks.replace("your current classes", "the other classes in your plan")
+        first = cards[0].sections[0]
+        if not using_saved:
             message = ("These open Columbia sections fit your current draft." if schedule.sections else
                        "These open Columbia sections fit your saved course history and time preferences.")
-        for card in cards:
-            card.fit_reason = addition_reason(card.sections[0], inputs, source, schedule)
-        return Message(message=f"{message}{coverage} Each is a separate option.",
-                       course_suggestions=cards, can_propose_addition=using_saved and not needs_change)
+            return Message(message=message + coverage, course_suggestions=cards, can_propose_addition=False)
+        return Message(message=f"{context} I'd start with {first.course_id} · {first.title}. "
+                               f"These published {label}sections fit around {checks}.{coverage}",
+                       course_suggestions=cards, citations=list(citations.values()),
+                       replacement_course=replacing_in_plan)
 
     async def professor_reviews(message, plan, conversation, *, catalog=None, include_reviews=True):
         recommendation = plan.recommended if plan else None
@@ -1460,8 +1522,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         new_schedule = bool(inputs is None and NEW_PLAN.search(query.casefold()))
         course_instructor_question = COURSE_INSTRUCTOR_OPINION.search(query) if inputs is None else None
         discovery_topic = course_discovery_topic(query) if inputs is None else ""
-        suggesting_courses = bool(inputs is None and not course_instructor_question
-                                  and not FRESH_PLAN.search(query) and (discovery_topic or COURSE_SUGGESTIONS.search(query)))
+        replacement_language = REPLACEMENT_ADVICE.search(query)
+        suggesting_courses = bool(inputs is None and not course_instructor_question and not FRESH_PLAN.search(query)
+                                  and (discovery_topic or COURSE_SUGGESTIONS.search(query)
+                                       or replacement_language and REPLACEMENT_QUESTION.search(query)))
+        replacing_for_advice = bool(suggesting_courses and replacement_language)
+        browsing_business = bool(inputs is None and BUSINESS_COURSE_BROWSE.search(query)
+                                 and not course_codes(query) and not replacing_for_advice)
         if suggesting_courses:
             new_schedule = False
         professor_only = professor and not query
@@ -1503,7 +1570,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         )
         read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
                        or registration_requested or academic_question or teaching_question or suggesting_courses
-                       or availability or library_lookup or connection_question or follow_up_question or policy_lookup or comparing_workload)
+                       or availability or library_lookup or connection_question or follow_up_question or policy_lookup or comparing_workload
+                       or browsing_business)
         dropping = bool(inputs is None and not read_action and not new_schedule and DROP_ACTION.search(query)
                         and not re.search(r"\b(?:don't|do not|should i|should we|if i)\b|\bfrom (?:my |the )?calendar\b", query, re.I))
         swap = None
@@ -1603,9 +1671,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 outcome = policy_response(policy_lookup)
         elif library_lookup and not (drafting_requested or export_requested) and intent and intent.action != "unsupported":
             outcome = await library_hours_answer(query, today=local_date)
+        elif browsing_business and not drafting_requested and intent and intent.action != "unsupported":
+            active = selected_plan_for(user)
+            saved = await read_profile(user) if active is None else None
+            profile = active.inputs if active else saved.to_plan_input() if saved else None
+            with span("agent", "Academic Research Agent"):
+                outcome = research.business_courses(profile, active.selected if active else None,
+                                                    active.snapshot if active else snapshot, requested)
         elif suggesting_courses and not drafting_requested and intent and intent.action != "unsupported":
             with span("agent", "Course Assistant") as details:
-                outcome = await suggest_courses(user, query, discovery_topic)
+                outcome = await suggest_courses(user, query, discovery_topic, replacement=replacing_for_advice)
                 details["summary"] = outcome.message
         elif connection_question:
             if re.search(r"\bgmail\b", query, re.I):
@@ -1863,10 +1938,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                             if saved is None:
                                 outcome = Message(message="You don’t have a saved schedule yet. Generate one and select it to make it your current schedule.")
                             else:
-                                schedule = saved.plan.recommended.candidate
-                                courses = "\n".join(f"• {s.course_id} · {s.title}" for s in schedule.sections if s.credits)
-                                outcome = Message(message=f"Your saved plan totals {schedule.credits:g} credits.\n{courses}",
-                                                  show_saved_schedule=True)
+                                outcome = assistant.saved_schedule(saved)
                         elif teaching_question or instructor_opinion:
                             target_term = requested_term(query)
                             term_matches = not target_term or course_snapshot.term == target_term

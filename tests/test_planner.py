@@ -327,6 +327,8 @@ class Api(unittest.TestCase):
             saved = ask("whats my schedule")["result"]
             self.assertTrue(saved["show_saved_schedule"])
             self.assertIn("COMS W3261", saved["message"])
+            self.assertIn("Spring 2027", saved["message"])
+            self.assertIn("New York time", saved["message"])
             instructor = ask("Who teaches COMS W3261?")["result"]["message"]
             self.assertIn("COMS W3261", instructor)
             self.assertNotIn("COMS W3203", instructor)
@@ -426,6 +428,78 @@ class Api(unittest.TestCase):
         self.assertIn("heavy", card["review_summary"])
         self.assertIn("culpa.info", card["review_source"]["url"])
         self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], schedule.id)
+
+    def test_course_chat_answers_the_business_browse_and_cs_replacement_questions(self):
+        from planner.storage import PlanRecord
+
+        fixture, inputs = demo_snapshot(), request()
+        workflow = PlanningWorkflow()
+        result = workflow.run(inputs, fixture)
+        base, ui, *rest = result.recommended.candidate.sections
+        advanced = base.model_copy(update={"course_id": "COMS W3157", "title": "Advanced Programming", "credits": 4})
+        ui = ui.model_copy(update={"course_id": "COMS W4170", "title": "User Interface Design"})
+        ai = advanced.model_copy(update={"id": "ai", "course_id": "COMS W4701", "title": "Artificial Intelligence", "credits": 3})
+        business = ai.model_copy(update={
+            "id": "business", "course_id": "BUSI UN3021", "title": "Marketing Management",
+            "source": Citation(id="test-business-section", kind="section", title="Marketing Management",
+                               url="https://courses.business.columbia.edu/B3021"),
+        })
+        core = fixture.requirements[0].model_copy(update={
+            "courses": ["COMS W3157"], "count": 1,
+            "source": Citation(id="test-cs-core", kind="requirement", title="Computer Science Core"),
+        })
+        inputs.profile.max_credits = 13
+        inputs.profile.preferred_courses = [business.course_id]
+        schedule = Candidate(id="selected-with-ap", sections=[advanced, ui, *rest], credits=13)
+        snapshot = fixture.model_copy(update={"sections": [*schedule.sections, ai, business], "requirements": [core]})
+        result = result.model_copy(update={"recommended": workflow.evaluation.score(
+            schedule, workflow.teacher.enrich([schedule], snapshot)[schedule.id], inputs, snapshot,
+        )})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, result.plan_id,
+                            PlanRecord(result=result, inputs=inputs, snapshot=snapshot, selected=result))
+        client = TestClient(app)
+
+        def ask(message):
+            response = client.post("/v1/chat/messages", json={"message": message, "client_message_id": str(uuid4())})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["result"]
+
+        with patch("planner.chat.Runner.run", new_callable=AsyncMock) as model:
+            catalog = ask("what are some classes in the business school")
+            self.assertIn("Marketing Management", catalog["message"])
+            self.assertIn("your User Interface Design", catalog["message"])
+            self.assertIn("overlap COMS W3157", catalog["message"])
+            self.assertIn("senior standing", catalog["message"])
+            self.assertTrue(any("cross-registration" in (source["url"] or "") for source in catalog["citations"]))
+            addition = ask("what other cs class do you recommend")
+            self.assertEqual(addition["course_suggestions"], [])
+            self.assertIn("13-credit cap", addition["message"])
+            self.assertIn("would bring your plan to 16 credits", addition["message"])
+            self.assertIn("COMS W4701", addition["message"])
+            for query in (
+                "i want to remove advanced programming, what class you recommedn replacing it with",
+                "instead of advanced programming what classes could i take?",
+                "instead of advanced programming what cs classes could i take?",
+                "what can I take instead of advanced programming?",
+            ):
+                with self.subTest(query=query):
+                    answer = ask(query)
+                    self.assertEqual(answer["type"], "message", answer)
+                    self.assertEqual(answer["replacement_course"], "COMS W3157")
+                    self.assertIn("leave 9 credits", answer["message"])
+                    self.assertEqual([card["sections"][0]["course_id"] for card in answer["course_suggestions"]],
+                                     ["COMS W4701"])
+                    self.assertIn("12 credits with this option", answer["course_suggestions"][0]["fit_reason"])
+                    self.assertIn("Computer Science Core", answer["course_suggestions"][0]["fit_reason"])
+            proposal = ask("Replace COMS W3157 with COMS W4701")
+            self.assertEqual(proposal["type"], "schedule_result", proposal)
+            self.assertEqual({s["id"] for s in proposal["recommended"]["candidate"]["sections"]},
+                             {ai.id, ui.id, *(s.id for s in rest)})
+            self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], schedule.id)
+            model.assert_not_awaited()
 
     def test_who_is_teaching_by_title_uses_the_selected_section_and_culpa(self):
         from planner.storage import PlanRecord
