@@ -9,7 +9,7 @@ from planner.chat import ChatRouter
 from planner.fixture import demo_snapshot
 from planner.major_registry import APPLIED_MATH_MS, mentioned_major, resolve_major
 from planner.programs import applied_math_ms_rules
-from planner.schema import Candidate, ProfileSettings
+from planner.schema import Candidate, Citation, ProfileSettings, Requirement
 from planner.workflow import PlanningWorkflow
 
 
@@ -94,11 +94,45 @@ class GraduatePlanning(unittest.TestCase):
         ])
         snapshot = base.model_copy(update={"major": "SEAS-CS-BS", "demo": False, "sections": courses,
                                           "requirements": [], "reviews": []})
-        inputs = self.profile(major="CS", degree_level="undergraduate", minor="Psychology", max_credits=15).to_plan_input()
+        inputs = self.profile(major="CS", degree_level="undergraduate", minor="Psychology", max_credits=15, year=3).to_plan_input()
         result = PlanningWorkflow().run(inputs, snapshot)
         self.assertEqual(result.type, "schedule_result", result)
         self.assertIn("PSYC UN2235", {s.course_id for s in result.recommended.candidate.sections})
         self.assertIn("Confirm minor credit", result.interest_fit_notes[0])
+
+        sophomore = inputs.model_copy(update={"profile": inputs.profile.model_copy(update={"year": 2})})
+        result = PlanningWorkflow().run(sophomore, snapshot)
+        self.assertEqual(result.interest_fit_notes, [])
+
+        requirement = Requirement(
+            source=Citation(id="seas-core-arts", title="Required humanities", kind="requirement"),
+            courses=["AHIS UN2405"], count=1,
+        )
+        result = PlanningWorkflow().run(inputs, snapshot.model_copy(update={"requirements": [requirement]}))
+        codes = {s.course_id for s in result.recommended.candidate.sections}
+        self.assertIn("AHIS UN2405", codes)
+        self.assertNotIn("PSYC UN2235", codes)
+
+    def test_applied_math_uses_technical_options_when_few_direct_courses_fit(self):
+        base = demo_snapshot()
+        offerings = self.offerings(base, [
+            ("MATH GU4155", "Probability Theory", 3), ("COMS W4771", "Machine Learning", 3),
+            ("IEOR E4106", "Stochastic Models", 3), ("STAT GU4204", "Statistical Inference", 3),
+            ("CIEN E4135", "Engineering Mechanics", 3), ("AHIS UN2405", "Twentieth Century Art", 3),
+            ("COMS W4460", "Technology Entrepreneurship", 3),
+        ])
+        snapshot = base.model_copy(update={"major": "SEAS-APMA-BS", "demo": False, "sections": offerings,
+                                          "requirements": [], "reviews": []})
+        profile = self.profile(degree_level="undergraduate", year=3, minor="Math",
+                               interests=["machine learning"], preferred_workload="challenging")
+        result = PlanningWorkflow().run(profile.to_plan_input(), snapshot)
+        self.assertEqual(result.type, "schedule_result", result)
+        codes = {s.course_id for s in result.recommended.candidate.sections}
+        self.assertEqual(len(codes), 6)
+        self.assertIn("MATH GU4155", codes)
+        self.assertIn("COMS W4771", codes)
+        self.assertTrue(any("technical elective options" in note for note in result.interest_fit_notes))
+        self.assertFalse(any("your Math minor" in note for note in result.interest_fit_notes))
 
 
 class ChatHistory(unittest.TestCase):

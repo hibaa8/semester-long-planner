@@ -27,10 +27,15 @@ class InstructorLookup(unittest.TestCase):
              "Instructor1Name": "ANOTHER, PROFESSOR", "CourseTitle": "Artificial Intelligence"},
         ]
 
-    def ask(self, message):
-        reply = self.client.post("/v1/chat/messages", json={"message": message, "client_message_id": str(uuid4())})
+    def send(self, message, conversation_id=None):
+        reply = self.client.post("/v1/chat/messages", json={
+            "message": message, "client_message_id": str(uuid4()), "conversation_id": conversation_id,
+        })
         self.assertEqual(reply.status_code, 200, reply.text)
-        return reply.json()["result"]
+        return reply.json()
+
+    def ask(self, message):
+        return self.send(message)["result"]
 
     def review(self, id_, course, person):
         return {"review_id": id_, "course_header": course, "professor_header": person,
@@ -102,3 +107,33 @@ class InstructorLookup(unittest.TestCase):
             instructor_lookup("How are the reviews for Artificial Intelligence taught by Prof. Tony Dear in Spring 2027?"),
             ("Tony Dear", "Artificial Intelligence", False),
         )
+
+    def test_review_followup_reuses_the_previous_instructor_in_the_same_chat(self):
+        rows = AsyncMock(return_value=(self.directory, "stored", None))
+        with patch("planner.api.directory_rows", new=rows), patch(
+            "planner.sources.public_evidence_get", side_effect=self.culpa
+        ):
+            start = self.send("What courses does Tony Dear teach in Spring 2027?")
+            chat_id = start["conversation_id"]
+            followup = "what are his reviews like for ARTIFICIAL INTELLIGENCE"
+            result = self.send(followup, chat_id)["result"]
+            self.assertIn("Tony B Dear is listed for Spring 2027 in COMS W4701", result["message"])
+            self.assertIn("culpa-review:100", {item["id"] for item in result["citations"]})
+            self.assertNotIn("culpa-review:100", {item["id"] for item in self.ask(followup)["citations"]})
+
+            named = self.ask("What are Tony Dear’s AI reviews like?")
+            self.assertIn("culpa-review:100", {item["id"] for item in named["citations"]})
+
+    def test_followup_recovers_an_instructor_from_a_legacy_chat(self):
+        with patch("planner.api.directory_rows", new=AsyncMock(return_value=(self.directory, "stored", None))), patch(
+            "planner.sources.public_evidence_get", side_effect=self.culpa
+        ):
+            chat_id = self.send("What courses does Tony Dear teach?")["conversation_id"]
+            from uuid import UUID
+            # Existing production chats lack the new saved instructor fields.
+            user = self.app.dependency_overrides[identity]()
+            state = self.app.state.store.get("conversations", user, UUID(chat_id))
+            state.review_instructor = state.review_term = None
+            self.app.state.store.put("conversations", user, UUID(chat_id), state)
+            result = self.send("what are his reviews like for ARTIFICIAL INTELLIGENCE", chat_id)["result"]
+            self.assertIn("culpa-review:100", {item["id"] for item in result["citations"]})

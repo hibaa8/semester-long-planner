@@ -133,13 +133,26 @@ COURSES_BY_INSTRUCTOR = re.compile(
 )
 
 
-def instructor_lookup(message):
+INSTRUCTOR_REVIEW_FOLLOWUP = re.compile(
+    r"\b(?:his|her|their)\s+(?:reviews?|ratings?)\b(?:\s+like)?\s+(?:for|of|on)\s+(?P<course>[^?!;]{2,100})[?!]*$", re.I
+)
+POSSESSIVE_INSTRUCTOR_REVIEW = re.compile(
+    rf"^\s*(?:(?:what (?:are|were)|how (?:are|were)|tell me about)\s+)"
+    rf"(?:prof(?:essor)?\.?\s+)?(?P<name>{_INSTRUCTOR_NAME})['’]s\s+(?P<course>[^?!;]{{2,100}}?)"
+    rf"\s+(?:reviews?|ratings?)(?:\s+like)?[.?!]*$", re.I,
+)
+
+
+def instructor_lookup(message, prior_instructor=None):
     text = re.sub(rf"\s+in\s+{TERM.pattern}\s*[.?!]*$", "", message.strip(), flags=re.I)
-    if pair := COURSE_WITH_INSTRUCTOR.search(text):
-        return pair["name"].rstrip("."), pair["course"].strip(), False
+    if pair := COURSE_WITH_INSTRUCTOR.search(text) or POSSESSIVE_INSTRUCTOR_REVIEW.search(text):
+        return pair["name"].rstrip("."), pair["course"].strip(" ."), False
     if teacher := COURSES_BY_INSTRUCTOR.search(text):
         return teacher["name"], None, True
+    if prior_instructor and (followup := INSTRUCTOR_REVIEW_FOLLOWUP.search(text)):
+        return prior_instructor, followup["course"].strip(" ."), False
     return None
+
 
 CS_ADDITION = re.compile(r"\badd\s+(?:one|another|a)\s+(?:cs|computer science)\s+(?:class|course)\b", re.I)
 CS_REPLACEMENT = re.compile(

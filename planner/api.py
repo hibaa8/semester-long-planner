@@ -1627,7 +1627,17 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         updates = {}
         drop_courses = []
         locked = None
-        instructor_query = instructor_lookup(body.message) if inputs is None else None
+        instructor_query = instructor_lookup(body.message, conversation.review_instructor) if inputs is None else None
+        review_term = conversation.review_term
+        if inputs is None and instructor_query is None and body.conversation_id:
+            # Threads written before instructor context was saved can still resume the preceding lookup.
+            if instructor_lookup(body.message, "previous instructor"):
+                turns = store.chat_turns(user, conversation_id)
+                if turns and (previous_lookup := instructor_lookup(turns[-1][0].message)):
+                    preceding = turns[-1][0].message
+                    instructor_query = instructor_lookup(body.message, previous_lookup[0])
+                    review_term = requested_term(preceding)
+
         named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None and not instructor_query else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
         if professor and (course_codes(professor) or professor.split()[0].casefold() in {
@@ -1794,8 +1804,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if instructor_query and intent and intent.action != "unsupported":
             saved = await read_profile(user)
             review_source = recent.snapshot if recent else snapshot
-            term = requested_term(body.message) or (saved.term if saved else review_source.term)
+            explicit_instructor = instructor_lookup(body.message)
+            term = (requested_term(body.message) or (review_term if not explicit_instructor else None)
+                    or (saved.term if saved else review_source.term))
             outcome = await instructor_course_answer(instructor_query, review_source, term)
+            conversation.review_instructor, conversation.review_term = instructor_query[0], term
             conversation.awaiting_review_course = False
         elif policy_lookup and intent and intent.action != "unsupported":
             saved = await read_profile(user) if not policy_lookup.schools or not policy_lookup.term else None
