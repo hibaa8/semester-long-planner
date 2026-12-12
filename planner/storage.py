@@ -46,6 +46,8 @@ class Conversation(StrictModel):
     plan_id: UUID | None = None
     prior_plan_ids: list[UUID] = Field(default_factory=list, max_length=4)
     review_course: str | None = None
+    review_instructor: str | None = None
+    review_term: str | None = None
     awaiting_review_course: bool = False
     last_drop: EmailContext | None = None
     last_course: str | None = None

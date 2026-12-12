@@ -124,6 +124,27 @@ def applied_mathematics_rules():
 
 
 
+
+# The Applied Mathematics BS Bulletin allows 3000+ science, math, and
+# engineering electives, subject to adviser approval and its entrepreneurship exclusion.
+APMA_TECHNICAL_SUBJECTS = frozenset(
+    "APMA APPH ASTR BCHM BIOL BMEN CBMF CHEM CHEN CIEN COMS CSEE CSOR EAEE EESC EECS ELEN ENGI ENME IEOR MATH MECE MSAE PHYS STAT".split()
+)
+
+
+def applied_math_bs_technical(section):
+    subject, _, number = section.course_id.partition(" ")
+    return (subject in APMA_TECHNICAL_SUBJECTS and number[-4:].isdigit()
+            and 3000 <= int(number[-4:]) < 5000 and section.credits > 0
+            and not re.search(r"entrepreneur|internship|fieldwork", section.title, re.I))
+
+
+def applied_math_bs_technical_codes(major, sections):
+    if major != APMA_CODE:
+        return set()
+    return {section.course_id for section in sections if applied_math_bs_technical(section)}
+
+
 # Named electives in the Columbia Engineering Applied Mathematics MS Bulletin.
 # Other departmental electives need individual confirmation.
 APPLIED_MATH_MS_ELECTIVES = frozenset("""
@@ -362,6 +383,14 @@ def major_sequence_courses(profile, rules, term):
     if major.endswith(("-CS-BS", "-CS-BA")):
         courses = set().union(*(courses for start, courses in SEAS_CS_SEQUENCE.items() if start <= year))
         return courses if major == "SEAS-CS-BS" else courses - {"ENGI E1006", "MATH UN1101", "MATH UN1102"}
+    if major == APMA_CODE:
+        due = {"APMA E2000", "MATH UN2030"}
+        if year >= 3:
+            due.update(("APMA E3101", "APMA E4204", "APMA E4300", "APMA E3102", "APMA E4101", "IEOR E3658"))
+        if year >= 4:
+            due.update(("MATH GU4061", "APMA E4903", "APMA E3900", "IEOR E3106"))
+        return {course for rule in rules if rule.source.id.startswith("seas-apma-") and due.intersection(rule.courses)
+                for course in rule.courses}
     if major == "SEAS-MECE-BS":
         semester = min(8, 2 * year - int(bool(term and term.endswith("-fall"))))
         return {course for courses in MECE_SEQUENCE[:semester] for course in courses}

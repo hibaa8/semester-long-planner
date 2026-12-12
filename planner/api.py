@@ -33,7 +33,7 @@ from .assistant_research import AcademicResearchAgent, contextual_guidance, publ
 from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
                    COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_COURSE_QUESTION, CS_REPLACEMENT,
                    DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN, INSTRUCTOR_OPINION,
-                   INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
+                   INSTRUCTOR_QUESTION, INSTRUCTOR_REVIEW_FOLLOWUP, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION, REPLACEMENT_ADVICE, REPLACEMENT_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, course_discovery_topic,
@@ -1627,7 +1627,19 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         updates = {}
         drop_courses = []
         locked = None
-        instructor_query = instructor_lookup(body.message) if inputs is None else None
+        instructor_query = instructor_lookup(body.message, conversation.review_instructor) if inputs is None else None
+        review_term = conversation.review_term
+        if inputs is None and instructor_query is None and body.conversation_id:
+            # Older threads may already contain an unanswered instructor follow-up.
+            if INSTRUCTOR_REVIEW_FOLLOWUP.search(body.message):
+                for preceding, _ in reversed(store.chat_turns(user, conversation_id)):
+                    if previous_lookup := instructor_lookup(preceding.message):
+                        instructor_query = instructor_lookup(body.message, previous_lookup[0])
+                        review_term = requested_term(preceding.message)
+                        break
+                    if not INSTRUCTOR_REVIEW_FOLLOWUP.search(preceding.message):
+                        break
+
         named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None and not instructor_query else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
         if professor and (course_codes(professor) or professor.split()[0].casefold() in {
@@ -1794,8 +1806,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         if instructor_query and intent and intent.action != "unsupported":
             saved = await read_profile(user)
             review_source = recent.snapshot if recent else snapshot
-            term = requested_term(body.message) or (saved.term if saved else review_source.term)
+            explicit_instructor = instructor_lookup(body.message)
+            term = (requested_term(body.message) or (review_term if not explicit_instructor else None)
+                    or (saved.term if saved else review_source.term))
             outcome = await instructor_course_answer(instructor_query, review_source, term)
+            conversation.review_instructor, conversation.review_term = instructor_query[0], term
             conversation.awaiting_review_course = False
         elif policy_lookup and intent and intent.action != "unsupported":
             saved = await read_profile(user) if not policy_lookup.schools or not policy_lookup.term else None
