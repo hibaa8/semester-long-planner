@@ -27,7 +27,7 @@ from .calendar import (CalendarUnavailable, GoogleCalendar, GoogleOAuth, add_sch
                        availability_message, availability_request, inspect_schedule_events,
                        remove_schedule_events, schedule_event_part, schedule_event_preview, section_events)
 from .catalog import CatalogDatabase, TERM_PATTERN, filter_rows, section_payload
-from .directory import directory_rows
+from .directory import bulletin_index, directory_rows, registrar_term
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import AcademicResearchAgent, contextual_guidance, public_question, search_public
 from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
@@ -37,14 +37,14 @@ from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, CO
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION, REPLACEMENT_ADVICE, REPLACEMENT_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, course_discovery_topic,
-                   local_schedule_changes, mentioned_courses,
+                   instructor_lookup, local_schedule_changes, mentioned_courses,
                    requested_term)
 from .course_load import count_courses
 from .course_suggestions import addition_reason, cs_watchlist, fitting_sections, suggestion_card, suggestion_credit_cap
 from .preference_evidence import same_instructor
 from .comparison import ONE_SHOT_PROMPT, ONE_SHOT_VERSION, community_evidence, generate_one_shot, judge_schedules
 from .fixture import demo_snapshot
-from .guardrails import blocked_request, CHAT_REFUSAL
+from .guardrails import blocked_request, CHAT_REFUSAL, public_evidence_get
 from .library_hours import library_hours_answer, library_hours_question
 from .mail import GmailSendRejected, draft_email, drop_email_example, prepare_draft, send_approved
 from .policy_retrieval import SCHOOLS, policy_query, policy_response, schools_in
@@ -56,7 +56,8 @@ from .schema import (
 )
 from .registration import POLICY_RECORDS, REGISTRATION, registration_answer
 from .review_summary import summarize_reviews
-from .sources import LivePlanner, SourceUnavailable, TERM_DATES, course_code, fetch_reviews, normalized_name
+from .sources import (LivePlanner, SourceUnavailable, TERM_DATES, bulletin_sections, course_code,
+                      fetch_instructor_history, fetch_reviews, normalized_name, review_course_matches)
 from .storage import Conversation, PlanRecord, PostgresStore, SQLiteStore
 from .transcripts import MAX_TRANSCRIPT_BYTES, TranscriptError, TranscriptTimeout, import_transcript, parse_course_rows
 from .tracing import RunTrace, active_trace, span, write_trace
@@ -1437,6 +1438,113 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 lines[-1] += "\nNo matched reviews are available for this course and instructor."
         return Message(message="\n\n".join(lines), citations=list(citations.values()))
 
+    async def instructor_course_answer(lookup, source, term):
+        name, course_query, teaching_only = lookup
+        listed = {}
+
+        def add(code, title, instructor, citation):
+            if same_instructor(name, instructor):
+                listed.setdefault(code, (" ".join(title.split()), instructor, citation))
+
+        with span("agent", "Teacher Agent · course and instructor lookup") as details:
+            for section in source.sections if source.term == term else ():
+                if section.credits:
+                    add(section.course_id, section.title, section.instructor, section.source)
+            reviews, culpa_available = {}, False
+            if use_live or not source.demo:
+                async with httpx.AsyncClient(timeout=4) as client:
+                    try:
+                        async with asyncio.timeout(6):
+                            rows, _, _ = await directory_rows(client, term, stored=stored_rows)
+                            for row in rows:
+                                if not any(same_instructor(row.get(f"Instructor{i}Name"), name) for i in range(1, 5)):
+                                    continue
+                                try:
+                                    fields = section_payload(row)
+                                except ValueError:
+                                    continue
+                                code, call = fields[1], fields[5]
+                                if not course_code(code):
+                                    continue
+                                instructor = next(value for value in fields[19] if same_instructor(value, name))
+                                title = fields[2]
+                                if sections := bulletin_index().get(code):
+                                    title = sections[3] if len(sections) > 3 else title
+                                add(code, title, instructor, Citation(
+                                    id=f"directory:{term}:{call}", kind="section", title=f"{code} section {fields[6][-3:]} · Columbia Directory",
+                                    url=f"https://vergil.columbia.edu/vergil/class/{registrar_term(term)}/{call}"))
+
+                            # The Directory feed can be unavailable. Try the published Bulletin page
+                            # for an exact matching course, using only a URL from the pinned catalog.
+                            if course_query and term in TERM_DATES and not any(
+                                review_course_matches(course_query, code, title)
+                                for code, (title, _, _) in listed.items()
+                            ):
+                                urls = list(dict.fromkeys(
+                                    entry[0] for code, entry in bulletin_index().items()
+                                    if review_course_matches(course_query, code, entry[3] if len(entry) > 3 else "")
+                                ))[:3]
+
+                                async def from_bulletin(url):
+                                    response = await public_evidence_get(client, url)
+                                    response.raise_for_status()
+                                    return list(bulletin_sections(response.text, url, term))
+
+                                pages = await asyncio.gather(*(from_bulletin(url) for url in urls), return_exceptions=True)
+                                for page in pages:
+                                    if isinstance(page, list):
+                                        for section in page:
+                                            add(section.course_id, section.title, section.instructor, section.source)
+                    except (TimeoutError, httpx.HTTPError, ValueError, psycopg2.Error):
+                        pass
+                    # Only look up a name that the app can verify is a published Columbia instructor.
+                    known_instructor = next((item[1] for item in listed.values()), None) or next(
+                        (s.instructor for s in source.sections if same_instructor(s.instructor, name)), None
+                    )
+                    if known_instructor:
+                        try:
+                            async with asyncio.timeout(6):
+                                matched_codes = [code for code, (title, _, _) in listed.items()
+                                                 if course_query and review_course_matches(course_query, code, title)]
+                                reviews = await fetch_instructor_history(
+                                    client, known_instructor, matched_codes[0] if len(matched_codes) == 1 else course_query
+                                )
+                                culpa_available = True
+                        except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+                            pass
+            verified_name = next((item[1] for item in listed.values()), None)
+            if not verified_name and not reviews:
+                return Message(message=f"I couldn’t verify a published Columbia listing for {name}. "
+                                       "Try a course code or a term when they taught the class.")
+            display = " ".join(word.title() for word in normalized_name(verified_name or name).split())
+            year, season = term.split("-", 1)
+            label = f"{season.title()} {year}"
+            current = {code: item for code, item in listed.items()
+                       if not course_query or review_course_matches(course_query, code, item[0])}
+            citations = {entry[2].id: entry[2] for entry in current.values()}
+            lines = []
+            if current:
+                lines.append(f"{display} is listed for {label} in " +
+                             ", ".join(f"{code} ({entry[0]})" for code, entry in sorted(current.items())) + ".")
+            elif course_query:
+                lines.append(f"I couldn’t verify that {display} is listed for {course_query} in {label}.")
+            else:
+                lines.append(f"I couldn’t verify a {label} course listing for {display}.")
+            if teaching_only and reviews:
+                lines.append("Recent CULPA reviews for this instructor also cover " +
+                             ", ".join(f"{code} ({title})" for code, (title, _) in sorted(reviews.items())) + ".")
+            elif reviews:
+                lines.append("**CULPA reviews from past offerings**")
+                for code, (title, items) in sorted(reviews.items()):
+                    lines.append(f"**{code} · {title}**\n" + summarize_reviews(items[:4]))
+            elif not teaching_only:
+                lines.append("CULPA returned no verified reviews for this course and instructor." if culpa_available else
+                             "I couldn’t verify CULPA reviews for that pair right now.")
+            for _, items in reviews.values():
+                citations.update((review.source.id, review.source) for review in items[:1])
+            details["summary"] = f"Matched {len(current)} catalog courses and {len(reviews)} CULPA course pairs."
+            return Message(message="\n\n".join(lines), citations=list(citations.values())[:12])
+
     async def named_professor_reviews(name, source, current):
         with span("agent", "Teacher Agent · named professor") as details:
             sections = [s for s in source.sections if s.instructor and s.credits]
@@ -1519,7 +1627,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         updates = {}
         drop_courses = []
         locked = None
-        named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None else None
+        instructor_query = instructor_lookup(body.message) if inputs is None else None
+        named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None and not instructor_query else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
         if professor and (course_codes(professor) or professor.split()[0].casefold() in {
             "this", "that", "my", "the", "a", "an", "all", "each", "every",
@@ -1591,7 +1700,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         academic_question = enrollment_question or re.search(
             r"^\s*(?:what (?:is|are|does)|who teaches|am i eligible|can i take|how (?:hard|difficult|demanding))\b", query, re.I,
         )
-        read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only
+        read_action = (viewing_saved or reviewing_professor or export_requested or drafting_requested or professor_only or instructor_query
                        or registration_requested or academic_question or teaching_question or suggesting_courses
                        or availability or library_lookup or connection_question or follow_up_question or policy_lookup or comparing_workload
                        or browsing_business)
@@ -1682,7 +1791,13 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         revision = bool(current_recommendation and intent and intent.action in {"planning", "revise"}
                         and (updates or another or diversify) and requested in (None, recent.inputs.term)
                         and not new_schedule)
-        if policy_lookup and intent and intent.action != "unsupported":
+        if instructor_query and intent and intent.action != "unsupported":
+            saved = await read_profile(user)
+            review_source = recent.snapshot if recent else snapshot
+            term = requested_term(body.message) or (saved.term if saved else review_source.term)
+            outcome = await instructor_course_answer(instructor_query, review_source, term)
+            conversation.awaiting_review_course = False
+        elif policy_lookup and intent and intent.action != "unsupported":
             saved = await read_profile(user) if not policy_lookup.schools or not policy_lookup.term else None
             profile = recent.inputs if recent else conversation.profile
             schools = policy_lookup.schools or (schools_in(saved.school) if saved else ())

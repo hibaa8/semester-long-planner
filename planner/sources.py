@@ -17,7 +17,7 @@ from .coursework import catalog_expectations
 from .directory import bulletin_index_fingerprint, directory_rows, merge_directory
 from .guardrails import public_evidence_get
 from .major_registry import APPLIED_MATH_MS, MAJORS
-from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest_program, normalized_name, same_instructor, supports_style
+from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest_program, normalized_name, phrase, same_instructor, supports_style
 from .programs import (
     APMA_CODE, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS,
     CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
@@ -624,6 +624,94 @@ def plan_review_sections(candidates, focus=None):
     ))
 
 
+
+def review_course_matches(query, code, title):
+    wanted = phrase(query)
+    if wanted in {"ai", "a i"}:
+        wanted = "artificial intelligence"
+    if wanted == phrase(title):
+        return True
+    if not code:
+        return False
+    subject, _, number = code.partition(" ")
+    return wanted == phrase(f"{subject} {number[-4:]}") or wanted.replace(" ", "") == phrase(code).replace(" ", "")
+
+
+async def culpa_json(client, path, params=None):
+    with span("tool", "Fetch CULPA evidence", endpoint=path) as details:
+        response = await public_evidence_get(client, f"{CULPA}/api/{path}", params=params)
+        details["http_status"] = response.status_code
+        response.raise_for_status()
+        return response.json()
+
+
+def culpa_review(row, code, section_id):
+    review_id = row["review_id"]
+    course_id = row["course_header"]["course_id"]
+    rating = row.get("rating")
+    content = " ".join(str(row.get("content") or "").split())
+    workload = " ".join(str(row.get("workload") or "").split())
+    reported_load = workload_rating(workload, dedicated=True)
+    person = row["professor_header"]
+    name = f"{person['first_name']} {person['last_name']}"
+    source = Citation(id=f"culpa-review:{review_id}", kind="review", title=f"CULPA review · {name} · {code}",
+                      url=f"{CULPA}/course/{quote(str(course_id))}")
+    submitted = str(row.get("submission_date") or "")
+    try:
+        published = date.fromisoformat(submitted[:10])
+    except ValueError:
+        published = None
+    return Review(source=source, section_id=section_id, provider_instructor_id=person["professor_id"],
+                  provider_instructor_name=name, provider_course_id=course_id, provider_course_code=code,
+                  provider_published_on=published,
+                  fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
+                  summary=content[:140],
+                  teaching_styles=[style[0] for style in TEACHING_STYLES if supports_style(content, style[0])],
+                  heavy=reported_load if reported_load is not None else workload_rating(content),
+                  workload=workload[:180] or None)
+
+
+async def fetch_instructor_history(client, instructor, course_query=None):
+    """Read course-specific reviews for an instructor already verified in a Columbia listing."""
+    names = normalized_name(instructor).split()
+    people = await culpa_json(client, "professor/search",
+                              {"queryString": f"{names[0]} {names[-1]}", "maxResults": 10})
+    ids = {row["professor_id"] for result in people
+           if (row := result.get("professor_header")) and
+           same_instructor(instructor, f"{row['first_name']} {row['last_name']}")}
+    if len(ids) != 1:
+        return {}
+    instructor_id = ids.pop()
+    if course_query:
+        term = "Artificial Intelligence" if phrase(course_query) in {"ai", "a i"} else course_query
+        courses = await culpa_json(client, "course/search", {"queryString": term, "maxResults": 10})
+        course_ids = list(dict.fromkeys(header["course_id"] for result in courses
+                                        if (header := result.get("course_header")) and
+                                        review_course_matches(term, header.get("course_code"), header.get("course_name", ""))))[:3]
+        pages = await asyncio.gather(*(culpa_json(client, f"review/course/{course_id}",
+                                                {"page": 1, "professor_filter": instructor_id})
+                                       for course_id in course_ids))
+    else:
+        course_ids = []
+        pages = [await culpa_json(client, f"review/professor/{instructor_id}", {"page": 1})]
+    matches = {}
+    seen = set()
+    for page in pages:
+        for row in page.get("reviews", []):
+            header = row["course_header"]
+            code, title = header.get("course_code"), header.get("course_name")
+            if not code or not title or row["professor_header"]["professor_id"] != instructor_id:
+                continue
+            if course_query and (header["course_id"] not in course_ids or not review_course_matches(term, code, title)):
+                continue
+            if row["review_id"] in seen:
+                continue
+            seen.add(row["review_id"])
+            _, reviews = matches.setdefault(code, (title, []))
+            reviews.append(culpa_review(row, code, f"culpa-course:{header['course_id']}"))
+    return matches
+
+
 async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4) -> tuple[list[Review], list[str]]:
     unique = defaultdict(list)
     for section in sections:
@@ -636,11 +724,7 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
 
     async def get(path, params=None):
         async with limiter:
-            with span("tool", "Fetch CULPA evidence", endpoint=path.partition("?")[0]) as details:
-                response = await public_evidence_get(client, f"{CULPA}/api/{path}", params=params)
-                details["http_status"] = response.status_code
-                response.raise_for_status()
-                return response.json()
+            return await culpa_json(client, path, params)
 
     async def search(kind, query):
         key = (kind, query)
@@ -675,37 +759,8 @@ async def fetch_reviews(client: httpx.AsyncClient, sections, *, per_pair_limit=4
                         row["course_header"]["course_code"]
                     ) == code:
                         reviews[row["review_id"]] = row
-            result = []
             latest = sorted(reviews.values(), key=lambda review: str(review.get("submission_date") or ""), reverse=True)
-            for review in latest[:per_pair_limit]:
-                review_id = review["review_id"]
-                course_id = review["course_header"]["course_id"]
-                rating = review.get("rating")
-                content = " ".join(str(review.get("content") or "").split())
-                workload = " ".join(str(review.get("workload") or "").split())
-                reported_load = workload_rating(workload, dedicated=True)
-                source = Citation(id=f"culpa-review:{review_id}", kind="review",
-                                  title=f"CULPA review · {instructor} · {code}",
-                                  url=f"{CULPA}/course/{quote(str(course_id))}")
-                person = review["professor_header"]
-                submitted = str(review.get("submission_date") or "")
-                try:
-                    published = date.fromisoformat(submitted[:10])
-                except ValueError:
-                    published = None
-                for sid in section_ids:
-                    result.append(Review(source=source, section_id=sid,
-                                         provider_instructor_id=instructor_id,
-                                         provider_instructor_name=f"{person['first_name']} {person['last_name']}",
-                                         provider_course_id=course_id, provider_course_code=code,
-                                         provider_published_on=published,
-                                         fit=rating / 5 if isinstance(rating, (int, float)) and 1 <= rating <= 5 else None,
-                                         summary=content[:140],
-                                         teaching_styles=[style[0] for style in TEACHING_STYLES
-                                                          if supports_style(content, style[0])],
-                                         heavy=reported_load if reported_load is not None else workload_rating(content),
-                                         workload=workload[:180] or None))
-            return result
+            return [culpa_review(review, code, sid) for review in latest[:per_pair_limit] for sid in section_ids]
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
             errors += 1
             return []

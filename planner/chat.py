@@ -118,6 +118,29 @@ NAMED_PROFESSOR_QUESTION = re.compile(
     r"|(?:what (?:are|were) (?:the )?reviews (?:on|for|of)|(?:culpa )?reviews (?:on|for|of))\s+"
     r"(?:professor\s+)?(?P<reviews>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})(?=[?!,;]|$))", re.I,
 )
+# These read-only requests name an instructor and should search the public catalog,
+# even when the student already has a selected schedule.
+_INSTRUCTOR_NAME = r"[\w'’.-]+(?:\s+[\w'’.-]+){1,3}"
+COURSE_WITH_INSTRUCTOR = re.compile(
+    rf"\b(?:reviews?|ratings?|culpa)\b(?:\s+like)?\s+(?:for|of|on)\s+"
+    rf"(?P<course>[^?!;]{{2,100}}?)\s+(?:with|taught by)\s+"
+    rf"(?:prof(?:essor)?\.?\s+)?(?P<name>{_INSTRUCTOR_NAME})[.?!]*$", re.I,
+)
+COURSES_BY_INSTRUCTOR = re.compile(
+    rf"\b(?:which|what)\s+(?:(?:courses?|classes)(?:\s+(?:has|does|did|is))?|does|did)\s+"
+    rf"(?:prof(?:essor)?\.?\s+)?(?P<name>{_INSTRUCTOR_NAME})\s+"
+    rf"(?:teach(?:ing|es)?|taught)\s*[.?!]*$", re.I,
+)
+
+
+def instructor_lookup(message):
+    text = re.sub(rf"\s+in\s+{TERM.pattern}\s*[.?!]*$", "", message.strip(), flags=re.I)
+    if pair := COURSE_WITH_INSTRUCTOR.search(text):
+        return pair["name"].rstrip("."), pair["course"].strip(), False
+    if teacher := COURSES_BY_INSTRUCTOR.search(text):
+        return teacher["name"], None, True
+    return None
+
 CS_ADDITION = re.compile(r"\badd\s+(?:one|another|a)\s+(?:cs|computer science)\s+(?:class|course)\b", re.I)
 CS_REPLACEMENT = re.compile(
     r"\b(?:cs|computer science)\s+(?:class(?:es)?|courses?|electives?)\b"
