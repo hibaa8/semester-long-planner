@@ -20,7 +20,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v17"
+SCORING_VERSION = "columbia-rubric-v18"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
