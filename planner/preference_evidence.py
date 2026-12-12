@@ -1,6 +1,7 @@
 import re
 from collections import Counter
 from functools import lru_cache
+from unicodedata import combining, normalize
 
 
 def normalized_name(text):
@@ -82,27 +83,59 @@ def catalog_search_terms(description):
     return sorted(set(phrases) | {word for word, _ in counts.most_common(65)})
 
 
+INTEREST_PREFIX = re.compile(
+    r"^(?:(?:i(?: am| m)? (?:interested in|want to (?:learn|study|explore)|would like to (?:learn|study|explore))(?: about)?"
+    r"|(?:learning|learn) about|(?:study|studying|explore|exploring)|interested in) )+"
+)
+
+
+@lru_cache(maxsize=4096)
+def interest_phrase(text):
+    return phrase("".join(char for char in normalize("NFKD", text) if not combining(char)))
+
+
+@lru_cache(maxsize=8192)
+def topic_words(text):
+    """Use meaningful catalog words and recognize ordinary singular/plural variants."""
+    words = set()
+    for word in interest_phrase(text).split():
+        if word in COMMON_WORDS or len(word) < 3 or not word.isalpha():
+            continue
+        if len(word) > 4 and word.endswith("ies"):
+            word = word[:-3] + "y"
+        elif len(word) > 4 and word.endswith(("ches", "shes", "xes", "zes", "sses")):
+            word = word[:-2]
+        elif len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is", "ics")):
+            word = word[:-1]
+        words.add(word)
+    return frozenset(words)
+
+
 @lru_cache(maxsize=4096)
 def interest_strength(title, description, topics, interest, catalog_terms=()):
-    wanted = phrase(interest)
+    wanted = INTEREST_PREFIX.sub("", interest_phrase(interest))
     if not wanted:
         return 0
     aliases = next((group for group in INTERESTS if wanted in group), (wanted,))
-    primary = f" {phrase(title)} "
-    if any(f" {alias} " in primary or alias in topics for alias in aliases):
-        return 2
-    body = f" {phrase(description)} "
-    if any(f" {alias} " in body or alias in catalog_terms for alias in aliases):
-        return 1
+    primary = tuple(interest_phrase(text) for text in (title, *topics))
+    body = interest_phrase(description)
+    terms = tuple(interest_phrase(term) for term in catalog_terms)
     related = RELATED_TOPICS.get(aliases[0], ())
-    if any(f" {topic} " in primary for topic in related):
+    phrases = (*aliases, *related)
+    if any(f" {item} " in f" {text} " for item in phrases for text in primary):
         return 2
-    if any(f" {topic} " in body or topic in catalog_terms for topic in related):
+    if any(f" {item} " in f" {body} " or item in terms for item in phrases):
         return 1
-    # For interests without a predefined synonym, match both meaningful words
-    # in the catalog. Require more than a lone generic token.
-    words = set(wanted.split()) - COMMON_WORDS
-    return int(len(words) >= 2 and words <= set(catalog_terms))
+    # Custom interests need evidence for every meaningful word. A shared
+    # word such as "data" alone is insufficient for a compound interest.
+    words = topic_words(wanted)
+    if not words:
+        return 0
+    if any(words <= topic_words(text) for text in primary):
+        return 2
+    if any(words <= topic_words(clause) for clause in re.split(r"[.!?;]", description)):
+        return 1
+    return int(words <= topic_words(" ".join(terms)))
 
 
 def matches_interest(section, interest):
@@ -111,7 +144,7 @@ def matches_interest(section, interest):
 
 
 def subject_matches_interest(section, interest):
-    wanted = phrase(interest)
+    wanted = INTEREST_PREFIX.sub("", interest_phrase(interest))
     family = next((group[0] for group in INTERESTS if wanted in group), wanted)
     return family in SUBJECT_TOPICS.get(section.course_id.split()[0], ())
 

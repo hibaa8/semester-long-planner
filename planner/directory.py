@@ -142,22 +142,29 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
         credits = int(fixed) / 10 if re.fullmatch(r"\d{3}", fixed) else None
         if not credits or invalid_metadata:
             status = "unknown" if status == "open" else status
-        meetings = []
+        meeting_times = {}
         for index in range(1, 7):
             text = str(row.get(f"Meets{index}", "")).strip()
             if not text:
                 continue
             match = DAY_PATTERN.match(text)
             if not match or row.get("SubtermCode"):
-                meetings = None
+                meeting_times.clear()
                 break
             days = match[1].replace("R", "Th").replace("S", "Sa").replace("U", "Su")
             expanded = expand_meetings([f"{days} {match[2]}m - {match[3]}m"], term)
             if not expanded:
-                meetings = None
+                meeting_times.clear()
                 break
-            location = text[match.end():].strip() or None
-            meetings.extend(meeting.model_copy(update={"location": location}) for meeting in expanded)
+            location = text[match.end():].strip()
+            for meeting in expanded:
+                key = (meeting.start, meeting.end)
+                _, locations = meeting_times.setdefault(key, (meeting, set()))
+                if location and not re.search(r"\b[BR]?(?:TBA|TBD)\b", location, re.I):
+                    locations.add(location)
+        # Duplicate slots are sometimes published with both a temporary and a final room.
+        meetings = [meeting.model_copy(update={"location": next(iter(locations)) if len(locations) == 1 else None})
+                    for meeting, locations in meeting_times.values()]
         instructor = str(row.get("Instructor1Name") or "").strip()
         if previous and row.get("Instructor2Name"):
             instructor = previous.instructor
