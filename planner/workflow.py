@@ -12,7 +12,7 @@ from .course_load import count_courses, load_guidance, minimum_recommended_cours
 from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
                          peak_weekly_class_hours, published_coursework, reported_weekly_hours)
 from .preference_evidence import interest_evidence, matches_interest, review_supports_style, same_instructor
-from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
+from .programs import (MODELED_PROGRAMS, CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
                        computer_science_subject, completed_course_codes, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
@@ -1143,7 +1143,10 @@ class PlanningWorkflow:
             courses = {section.course_id for section in winner.candidate.sections if section.credits}
             credited = course_requirement_priorities(snapshot.requirements, completed, courses)
             related = (courses & major_courses) | {course for course, priority in credited.items() if priority >= 3}
-            if related:
+            if request.profile.major not in MODELED_PROGRAMS and related:
+                major_fit_note = (f"{len(related)} of {len(courses)} courses are in your major’s subject area. "
+                                  "Check elective credit in Stellic.")
+            elif related:
                 major_fit_note = f"{len(related)} of {len(courses)} courses are in your major or advance a published major requirement."
                 if len(related) * 2 < len(courses):
                     major_fit_note += " Check open sections and prerequisites for other ways to advance your major this term."

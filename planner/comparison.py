@@ -19,6 +19,7 @@ from .course_load import load_guidance
 from .coursework import (assess_workload, community_evidence, course_level, estimated_workload_fit,
                          published_coursework, reported_weekly_hours)
 from .preference_evidence import interest_evidence
+from .major_registry import MAJORS
 from .programs import ENGINEERING_CORE, MECE_SEQUENCE, PROGRAM_URLS, requirement_priority, sequence_courses
 from .tracing import span
 from .workflow import eligible_sections, linked_bundle, requirement_assignment
@@ -231,14 +232,9 @@ async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=N
         "CC": "Columbia College",
         "GS": "School of General Studies",
     }.get(inputs.profile.major.split("-", 1)[0], "Columbia University")
-    major_parts = inputs.profile.major.split("-")
-    profile["major_name"] = {
-        "CS": "Computer Science",
-        "EEE": "Earth and Environmental Engineering",
-        "MECE": "Mechanical Engineering",
-        "PSYC": "Psychology",
-        "POLS": "Political Science",
-    }.get(major_parts[1] if len(major_parts) > 1 else "", inputs.profile.major)
+    program = MAJORS.get(inputs.profile.major)
+    profile["major_name"] = program.name if program else inputs.profile.major
+
     def normalized(code):
         return "".join(char for char in code.upper() if char.isalnum())
 

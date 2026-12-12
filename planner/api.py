@@ -1854,9 +1854,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
-                                "Your profile is saved. Verified planning covers Computer Science in Engineering, "
-                                "Columbia College, and General Studies, Mechanical Engineering and Earth and Environmental Engineering, "
-                                "and Psychology and Political Science in Columbia College and General Studies."
+                                f"I couldn’t match the saved major “{saved.major}” to an undergraduate program "
+                                f"at “{saved.school}”. Enter your school and the program name as listed in the Columbia Bulletin."
                             ))
                         else:
                             with span("skill", "Use saved profile"):

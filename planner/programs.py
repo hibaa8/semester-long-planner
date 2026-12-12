@@ -2,6 +2,7 @@
 
 import re
 
+from .major_registry import MAJORS
 from .schema import Citation, Requirement
 
 COLLEGE = "https://bulletin.columbia.edu/columbia-college/departments-instruction"
@@ -22,7 +23,9 @@ ARTS_PROGRAMS = {
     "GS-PSYC-BA": f"{GS}/majors-concentrations/psychology/",
     "GS-POLS-BA": f"{GS}/majors-concentrations/political-science/",
 }
-PROGRAM_URLS = {"SEAS-CS-BS": CS_PROGRAM, "SEAS-EEE-BS": EEE_PROGRAM, "SEAS-MECE-BS": MECE_PROGRAM, **ARTS_PROGRAMS}
+APMA_CODE = "SEAS-APMA-BS"
+MODELED_PROGRAMS = {"SEAS-CS-BS", "SEAS-EEE-BS", "SEAS-MECE-BS", APMA_CODE, *ARTS_PROGRAMS}
+PROGRAM_URLS = {code: program.url for code, program in MAJORS.items()}
 COLLEGE_SUBJECTS = ("statistics", "sociology", "philosophy", "anthropology", "economics",
                     "mathematics", "psychology", "political-science")
 CORE = "https://bulletin.columbia.edu/columbia-college/core-curriculum"
@@ -86,14 +89,38 @@ def major_course_codes(major, sections, requirements):
         # The Bulletin also names specific cross-department area foundations.
         foundations = {course for rule in requirements if "-cs-foundation-" in rule.source.id for course in rule.courses}
     else:
-        departments = {
-            "PSYC": {"PSYC"}, "POLS": {"POLS"}, "EEE": {"EAEE", "EACE", "EEAE"}, "MECE": {"MECE", "ENME", "EEME"},
-        }.get(major.split("-")[1] if "-" in major else "", set())
+        program = MAJORS.get(major)
+        departments = set(program.subjects) if program else set()
         department_match = departments.__contains__
         foundations = set()
     return foundations | {
         section.course_id for section in sections if department_match(section.course_id.split()[0])
     }
+
+
+
+def applied_mathematics_rules():
+    """Named courses and unconditional choices from the Applied Mathematics degree track."""
+    url = PROGRAM_URLS[APMA_CODE]
+    groups = (
+        ("Multivariable Calculus for Engineering and Applied Science", ["APMA E2000"]),
+        ("Ordinary Differential Equations", ["MATH UN2030"]),
+        ("Linear Algebra", ["APMA E3101", "MATH UN2010", "COMS W3561"]),
+        ("Functions of a Complex Variable", ["APMA E4204", "MATH UN3007"]),
+        ("Computational Mathematics: Introduction to Numerical Methods", ["APMA E4300"]),
+        ("Applied Mathematics II: Partial Differential Equations", ["APMA E3102", "MATH UN3028", "APMA E4200"]),
+        ("Introduction to Dynamical Systems", ["APMA E4101"]),
+        ("Modern Analysis", ["MATH GU4061", "MATH UN2500"]),
+        ("Applied Mathematics Seminar", ["APMA E4903"]),
+        ("Undergraduate Research", ["APMA E3900"]),
+        ("Probability", ["IEOR E3658", "IEOR E4150", "STAT GU4203", "MATH GU4155"]),
+        ("Applied Probability and Statistics", ["IEOR E3106", "IEOR E4106", "STAT GU4204", "STAT GU4207", "COMS W4771"]),
+    )
+    return [
+        Requirement(source=Citation(id=f"seas-apma-{index}", kind="requirement", title=title, url=url),
+                    courses=courses, count=1)
+        for index, (title, courses) in enumerate(groups, 1)
+    ]
 
 
 def requirement_priority(rule):

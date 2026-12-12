@@ -13,7 +13,7 @@ from pydantic import Field
 from .config import DEFAULT_MODEL
 from .course_load import count_courses
 from .coursework import peak_weekly_class_hours, published_coursework, reported_weekly_hours
-from .programs import PROGRAM_URLS
+from .major_registry import MAJORS, mentioned_major
 from .tracing import span
 from .schema import (Message, NeedsInput, PlanInput, PlanView, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
                      WorkloadPreference)
@@ -637,16 +637,7 @@ class ChatRouter:
             action = "planning"
         else:
             action = "semester"
-        gs = re.search(r"\b(?:general studies|gs)\b", query)
-        cc = re.search(r"\b(?:columbia college|cc)\b", query)
-        arts_school = "GS" if gs else "CC"
-        major = next((code for pattern, code in (
-            (r"\b(?:mechanical engineering|mece)\b", "SEAS-MECE-BS"),
-            (r"\b(?:earth (?:and |& )?environmental engineering|eee)\b", "SEAS-EEE-BS"),
-            (r"\b(?:cs|computer science)\b", f"{arts_school}-CS-BA" if gs or cc else "SEAS-CS-BS"),
-            (r"\b(?:psych|psychology)\b", f"{arts_school}-PSYC-BA"),
-            (r"\b(?:political science|poli sci)\b", f"{arts_school}-POLS-BA"),
-        ) if re.search(pattern, query)), None)
+        major = mentioned_major(message) if action == "planning" and not matches else None
         year = next((number for number, label in enumerate(("freshman", "sophomore", "junior", "senior"), 1)
                      if re.search(rf"\b{label}\b", query)), None)
         if year is None and (year_number := re.search(r"\byear\s+([1-8])\b", query)):
@@ -698,7 +689,7 @@ class ChatRouter:
             "student_message": message,
             "draft_fields_present": list(draft),
             "has_selected_plan": has_selected_plan,
-            "available_major_codes": list(PROGRAM_URLS),
+            "available_major_codes": {code: program.name for code, program in MAJORS.items()},
             "policy_index": [{"id": p.source.id, "topics": p.topics} for p in snapshot.policies],
         })
         config = RunConfig(tracing_disabled=True, trace_include_sensitive_data=False)
