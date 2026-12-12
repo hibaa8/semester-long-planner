@@ -186,8 +186,8 @@ class Sources(unittest.TestCase):
         self.assertEqual(response["change_of_program_deadline"], "2027-01-29")
 
     def test_live_teacher_enriches_only_validated_sections_with_matched_reviews(self):
-        courses = {f"COMS W100{i}": i for i in range(1, 5)}
-        pages = "".join(course(i, day) for i, day in enumerate(("M", "T", "W", "Th"), 1))
+        courses = {f"COMS W100{i}": i for i in range(1, 6)}
+        pages = "".join(course(i, day) for i, day in enumerate(("M", "T", "W", "Th", "F"), 1))
 
         def respond(request):
             url = str(request.url)
@@ -217,14 +217,14 @@ class Sources(unittest.TestCase):
 
         inputs = PlanInput.model_validate({"term": "2027-spring", "profile": {
             "major": "SEAS-CS-BS", "year": 3, "completed_courses": [], "graduation_term": "2028-spring",
-            "min_credits": 12, "max_credits": 12, "preferred_courses": ["COMS W1001", "COMS W1002"],
-        }, "workload_target": 4})
+            "min_credits": 12, "max_credits": 15, "preferred_courses": ["COMS W1001", "COMS W1002"],
+        }, "workload_target": 5})
         planner = LivePlanner(PlanningWorkflow(), [], transport=httpx.MockTransport(respond))
         with patch.dict("os.environ", {"PLANNER_DIRECTORY_BACKUP": "/nonexistent/test-backup.json"}):
             result, snapshot = asyncio.run(planner.plan(inputs))
         self.assertEqual(result.type, "schedule_result")
         self.assertFalse(result.demo)
-        self.assertEqual(len(snapshot.reviews), 4)
+        self.assertEqual(len(snapshot.reviews), 5)
         self.assertTrue(all(r.teaching_styles == ["clear explanations"] for r in snapshot.reviews))
         self.assertTrue(all(r.provider_instructor_name == "Example Instructor" for r in snapshot.reviews))
         self.assertAlmostEqual(result.recommended.components["instructor_fit"], .8)

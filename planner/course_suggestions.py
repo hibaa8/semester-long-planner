@@ -5,7 +5,7 @@ from .preference_evidence import interest_evidence, matches_interest, phrase, sa
 from .programs import computer_science_subject, major_course_codes
 from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
-from .workflow import automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment
+from .workflow import allowed_times, automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment, section_excluded
 
 
 DEPARTMENT_ALIASES = {
@@ -15,20 +15,27 @@ DEPARTMENT_ALIASES = {
 }
 
 
-def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False,
-                     query="", one_section_per_course=False, limit=3):
-    """Find individual additions while keeping every saved meeting fixed."""
-    profile = inputs.profile
+def suggestion_credit_cap(profile):
     policy = load_guidance(profile.major)
-    cap = min(profile.max_credits, policy["regular_max"]) if policy else profile.max_credits
-    remaining = cap - schedule.credits
+    return min(profile.max_credits, policy["regular_max"]) if policy else profile.max_credits
+
+
+def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, humanities=False,
+                     query="", one_section_per_course=False, limit=3, replacing=None):
+    """Find individual additions while keeping the supplied meetings fixed."""
+    profile = inputs.profile
+    remaining = suggestion_credit_cap(profile) - schedule.credits
     if remaining <= 0 or any(not section.meetings for section in schedule.sections):
         return []
 
     fixed = [meeting for section in schedule.sections for meeting in section.meetings]
     existing = {section.course_id for section in schedule.sections}
+    unavailable_courses = existing | ({replacing} if replacing else set())
     request = inputs.model_copy(update={
-        "profile": profile.model_copy(update={"min_credits": 0, "max_credits": remaining, "course_count": None}),
+        "profile": profile.model_copy(update={
+            "min_credits": max(0, profile.min_credits - schedule.credits) if replacing else 0,
+            "max_credits": remaining, "course_count": None,
+        }),
         "busy_blocks": [*inputs.busy_blocks, *fixed],
     })
     topic = phrase(query)
@@ -53,7 +60,7 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
         code = group[0].course_id
         if humanities and not code.startswith(("HUMA ", "COCI ", "CL", "PHIL ", "ENGL ", "HIST ", "MUSI ", "AH")):
             continue
-        if code in existing or (not words and code in redundant) or (cs_only and not computer_science_subject(code.split()[0])):
+        if code in unavailable_courses or (not words and code in redundant) or (cs_only and not computer_science_subject(code.split()[0])):
             continue
         if len(suggestions) == limit and not any(matches_interest(section, interest)
                                               for section in group for interest in profile.interests):
@@ -85,6 +92,56 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
     if interest_option and interest_option not in suggestions:
         suggestions[-1] = interest_option
     return suggestions
+
+
+def cs_watchlist(workflow, inputs, snapshot, schedule, *, replacing=None, limit=2):
+    """Explain why published CS options missed the verified shortlist."""
+    profile = inputs.profile
+    cap = suggestion_credit_cap(profile)
+    completed = set(profile.completed_courses)
+    existing = {section.course_id for section in schedule.sections}
+    excluded = existing | completed | {replacing}
+    watchlist = []
+    for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing)):
+        code = group[0].course_id
+        if code in excluded or not computer_science_subject(code.split()[0]):
+            continue
+        choices = []
+        for section in group:
+            if not section.credits or section_excluded(section, profile) or (
+                code[-4:].isdigit() and int(code[-4:]) >= 5000 and code not in profile.preferred_courses
+            ):
+                continue
+            reasons = []
+            if section.prerequisites is None:
+                reasons.append((3, "prerequisites need verification"))
+            elif section.prerequisites and not any(set(option) <= completed for option in section.prerequisites):
+                missing = min((sorted(set(option) - completed) for option in section.prerequisites), key=len)
+                reasons.append((4, "saved history is missing " + " and ".join(missing)))
+            if schedule.credits + section.credits > cap:
+                reasons.append((2, f"would bring your plan to {schedule.credits + section.credits:g} credits against a {cap:g}-credit cap"))
+            if section.status != "open":
+                reasons.append((1, "published section is closed" if section.status == "closed" else "seat availability is unconfirmed"))
+            if not section.meetings:
+                reasons.append((1, "meeting times are unpublished"))
+            else:
+                conflict = next((s for s in schedule.sections if any(
+                    a.overlaps(b) for a in section.meetings for b in s.meetings or ()
+                )), None)
+                if conflict:
+                    reasons.append((2, f"overlaps {conflict.course_id} in your plan"))
+                elif any(not allowed_times(meeting, profile) or any(
+                    meeting.overlaps(block) for block in inputs.busy_blocks
+                ) for meeting in section.meetings):
+                    reasons.append((2, "conflicts with your availability"))
+            if reasons:
+                choices.append((sum(weight for weight, _ in reasons), section, ", ".join(reason for _, reason in reasons)))
+        if choices:
+            _, section, reason = min(choices, key=lambda item: item[0])
+            watchlist.append((section, reason))
+        if len(watchlist) == limit:
+            break
+    return watchlist
 
 
 def suggestion_card(sections, reviews, *, recommend_instructor=False):

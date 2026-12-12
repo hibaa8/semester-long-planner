@@ -18,7 +18,7 @@ def load_guidance(major):
             "source": ENGINEERING_HANDBOOK,
             "description": (
                 "Columbia Engineering targets an average of 16 credits per term to graduate in eight terms. "
-                "The planner aims for about five courses. More than 21 credits requires approval."
+                "The planner recommends at least five courses. More than 21 credits requires approval."
             ),
         }
     if major.startswith("CC-"):
@@ -46,6 +46,25 @@ def load_guidance(major):
             ),
         }
     return None
+
+
+def recommendation_counts(profile):
+    """Preferred course counts in search order, separate from enrollment credit limits."""
+    engineering = profile.major.startswith("SEAS-")
+    college = profile.major.startswith("CC-")
+    if profile.course_count is not None:
+        return (profile.course_count,)
+    if profile.preferred_workload == "challenging":
+        return (6,)
+    if engineering:
+        return (5,)
+    if not college and profile.max_credits < 12:
+        return ()
+    return (4, 5) if profile.preferred_workload == "light" else (5, 4)
+
+
+def minimum_recommended_courses(major):
+    return 5 if major.startswith("SEAS-") else 4 if major.startswith("CC-") else None
 
 
 def count_courses(sections):

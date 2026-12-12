@@ -15,7 +15,7 @@ from .course_load import count_courses
 from .coursework import peak_weekly_class_hours, published_coursework, reported_weekly_hours
 from .programs import PROGRAM_URLS
 from .tracing import span
-from .schema import (Message, NeedsInput, PlanInput, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
+from .schema import (Message, NeedsInput, PlanInput, PlanView, ScheduleResult, SemesterUpdate, StrictModel, TermSnapshot,
                      WorkloadPreference)
 from .sources import COURSE
 from .workflow import requirement_assignment
@@ -23,7 +23,7 @@ from .workflow import requirement_assignment
 
 NEW_PLAN = re.compile(
     r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan|generate|put together) "
-    r"(?:me )?(?:a |my |the )?(?:new )?(?:course )?schedule|(?:need|want) (?:a|my) (?:new |course )?schedule"
+    r"(?:me )?(?:a |my |the )?(?:new )?(?:(?:heavy|heavier|light|lighter|balanced|challenging) )?(?:course )?schedule|(?:need|want) (?:a|my) (?:new |course )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
@@ -47,10 +47,10 @@ SAVED_SCHEDULE = re.compile(
 PROPOSAL_REFERENCE = re.compile(r"\b(?:this|the|that|your) (?:proposal|proposed schedule)\b", re.I)
 PROFESSOR_REVIEWS = re.compile(r"\b(?:reviews?|ratings?|culpa)\b", re.I)
 COURSE_SUGGESTIONS = re.compile(
-    r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?)\b"
-    r"|\b(?:courses?|class(?:es)?)\b[^.!?]*\b(?:suggest|recommend|suggestions?|recommendations?"
+    r"\b(?:suggest|recommend|suggestions?|recommendations?)\b[^.!?]*\b(?:courses?|class(?:es)?|electives?)\b"
+    r"|\b(?:courses?|class(?:es)?|electives?)\b[^.!?]*\b(?:suggest|recommend\w*|suggestions?|recommendations?"
     r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
-    r"|\b(?:what(?: are(?: some)?)?|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?) "
+    r"|\b(?:what(?: are(?: some)?)?|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?|electives?) "
     r"(?:can|could|should) i (?:add|take)\b"
     r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
     re.I,
@@ -79,6 +79,19 @@ def course_discovery_topic(message):
     return "" if topic.casefold() in {"some", "any", "other", "additional"} else topic
 
 
+REPLACEMENT_ADVICE = re.compile(
+    r"\binstead of\b|\bin (?:place|lieu) of\b|\b(?:replac\w*|swap\w*|switch out)\b"
+    r"|\b(?:if i|should i) (?:drop|remove)\b", re.I,
+)
+REPLACEMENT_QUESTION = re.compile(
+    r"\bwhat(?: else)? (?:can|could|should) i (?:take|add)\b"
+    r"|\b(?:what|which) (?:class(?:es)?|courses?|electives?)\b[^.!?]*\breplac(?:e|ing)\b", re.I,
+)
+BUSINESS_COURSE_BROWSE = re.compile(
+    r"\b(?:what|which|list|show|some|suggest|recommend|browse)\b[^.!?]*"
+    r"(?:\b(?:courses?|class(?:es)?|electives?)\b[^.!?]*\b(?:business school|cbs)\b"
+    r"|\b(?:business school|cbs)\b[^.!?]*\b(?:courses?|class(?:es)?|electives?)\b)", re.I,
+)
 INSTRUCTOR_QUESTION = re.compile(
     r"\bwho(?:\s+(?:teaches|(?:is\s+)?teaching|is\s+the\s+(?:professor|instructor))|['’]s\s+teaching)\b",
     re.I,
@@ -105,7 +118,16 @@ NAMED_PROFESSOR_QUESTION = re.compile(
     r"(?:professor\s+)?(?P<reviews>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})(?=[?!,;]|$))", re.I,
 )
 CS_ADDITION = re.compile(r"\badd\s+(?:one|another|a)\s+(?:cs|computer science)\s+(?:class|course)\b", re.I)
-CS_REPLACEMENT = re.compile(r"\b(?:cs|computer science)\s+(?:class|course)\b", re.I)
+CS_REPLACEMENT = re.compile(
+    r"\b(?:cs|computer science)\s+(?:class(?:es)?|courses?|electives?)\b"
+    r"|\b(?:class(?:es)?|courses?|electives?) (?:in|from) (?:cs|computer science)\b", re.I,
+)
+CS_COURSE_QUESTION = re.compile(
+    r"\b(?:what|which|any|are there|show me|list|suggest|recommend)\b"
+    r"(?![^.!?]*\b(?:should|could|can) i (?:drop|remove|withdraw)\b)[^.!?]*"
+    r"\b(?:(?:cs|computer science) (?:class(?:es)?|courses?|electives?)"
+    r"|(?:class(?:es)?|courses?|electives?|add|take)\b[^.!?]*\b(?:in|from) (?:cs|computer science))\b", re.I,
+)
 COURSE_SWAP = re.compile(r"\b(?:replace|swap|switch out|change(?!\s+(?:it|the schedule|my schedule)\b))"
                          r"\s+(.+?)(?:\s+(?:with|for|to)\s+(.+))?[.!?]*$", re.I)
 MORE_CHALLENGING = re.compile(r"\b(?:more challenging|(?:isn['’]t|is not) challenging enough)\b", re.I)
@@ -237,9 +259,18 @@ def local_schedule_changes(message, candidate=None):
     cap = re.search(r"\b(?:at most|no more than|max(?:imum)?(?: of)?)\s+(\d+(?:\.\d+)?)\s+credits\b", message, re.I)
     if cap:
         fields["max_credits"] = float(cap[1])
-    workload = re.search(r"\b(light(?:er)?|balanced|challenging)\s+(?:course load|workload)\b", message, re.I)
-    if workload and re.search(r"\b(?:want|prefer|like|aim|keep)\b", message, re.I):
-        fields["preferred_workload"] = workload[1].lower().replace("lighter", "light")
+    intensity = r"(?P<level>light(?:er)?|balanced|heavy|heavier|challenging)"
+    workload = re.search(rf"\b{intensity}\s+(?:(?:course )?load|workload|semester|schedule|term)\b", message, re.I)
+    if not workload:
+        workload = re.fullmatch(
+            rf"\s*(?:(?:i (?:want|prefer)|make|keep) (?:it |a )?)?{intensity}[.!?]*\s*",
+            message, re.I,
+        )
+    if workload:
+        level = workload["level"].lower()
+        fields["preferred_workload"] = (
+            "light" if level == "lighter" else "challenging" if level in {"heavy", "heavier"} else level
+        )
     elif MORE_CHALLENGING.search(message) and (fields["course_count"] or re.search(r"\b(?:want|make|prefer)\b", message, re.I)):
         fields["preferred_workload"] = "challenging"
     courses = course_codes(message)
@@ -307,6 +338,31 @@ class ChatIntent(StrictModel):
 
 
 class CourseAssistant:
+    @staticmethod
+    def saved_schedule(view: PlanView) -> Message:
+        candidate = view.plan.recommended.candidate
+        zone = ZoneInfo("America/New_York")
+        term = " ".join(part.title() for part in reversed(view.term.split("-"))) if view.term else None
+        courses = [s for s in candidate.sections if s.credits]
+        term_label = f" for {term}" if term else ""
+        lines = [f"Your saved plan totals {candidate.credits:g} credits across {len(courses)} courses{term_label}. "
+                 "Times below are New York time."]
+        for course in courses:
+            slots = {}
+            for section in candidate.sections:
+                if section.course_id != course.course_id:
+                    continue
+                for meeting in section.meetings or ():
+                    start, end = meeting.start.astimezone(zone), meeting.end.astimezone(zone)
+                    slots.setdefault((start.time(), end.time()), set()).add(start.weekday())
+            times = []
+            for (start, end), days in sorted(slots.items(), key=lambda item: (min(item[1]), item[0])):
+                weekdays = "/".join(DAYS[i][:3].title() for i in sorted(days))
+                times.append(f"{weekdays} {start:%-I:%M %p}–{end:%-I:%M %p}")
+            meeting_times = ", ".join(times) or "Meeting times unpublished"
+            lines.append(f"• {course.course_id} · {course.title} ({course.credits:g} credits) · {meeting_times}")
+        return Message(message="\n".join(lines), show_saved_schedule=True)
+
     def answer(self, *, message: str, profile: PlanInput | None,
                plan: ScheduleResult | None, events: list[SemesterUpdate]):
         query = message.casefold()

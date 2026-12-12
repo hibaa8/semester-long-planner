@@ -106,7 +106,7 @@ def merge_directory(sections, rows, term, expand_meetings, *, templates=None, li
         id_ = f"{term}:{call}"
         previous = result.get(id_)
         code = previous.course_id if previous else f"{course[1]} {course[3]}{course[2]}"
-        if not previous and code not in by_course and code not in course_evidence:
+        if not previous and code != "COMS W4995" and code not in by_course and code not in course_evidence:
             options = by_number[course[1], course[2]]
             division = row.get("DivisionCode")
             if division in {"CC", "GS", "BC"}:
