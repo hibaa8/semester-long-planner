@@ -171,11 +171,12 @@ class CollegePrograms(unittest.TestCase):
         self.assertEqual(workflow.validator.errors(result.recommended.candidate, inputs, snapshot), [])
 
         explicit = inputs.model_copy(update={
-            "profile": inputs.profile.model_copy(update={"preferred_courses": ["IEOR E4012"], "course_count": 4}),
+            "profile": inputs.profile.model_copy(update={"preferred_courses": ["IEOR E4012"], "course_count": 5}),
         })
         result = workflow.run(explicit, snapshot)
         recommended = {section.course_id for section in result.recommended.candidate.sections}
-        self.assertEqual(recommended, {*list(courses)[:3], "IEOR E4012"})
+        self.assertTrue({*list(courses)[:3], "IEOR E4012"} <= recommended)
+        self.assertEqual(len(recommended), 5)
 
     def test_senior_mechanical_engineering_uses_capstone_and_major_electives(self):
         snapshot = demo_snapshot()
@@ -195,8 +196,8 @@ class CollegePrograms(unittest.TestCase):
         workflow = PlanningWorkflow()
         result = workflow.run(inputs, snapshot)
         candidate = result.recommended.candidate
-        self.assertEqual({section.course_id for section in candidate.sections}, set(codes[2:]))
-        self.assertIn("4 of 4 courses", result.major_fit_note)
+        self.assertTrue(set(codes[2:]) <= {section.course_id for section in candidate.sections})
+        self.assertIn("4 of 5 courses", result.major_fit_note)
         self.assertEqual(workflow.validator.errors(candidate, inputs, snapshot), [])
 
         preference = inputs.profile.model_copy(update={"preferred_courses": ["STAT GU4221"], "course_count": 5})

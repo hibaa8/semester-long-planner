@@ -31,7 +31,7 @@ from .directory import directory_rows
 from .config import DEFAULT_MODEL, DEFAULT_DB, DEFAULT_TRACE_DIR, load_settings
 from .assistant_research import AcademicResearchAgent, contextual_guidance, public_question, search_public
 from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
-                   COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_REPLACEMENT,
+                   COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_COURSE_QUESTION, CS_REPLACEMENT,
                    DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN, INSTRUCTOR_OPINION,
                    INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION, REPLACEMENT_ADVICE, REPLACEMENT_QUESTION,
@@ -1185,7 +1185,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             else:
                 result.revision_note = "Existing candidates did not match the request. The planner built and verified new schedules."
         elif result.type == "blocked" and any(code not in {"LIVE_CATALOG_UNAVAILABLE", "SNAPSHOT_UNAVAILABLE"}
-                                             for code in result.codes):
+                                             for code in result.codes) and not (
+            {"BELOW_RECOMMENDED_COURSE_COUNT", "RECOMMENDED_LOAD_UNAVAILABLE"} & set(result.codes)
+        ):
             result.message = ("No verified change fits while keeping your other sections fixed. The saved schedule is still active."
                               if focus.locked_sections is not None else
                 f"No verified schedule met the updated constraints within the "
@@ -1242,7 +1244,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             return Message(message="I couldn’t match your saved classes to the term catalog. Open Current Schedule and check the term.")
 
         humanities = bool(re.search(r"\b(?:humanities|liberal arts)\b", query, re.I))
-        cs_only = bool(CS_REPLACEMENT.search(query) or topic.casefold() in {"cs", "computer science"} or (
+        cs_only = bool(CS_REPLACEMENT.search(query) or CS_COURSE_QUESTION.search(query) or topic.casefold() in {"cs", "computer science"} or (
             outgoing and not topic and not humanities and computer_science_subject(outgoing.split()[0])
         ))
         match = {"cs_only": cs_only, "humanities": humanities,
@@ -1524,7 +1526,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         discovery_topic = course_discovery_topic(query) if inputs is None else ""
         replacement_language = REPLACEMENT_ADVICE.search(query)
         suggesting_courses = bool(inputs is None and not course_instructor_question and not FRESH_PLAN.search(query)
-                                  and (discovery_topic or COURSE_SUGGESTIONS.search(query)
+                                  and (discovery_topic or COURSE_SUGGESTIONS.search(query) or CS_COURSE_QUESTION.search(query)
                                        or replacement_language and REPLACEMENT_QUESTION.search(query)))
         replacing_for_advice = bool(suggesting_courses and replacement_language)
         browsing_business = bool(inputs is None and BUSINESS_COURSE_BROWSE.search(query)
@@ -1762,6 +1764,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     "Kept the existing profile and applied the requested changes."
                 )
             profile_data = recent.inputs.profile.model_dump()
+            if updates.get("preferred_workload") and count is None:
+                profile_data["course_count"] = None
             for included, excluded, normalize in (
                 ("preferred_courses", "excluded_courses", lambda code: "".join(code.upper().split())),
                 ("preferred_instructors", "excluded_instructors", normalized_name),

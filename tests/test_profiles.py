@@ -76,6 +76,10 @@ class Profiles(unittest.TestCase):
         codes = ["COMS W1004", "COMS W3157", "COMS W3203", "COMS W3261",
                  "ECON GU4630", "IEOR E4012", "MATH UN2015", "IEOR E4511"]
         sections = [section.model_copy(update={"course_id": code}) for section, code in zip(fixture.sections, codes)]
+        from planner.sources import meetings_for
+        for section, day in zip(sections, ("M", "T", "W", "Th", "F", "Sa", "Su", "M")):
+            start, end = ("10:10am", "11:25am") if section.course_id == "IEOR E4511" else ("8:40am", "9:55am")
+            section.meetings = meetings_for([f"{day} {start} - {end}"], fixture.term)
         sections[1].prerequisites = [["COMS W3134"]]
         sections[2].prerequisites = [["COMS W1004"]]
         sections[3].status = "closed"

@@ -23,7 +23,7 @@ from .workflow import requirement_assignment
 
 NEW_PLAN = re.compile(
     r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|(?:build|make|create|plan|generate|put together) "
-    r"(?:me )?(?:a |my |the )?(?:new )?(?:course )?schedule|(?:need|want) (?:a|my) (?:new |course )?schedule"
+    r"(?:me )?(?:a |my |the )?(?:new )?(?:(?:heavy|heavier|light|lighter|balanced|challenging) )?(?:course )?schedule|(?:need|want) (?:a|my) (?:new |course )?schedule"
     r"|(?:what|which) (?:classes|courses) should i take)\b"
 )
 FRESH_PLAN = re.compile(r"\b(?:new schedule|(?:next|another|a different) (?:term|semester)|from scratch|start over)\b", re.I)
@@ -118,7 +118,16 @@ NAMED_PROFESSOR_QUESTION = re.compile(
     r"(?:professor\s+)?(?P<reviews>[\w'’.-]+(?:\s+[\w'’.-]+){1,3})(?=[?!,;]|$))", re.I,
 )
 CS_ADDITION = re.compile(r"\badd\s+(?:one|another|a)\s+(?:cs|computer science)\s+(?:class|course)\b", re.I)
-CS_REPLACEMENT = re.compile(r"\b(?:cs|computer science)\s+(?:class(?:es)?|courses?|electives?)\b", re.I)
+CS_REPLACEMENT = re.compile(
+    r"\b(?:cs|computer science)\s+(?:class(?:es)?|courses?|electives?)\b"
+    r"|\b(?:class(?:es)?|courses?|electives?) (?:in|from) (?:cs|computer science)\b", re.I,
+)
+CS_COURSE_QUESTION = re.compile(
+    r"\b(?:what|which|any|are there|show me|list|suggest|recommend)\b"
+    r"(?![^.!?]*\b(?:should|could|can) i (?:drop|remove|withdraw)\b)[^.!?]*"
+    r"\b(?:(?:cs|computer science) (?:class(?:es)?|courses?|electives?)"
+    r"|(?:class(?:es)?|courses?|electives?|add|take)\b[^.!?]*\b(?:in|from) (?:cs|computer science))\b", re.I,
+)
 COURSE_SWAP = re.compile(r"\b(?:replace|swap|switch out|change(?!\s+(?:it|the schedule|my schedule)\b))"
                          r"\s+(.+?)(?:\s+(?:with|for|to)\s+(.+))?[.!?]*$", re.I)
 MORE_CHALLENGING = re.compile(r"\b(?:more challenging|(?:isn['’]t|is not) challenging enough)\b", re.I)
@@ -250,9 +259,18 @@ def local_schedule_changes(message, candidate=None):
     cap = re.search(r"\b(?:at most|no more than|max(?:imum)?(?: of)?)\s+(\d+(?:\.\d+)?)\s+credits\b", message, re.I)
     if cap:
         fields["max_credits"] = float(cap[1])
-    workload = re.search(r"\b(light(?:er)?|balanced|challenging)\s+(?:course load|workload)\b", message, re.I)
-    if workload and re.search(r"\b(?:want|prefer|like|aim|keep)\b", message, re.I):
-        fields["preferred_workload"] = workload[1].lower().replace("lighter", "light")
+    intensity = r"(?P<level>light(?:er)?|balanced|heavy|heavier|challenging)"
+    workload = re.search(rf"\b{intensity}\s+(?:(?:course )?load|workload|semester|schedule|term)\b", message, re.I)
+    if not workload:
+        workload = re.fullmatch(
+            rf"\s*(?:(?:i (?:want|prefer)|make|keep) (?:it |a )?)?{intensity}[.!?]*\s*",
+            message, re.I,
+        )
+    if workload:
+        level = workload["level"].lower()
+        fields["preferred_workload"] = (
+            "light" if level == "lighter" else "challenging" if level in {"heavy", "heavier"} else level
+        )
     elif MORE_CHALLENGING.search(message) and (fields["course_count"] or re.search(r"\b(?:want|make|prefer)\b", message, re.I)):
         fields["preferred_workload"] = "challenging"
     courses = course_codes(message)

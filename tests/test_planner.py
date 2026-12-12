@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -126,6 +127,54 @@ class Workflows(unittest.TestCase):
             self.assertEqual(candidate.credits, 16)
             self.assertEqual(len(candidate.sections), 5)
             self.assertIn(sections[-1].id, {section.id for section in candidate.sections})
+
+    def test_live_recommendations_respect_school_and_workload_course_counts(self):
+        from planner.course_load import count_courses
+        from planner.chat import local_schedule_changes
+
+        fixture = demo_snapshot()
+        base = fixture.sections[0]
+        meeting = base.meetings[0]
+        sections = [
+            base.model_copy(update={
+                "id": f"load-{i}", "course_id": f"COMS W49{i:02}", "credits": 3,
+                "meetings": [meeting.model_copy(update={
+                    "start": meeting.start + timedelta(days=i), "end": meeting.end + timedelta(days=i),
+                })],
+            }) for i in range(6)
+        ]
+        for major, phrase, ceiling, count in (
+            ("SEAS-CS-BS", "", 18, 5),
+            ("SEAS-CS-BS", "heavy", 18, 6),
+            ("SEAS-CS-BS", "I want a light schedule", 18, 5),
+            ("CC-CS-BA", "", 18, 5),
+            ("CC-CS-BA", "make it light", 18, 4),
+            ("CC-CS-BA", "I prefer a heavy load", 18, 6),
+            ("CC-CS-BA", "", 12, 4),
+            ("SEAS-CS-BS", "", 12, None),
+            ("SEAS-CS-BS", "heavy", 15, None),
+        ):
+            with self.subTest(major=major, phrase=phrase, ceiling=ceiling):
+                inputs = request()
+                inputs.profile = inputs.profile.model_copy(update={
+                    "major": major, "max_credits": ceiling, **local_schedule_changes(phrase),
+                })
+                snapshot = fixture.model_copy(update={
+                    "major": major, "demo": False, "sections": sections, "requirements": [],
+                })
+                result = PlanningWorkflow().run(inputs, snapshot)
+                if count is None:
+                    self.assertEqual(result.type, "blocked", result)
+                    self.assertIn("RECOMMENDED_LOAD_UNAVAILABLE", result.codes)
+                    self.assertIn("credit and availability limits", result.message)
+                else:
+                    self.assertEqual(result.type, "schedule_result", result)
+                    self.assertEqual(count_courses(result.recommended.candidate.sections), count)
+                    self.assertTrue(all(count_courses(item.candidate.sections) == count for item in result.alternatives))
+        inputs = request()
+        inputs.profile.course_count = 4
+        result = PlanningWorkflow().run(inputs, fixture.model_copy(update={"demo": False}))
+        self.assertIn("BELOW_RECOMMENDED_COURSE_COUNT", result.codes)
 
     def test_only_validator_and_evaluation_can_remove_candidates(self):
         workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
@@ -300,9 +349,14 @@ class Api(unittest.TestCase):
         sections = [s.model_copy(update={"course_id": code}) for s, code in zip(fixture.sections, codes)]
         sections[1].instructor = "BOROWSKI, BRIAN S"
         selected_sections = [sections[i] for i in (1, 2, 5, 6, 7)]
-        snapshot = fixture.model_copy(update={"sections": sections})
+        environment = sections[3].model_copy(update={
+            "id": "environmental-elective", "course_id": "EESC UN1006",
+            "title": "Earth, Environmental, and Climate Science",
+        })
+        snapshot = fixture.model_copy(update={"sections": [*sections, environment]})
         inputs = request()
         inputs.profile.max_credits = 18
+        inputs.profile.preferred_courses = [environment.course_id]
         draft = PlanningWorkflow().run(inputs, snapshot)
         original = Candidate(id="synthetic-selected", sections=selected_sections, credits=15)
         workflow = PlanningWorkflow()
@@ -360,6 +414,16 @@ class Api(unittest.TestCase):
             self.assertEqual(set(additions), {"COMS W3157", "COMS W4170"})
             self.assertIn("Brian S Borowski", combined["follow_up"]["message"])
             self.assertIn("matched review", combined["follow_up"]["message"])
+            for query in ("What CS courses can I add?", "What can I add in computer science?"):
+                answer = ask(query)["result"]
+                self.assertEqual({card["sections"][0]["course_id"] for card in answer["course_suggestions"]},
+                                 {"COMS W3157", "COMS W4170"})
+            advice = ask("What CS classes could I take instead of COMS W3261?")
+            self.assertEqual(advice["result"]["replacement_course"], "COMS W3261")
+            follow_up_drop = ask("Yeah I want to drop it", advice["conversation_id"])["result"]
+            self.assertEqual(follow_up_drop["type"], "schedule_result", follow_up_drop)
+            self.assertIn("Confirm to drop COMS W3261", follow_up_drop["revision_note"])
+            self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], original.id)
             self.assertEqual(ask("How is Brian Browski as a professor?")["result"], combined["follow_up"])
             capped = ask("Add another CS class but keep it at most 15 credits. How is Brian Browski as a professor?")
             self.assertEqual(capped["result"]["type"], "blocked", capped)
@@ -515,6 +579,7 @@ class Api(unittest.TestCase):
         snapshot.sections[:2] = [selected_section, other_section]
         snapshot.reviews = []
         inputs = request()
+        inputs.profile.max_credits = 15
         workflow = PlanningWorkflow()
         result = workflow.run(inputs, snapshot)
         candidate = Candidate(id="saved-section", sections=[selected_section], credits=3)
@@ -598,7 +663,9 @@ class Api(unittest.TestCase):
         app.dependency_overrides[identity] = lambda: self.user
         with TestClient(app) as client, patch("planner.sources.LivePlanner.load_snapshot", new_callable=AsyncMock) as load:
             load.return_value = snapshot
-            draft = client.post("/v1/plans", json=request().model_dump(mode="json")).json()
+            inputs = request()
+            inputs.profile.max_credits = 15
+            draft = client.post("/v1/plans", json=inputs.model_dump(mode="json")).json()
             self.assertEqual(draft["type"], "schedule_result")
             candidate = draft["recommended"]["candidate"]
             closed_id = candidate["sections"][0]["id"]

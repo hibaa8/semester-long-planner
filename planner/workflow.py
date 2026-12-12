@@ -8,7 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .tracing import span
-from .course_load import count_courses, load_guidance
+from .course_load import count_courses, load_guidance, minimum_recommended_courses, recommendation_counts
 from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
                          peak_weekly_class_hours, published_coursework, reported_weekly_hours)
 from .preference_evidence import interest_evidence, matches_interest, review_supports_style, same_instructor
@@ -20,7 +20,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v15"
+SCORING_VERSION = "columbia-rubric-v16"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -809,7 +809,7 @@ class EvaluationAgent:
             citations[source.id] = source
             if policy["targets"]:
                 credit_fit = min(1, candidate.credits / policy["average_credits"])
-                count_target = request.profile.course_count or policy["targets"][0]
+                count_target = next(iter(recommendation_counts(request.profile)), policy["targets"][0])
                 count_fit = min(1, course_total / count_target)
                 components["course_load"] = (credit_fit + count_fit) / 2
             rationale.append(f"{course_total} courses and {candidate.credits:g} credits. {policy['description']}")
@@ -961,6 +961,12 @@ class PlanningWorkflow:
     def prepare(self, request, snapshot, previous=(), *, focus=None):
         if (request.term, request.profile.major) != (snapshot.term, snapshot.major):
             return Blocked(codes=["SNAPSHOT_UNAVAILABLE"], message="This major and term have no available snapshot.")
+        targets = self.recommendation_targets(request, snapshot, focus)
+        minimum = minimum_recommended_courses(request.profile.major)
+        if targets and minimum and targets[0] < minimum:
+            return Blocked(snapshot_id=snapshot.id, codes=["BELOW_RECOMMENDED_COURSE_COUNT"],
+                           message=f"The planner recommends at least {minimum} courses for {load_guidance(request.profile.major)['school']}.",
+                           suggested_change=f"Ask for a {minimum}-course plan, or name a course you want to drop from an existing plan.")
         calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("agent", "Preferences Agent", context={
             "term": request.term, "major": request.profile.major, "snapshot_id": snapshot.id,
@@ -986,9 +992,17 @@ class PlanningWorkflow:
             "availability_block_count": len(request.busy_blocks), "repair": bool(previous),
         }) as agent:
             with span("tool", "Generate bounded section combinations") as details:
-                candidates, limited = self.scheduling.generate(groups, request, previous=previous,
-                                                               use_load_target=not snapshot.demo,
-                                                               requirements=snapshot.requirements, focus=focus)
+                candidates, limited = [], False
+                for target in targets or (request.profile.course_count,):
+                    target_profile = request.profile.model_copy(update={"course_count": target})
+                    target_request = request.model_copy(update={"profile": target_profile})
+                    candidates, capped = self.scheduling.generate(
+                        groups, target_request, previous=previous, use_load_target=not snapshot.demo,
+                        requirements=snapshot.requirements, focus=focus,
+                    )
+                    limited |= capped
+                    if candidates:
+                        break
                 details.update(candidate_ids=[c.id for c in candidates], search_limited=limited)
             shapes = ", ".join(f"{count_courses(c.sections)} courses/{c.credits:g} credits" for c in candidates)
             agent["summary"] = (
@@ -1020,6 +1034,14 @@ class PlanningWorkflow:
                     if any(not self.validator.errors(c, relaxed, snapshot) for c in candidates):
                         suggestion = f"If flexible, remove the block {block.start.isoformat()} to {block.end.isoformat()}."
                         break
+            if targets:
+                counts_text = " or ".join(map(str, targets))
+                return Blocked(
+                    snapshot_id=snapshot.id, search_limited=limited, rejections=rejected,
+                    codes=["RECOMMENDED_LOAD_UNAVAILABLE", *counts],
+                    message=f"I couldn't find a verified {counts_text}-course schedule within your current credit and availability limits.",
+                    suggested_change=suggestion or "If your credit limit or availability is flexible, tell me what I can adjust.",
+                )
             return Blocked(snapshot_id=snapshot.id, search_limited=limited, rejections=rejected,
                            codes=[code for code, _ in counts.most_common()] or ["NO_CANDIDATES"],
                            suggested_change=suggestion,
@@ -1027,14 +1049,26 @@ class PlanningWorkflow:
                                     if limited else "No valid schedule matches these inputs."))
         return candidates, valid, limited, rejected
 
+    @staticmethod
+    def recommendation_targets(request, snapshot, focus):
+        if snapshot.demo or (focus and focus.locked_sections is not None):
+            return ()
+        return recommendation_counts(request.profile)
+
     def revisit(self, request, snapshot, current, *, focus=None, earlier=()):
+        targets = self.recommendation_targets(request, snapshot, focus)
+        if targets:
+            minimum = minimum_recommended_courses(request.profile.major)
+            if minimum and targets[0] < minimum:
+                return None
         unique = {}
         for run in (current, *earlier):
             for item in (run.recommended, *run.alternatives, *run.rejected):
                 if item.candidate:
                     unique.setdefault(item.candidate.id, item.candidate)
         candidates = [candidate for candidate in unique.values()
-                      if not focus or (focus.keeps_sections(candidate) and focus.accepts_additions(candidate.sections))]
+                      if (not targets or count_courses(candidate.sections) == targets[0])
+                      and (not focus or (focus.keeps_sections(candidate) and focus.accepts_additions(candidate.sections)))]
         previous = current.recommended.candidate.sections
         calendar_exempt = (focus.locked_sections or ()) if focus and request.google_calendar_ids else ()
         with span("validator", "Validator · review existing candidates") as details:
