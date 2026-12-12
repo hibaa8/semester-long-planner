@@ -15,14 +15,15 @@ from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, esti
 from .preference_evidence import (DIRECT_INTEREST_MATCH, interest_evidence, interest_program, matches_interest,
                                   review_supports_style, same_instructor)
 from .programs import (APMA_CODE, MODELED_PROGRAMS, applied_math_bs_technical_codes, applied_math_ms_section, CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
-                       computer_science_subject, completed_course_codes, needs_college_seminar_permission, requirement_priority, sequence_courses)
+                       computer_science_subject, completed_course_codes, cs_physics_sequence_matches,
+                       engineering_cs_year_courses, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v18"
+SCORING_VERSION = "columbia-rubric-v19"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -30,6 +31,20 @@ CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH"
 def major_adjacent(code):
     subject = code.split()[0]
     return subject in CS_RELATED_DEPARTMENTS or computer_science_subject(subject)
+
+
+def cs_degree_related(profile, sections, requirements, major_courses, *, credited=None):
+    """Identify CS work and specifically relevant ways to fill open schedule slots."""
+    if not profile.major.endswith(("-CS-BS", "-CS-BA")):
+        return set()
+    named = ({code for code, priority in credited.items() if priority >= 2} if credited is not None else
+             {course for rule in requirements if requirement_priority(rule) >= 2 for course in rule.courses})
+    technical = {code for rule in requirements if rule.source.id == "seas-cs-technical-electives"
+                 for code in rule.courses if major_adjacent(code)}
+    return major_courses | named | technical | {
+        section.course_id for section in sections
+        if any(matches_interest(section, interest) for interest in profile.interests)
+    }
 
 
 def is_unrequested_quantitative(section, profile):
@@ -70,6 +85,7 @@ def eligible_sections(sections, request, *, calendar_exempt=()):
         and (not section.prerequisites or any(set(option) <= completed for option in section.prerequisites))
         and not needs_college_seminar_permission(section.course_id)
         and (not profile.major.startswith("CC-") or set(CORE_PREREQUISITES.get(section.course_id, ())) <= completed)
+        and (profile.major != "SEAS-CS-BS" or cs_physics_sequence_matches(section.course_id, completed))
         and all(allowed_times(meeting, profile) for meeting in section.meetings)
         and (section.id in calendar_exempt or not any(
             meeting.overlaps(block) for meeting in section.meetings for block in request.busy_blocks
@@ -127,7 +143,8 @@ def automatic_alternatives(major, requirements):
     # automatically filling a term with substitutes rarely advances the degree.
     if major.endswith(("-CS-BS", "-CS-BA")):
         restrictions = CS_EQUIVALENTS if major == "SEAS-CS-BS" else CS_BA_EQUIVALENTS
-        return (*restrictions, *(set(rule.courses) for rule in requirements if "-cs-math-" in rule.source.id))
+        return (*restrictions, *(set(rule.courses) for rule in requirements
+                                if "-cs-math-" in rule.source.id or rule.source.id.startswith("seas-core-cs-science-")))
     if major == "SEAS-MECE-BS":
         return tuple(set(rule.courses) for rule in requirements if rule.source.id.startswith("seas-mece-choice-"))
     if major.endswith("-PSYC-BA"):
@@ -267,11 +284,11 @@ class PreferencesAgent:
     def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=(), section_pool=None) -> list[list[Section]]:
         completed = completed_course_codes(request.profile.completed_courses)
         interests = set(request.profile.interests)
-        minor = planning_minor(request.profile)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         assigned = requirement_assignment(snapshot.requirements, completed, planned)
         needed = defaultdict(int)
         sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
+        cs_year = engineering_cs_year_courses(request.profile)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         technical = applied_math_bs_technical_codes(request.profile.major, snapshot.sections)
         redundant = set()
@@ -317,12 +334,12 @@ class PreferencesAgent:
             return (not possible, course in completed,
                     not (course in sequence and needed[course] >= (3 if snapshot.demo else 2)),
                     needed[course] != 4, needed[course] != 2, needed[course] != 3,
+                    course not in cs_year or needed[course] < 2,
                     course not in preferred, snapshot.demo and not teacher,
                     request.profile.major == APMA_CODE and course not in major_courses,
                     course not in major_courses and (not match or snapshot.demo), -needed[course], not teacher,
                     course not in unlocks, -match, course not in major_courses, course not in technical,
                     request.profile.major == APMA_CODE and not major_adjacent(course),
-                    -(max(matches_interest(s, minor) for s in group) if minor else 0),
                     senior_cs and not major_adjacent(course) and needed[course] == 1,
                     (course_level(course) or 5000) if request.profile.preferred_workload == "light" else 0,
                     -enrollment, course)
@@ -535,7 +552,8 @@ class SchedulingAgent:
         if use_load_target and limit > 1:
             degree_courses = {course for rule in requirements if requirement_priority(rule) >= 2
                               for course in rule.courses}
-            priority_courses = major_courses | degree_courses | technical | preferred
+            cs_related = cs_degree_related(request.profile, (group[0] for group in groups), requirements, major_courses)
+            priority_courses = major_courses | degree_courses | technical | cs_related | preferred
             priority_indices = tuple(
                 i for i in all_indices
                 if groups[i][0].course_id in priority_courses
@@ -545,14 +563,13 @@ class SchedulingAgent:
             )
             if priority_indices and priority_indices != all_indices:
                 # Reserve space and time for the full catalog if the focused pool cannot fill the term.
-                phase = (examined + 2_000, monotonic() + .06)
+                phase = (examined + 2_000, monotonic() + (.10 if cs_related else .06))
                 for candidate in proposals(target, priority_indices, phase):
                     candidates.setdefault(candidate.id, candidate)
-                    if len(candidates) >= max(1, limit // 3):
+                    if len(candidates) >= max(1, limit // (2 if cs_related else 3)):
                         break
 
-            minor = planning_minor(request.profile)
-            interests = [*request.profile.interests, *([minor] if minor else [])]
+            interests = request.profile.interests
             if interests:
                 by_interest = [sorted((i for i in all_indices if max(matches_interest(s, interest) for s in groups[i])),
                                       key=lambda i: (-max(matches_interest(s, interest) for s in groups[i]), i))
@@ -692,6 +709,8 @@ class Validator:
             if request.profile.major.startswith("CC-") and not set(
                 CORE_PREREQUISITES.get(section.course_id, ())
             ) <= completed:
+                codes.add("PREREQ_UNMET")
+            if request.profile.major == "SEAS-CS-BS" and not cs_physics_sequence_matches(section.course_id, completed):
                 codes.add("PREREQ_UNMET")
             if section.course_id in completed:
                 codes.add("ALREADY_COMPLETED")
@@ -928,6 +947,7 @@ class EvaluationAgent:
         missing = {candidate.id: len(focus.missing(candidate, contexts[candidate.id])) if focus else 0
                    for candidate in valid}
         sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
+        cs_year = engineering_cs_year_courses(request.profile)
         completed = completed_course_codes(request.profile.completed_courses)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
@@ -960,8 +980,10 @@ class EvaluationAgent:
             interest_fit = sum(sum(sorted((strength for strength in strengths if strength), reverse=True)[:2])
                                for strengths in interest_matches)
             major_count = len(courses & major_courses)
+            cs_related = cs_degree_related(request.profile, candidate.sections, snapshot.requirements, major_courses,
+                                            credited=credited)
             minor_match = max((matches_interest(section, minor) for section in candidate.sections
-                               if section.course_id not in major_courses and section.course_id not in credited),
+                               if section.course_id not in major_courses and credited.get(section.course_id, 0) < 2),
                               default=0) if minor else 0
             concentration = 0
             related_electives = 0
@@ -979,15 +1001,18 @@ class EvaluationAgent:
                 ) - 2)
             progress_tier = (
                 -sum(course in sequence and priority >= (3 if snapshot.demo else 2) for course, priority in credited.items()),
-                -levels[4], -levels[2], -levels[3], -len(courses & preferred), -professors if snapshot.demo else 0,
+                -levels[4], -levels[2], -levels[3],
+                -sum(course in cs_year and priority >= 2 for course, priority in credited.items()),
+                -len(courses & preferred), -professors if snapshot.demo else 0,
                 -major_count if request.profile.major == APMA_CODE else 0,
                 -len(courses & technical),
                 -interest_coverage if not snapshot.demo else 0, -direct_interest_coverage if not snapshot.demo else 0,
                 -interest_fit if not snapshot.demo else 0,
                 -(major_count if snapshot.demo else min(major_count, major_focus)), -professors, -major_count,
-                -levels[1], -minor_match,
-                -sum(major_adjacent(code) for code in courses & technical), concentration, -related_electives,
-                unrelated if not snapshot.demo else 0,
+                concentration, -len(courses & cs_related) if not snapshot.demo else 0,
+                -sum(major_adjacent(code) for code in courses & technical),
+                -related_electives, -levels[1],
+                unrelated if not snapshot.demo else 0, -minor_match,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
                                     if credited.get(course, 0) <= 1}

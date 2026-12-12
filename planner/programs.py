@@ -292,6 +292,28 @@ def engineering_core_rules(url):
     ]
 
 
+SEAS_CS_SCIENCE = (
+    ("Physics I", ("PHYS UN1401", "PHYS UN1601", "PHYS UN2801")),
+    ("Physics II", ("PHYS UN1402", "PHYS UN1602", "PHYS UN2802")),
+    ("Chemistry or biology", ("CHEM UN1403", "CHEM UN1404", "CHEM UN1604", "CHEM UN2045", "EEEB UN2001")),
+    ("Physics or chemistry lab", ("PHYS UN1494", "PHYS UN3081", "CHEM UN1500", "CHEM UN1507", "CHEM UN3085")),
+)
+
+
+def engineering_cs_science_rules():
+    """Named first- and second-year science options from the Engineering CS degree track."""
+    return [
+        Requirement(source=Citation(id=f"seas-core-cs-science-{index}", kind="requirement",
+                                    title=title, url=CS_PROGRAM), courses=list(courses), count=1)
+        for index, (title, courses) in enumerate(SEAS_CS_SCIENCE, 1)
+    ]
+
+
+def cs_physics_sequence_matches(course, completed):
+    first, second = SEAS_CS_SCIENCE[0][1], SEAS_CS_SCIENCE[1][1]
+    return course not in second or first[second.index(course)] in completed
+
+
 def environmental_engineering_rules():
     # Fixed courses and unambiguous choices from the published sample sequence.
     # Paired chemistry/lab sequences and adviser-dependent electives need separate verification.
@@ -368,9 +390,24 @@ SEAS_CS_SEQUENCE = {
 }
 
 
+SEAS_CS_SCHOOL_SEQUENCE = {
+    1: {"ENGL CC1010", "ENGI E1102"} | {course for _, courses in SEAS_CS_SCIENCE[:3] for course in courses},
+    2: {"ECON UN1105", "HUMA UN1121", "HUMA UN1123", "APMA E2000"} | set(SEAS_CS_SCIENCE[3][1]),
+}
+
+
+def engineering_cs_year_courses(profile):
+    if profile.major != "SEAS-CS-BS":
+        return set()
+    return SEAS_CS_SEQUENCE.get(profile.year, set()) | SEAS_CS_SCHOOL_SEQUENCE.get(profile.year, set())
+
+
 def sequence_courses(profile, rules, term=None):
     year, major = profile.year, profile.major
     major_sequence = major_sequence_courses(profile, rules, term)
+    if major == "SEAS-CS-BS":
+        school_sequence = set().union(*(courses for start, courses in SEAS_CS_SCHOOL_SEQUENCE.items() if start <= year))
+        return major_sequence | school_sequence
     if not major.startswith("CC-"):
         return major_sequence
     core_sequence = {code for start, requirements in CC_CORE_SEQUENCE.items() if start <= year

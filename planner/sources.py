@@ -23,7 +23,7 @@ from .programs import (
     CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
     PSYCHOLOGY_SPECIAL_ELECTIVE, applied_math_ms_rules, applied_math_ms_section, applied_mathematics_rules,
     college_core_rules, college_rules,
-    computer_science_subject, engineering_core_rules, environmental_engineering_rules,
+    computer_science_subject, engineering_core_rules, engineering_cs_science_rules, environmental_engineering_rules,
     expand_college_science, gs_core_rules, mechanical_engineering_rules,
 )
 from .schema import Citation, Interval, Requirement, Review, Section, TermSnapshot
@@ -139,6 +139,22 @@ def prerequisites(block, code):
     }:
         return [[structures, probability] for structures in values
                 for probability in ("MATH UN2015", "STAT UN1201", "STAT GU4001", "IEOR E3658")]
+    if code == "COMS W4232" and any(value in " ".join(sentence.split()) for value in ("COMS W4231", "CSOR W4231")):
+        # The degree catalog names Analysis of Algorithms as the prerequisite.
+        return [["COMS W4231"]]
+    if code == "COMS W4261" and set(values) >= {"COMS W3261", "CSOR W4231"} and "discrete math and probability" in sentence.casefold():
+        return [[theory, "COMS W3203", probability] for theory in ("COMS W3261", "CSOR W4231")
+                for probability in ("MATH UN2015", "IEOR E3658", "STAT UN1201", "STAT GU4001")]
+    if code == "COMS W3770" and "familiarity with mathematical proof writing" in sentence.casefold():
+        sentence = re.split(r"familiarity with mathematical proof writing", sentence, maxsplit=1, flags=re.I)[0].strip()
+        # Discrete Mathematics covers the proof-writing preparation named in the Bulletin.
+        sentence += " and (COMS W3203)"
+    if code == "COMS W4774" and "COMS W4771" in " ".join(sentence.split()) and "multivariate calculus" in sentence.casefold():
+        # A conservative documented path through the background listed in the Bulletin.
+        return [list(dict.fromkeys(("COMS W4771", "COMS W3134", "CSOR W4231", calculus, linear, probability)))
+                for calculus in ("MATH UN1201", "MATH UN1205", "APMA E2000")
+                for linear in ("MATH UN2010", "MATH UN2015", "APMA E3101", "COMS W3251")
+                for probability in ("MATH UN2015", "IEOR E3658", "STAT UN1201", "STAT GU4001")]
     if code in {"COMS W4170", "COMS W4705"} and set(values) == {
         "COMS W3134", "COMS W3136", "COMS W3137"
     }:
@@ -476,6 +492,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
             "earth-environmental-engineering", "applied-physics-applied-mathematics", "chemical-engineering",
         )
         related = ("mathematics", "statistics", "economics")
+        if major == "SEAS-CS-BS":
+            related += ("physics", "chemistry", "ecology-evolution-environmental-biology")
         if major == "SEAS-MECE-BS":
             subjects = ("mechanical-engineering", "applied-physics-applied-mathematics", "civil-engineering-engineering-mechanics",
                         "electrical-engineering", "industrial-engineering-operations-research", "computer-science")
@@ -505,7 +523,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         raise SourceUnavailable("The Columbia Bulletin could not be reached. Try again or configure a verified snapshot.")
     requirements = []
     if major == "SEAS-CS-BS":
-        requirements = program_requirements(results[0])
+        requirements = [*program_requirements(results[0]), *engineering_cs_science_rules()]
     elif major.endswith("-CS-BA"):
         requirements = arts_cs_requirements(results[0], major)
     templates, sections = {}, {}
