@@ -130,8 +130,16 @@ class InstructorLookup(unittest.TestCase):
         ):
             chat_id = self.send("What courses does Tony Dear teach?")["conversation_id"]
             from uuid import UUID
-            # Existing production chats lack the new saved instructor fields.
+            from planner.schema import ChatInput, ChatResult, Message
+            # Existing production chats can already contain the failed follow-up.
             user = self.app.dependency_overrides[identity]()
+            followup = "what are his reviews like for ARTIFICIAL INTELLIGENCE"
+            id_ = uuid4()
+            self.app.state.store.put("messages", user, id_, (
+                ChatInput(message=followup, client_message_id=id_, conversation_id=UUID(chat_id)),
+                ChatResult(message_id=id_, conversation_id=UUID(chat_id),
+                           result=Message(message="Which course should I look up?")),
+            ))
             state = self.app.state.store.get("conversations", user, UUID(chat_id))
             state.review_instructor = state.review_term = None
             self.app.state.store.put("conversations", user, UUID(chat_id), state)

@@ -33,7 +33,7 @@ from .assistant_research import AcademicResearchAgent, contextual_guidance, publ
 from .chat import (ANOTHER_SCHEDULE, BUSINESS_COURSE_BROWSE, CALENDAR_EXPORT, COURSE_INSTRUCTOR_OPINION,
                    COURSE_SUGGESTIONS, COURSE_SWAP, COURSE_WORKLOAD_QUESTION, CS_ADDITION, CS_COURSE_QUESTION, CS_REPLACEMENT,
                    DIVERSIFY_SCHEDULE, DROP_ACTION, DROP_WITH_EMAIL, EMAIL_DRAFT, FRESH_PLAN, INSTRUCTOR_OPINION,
-                   INSTRUCTOR_QUESTION, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
+                   INSTRUCTOR_QUESTION, INSTRUCTOR_REVIEW_FOLLOWUP, MANAGE_PLAN, NAMED_PROFESSOR_QUESTION, NEW_PLAN,
                    PROFESSOR_REVIEWS, PROPOSAL_REFERENCE, REGISTRATION_QUESTION, REPLACEMENT_ADVICE, REPLACEMENT_QUESTION,
                    REVISION_FIELDS, REVISION_LIST_FIELDS, SAVED_SCHEDULE, UNSPECIFIED_TERM, WORKLOAD_COMPARISON,
                    ChatRouter, CourseAssistant, PreferencesIntake, course_codes, course_discovery_topic,
@@ -1630,13 +1630,15 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         instructor_query = instructor_lookup(body.message, conversation.review_instructor) if inputs is None else None
         review_term = conversation.review_term
         if inputs is None and instructor_query is None and body.conversation_id:
-            # Threads written before instructor context was saved can still resume the preceding lookup.
-            if instructor_lookup(body.message, "previous instructor"):
-                turns = store.chat_turns(user, conversation_id)
-                if turns and (previous_lookup := instructor_lookup(turns[-1][0].message)):
-                    preceding = turns[-1][0].message
-                    instructor_query = instructor_lookup(body.message, previous_lookup[0])
-                    review_term = requested_term(preceding)
+            # Older threads may already contain an unanswered instructor follow-up.
+            if INSTRUCTOR_REVIEW_FOLLOWUP.search(body.message):
+                for preceding, _ in reversed(store.chat_turns(user, conversation_id)):
+                    if previous_lookup := instructor_lookup(preceding.message):
+                        instructor_query = instructor_lookup(body.message, previous_lookup[0])
+                        review_term = requested_term(preceding.message)
+                        break
+                    if not INSTRUCTOR_REVIEW_FOLLOWUP.search(preceding.message):
+                        break
 
         named_question = NAMED_PROFESSOR_QUESTION.search(body.message) if inputs is None and not instructor_query else None
         professor = (named_question["how"] or named_question["reviews"]) if named_question else None
