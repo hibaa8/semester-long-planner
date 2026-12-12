@@ -106,7 +106,7 @@ class MajorCoverage(unittest.IsolatedAsyncioTestCase):
             ("COMS W4172", "3D User Interfaces and Augmented Reality", ""),
             ("COMS W4460", "Technology Entrepreneurship", "Build new products and launch companies."),
             ("IEOR E4998", "Management of Technology Innovation", ""),
-            ("POLS GU4280", "American Social Science", "An overview of political science and psychology."),
+            ("POLS GU4434", "Ethnic Politics", "An overview of political science and psychology."),
             ("GAPP IA2100", "Public Policy", "Discuss links to history and psychology."),
             ("PSYC UN2235", "Thinking and Decision Making", ""),
             ("PSYC UN1001", "The Science of Psychology", ""),
