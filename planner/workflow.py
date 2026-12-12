@@ -23,7 +23,7 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v19"
+SCORING_VERSION = "columbia-rubric-v20"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -102,26 +102,42 @@ def planning_minor(profile):
     return None if resolve_major(school, profile.minor) == profile.major else profile.minor
 
 
-def interest_fit_notes(request, snapshot, candidate):
+def preference_courses(sections, preference):
+    """Use direct department matches for named disciplines when available."""
+    program = interest_program(preference)
+    sections = tuple(sections)
+    direct = {section.course_id for section in sections
+              if section.credits and program and section.course_id.split()[0] in program.subjects}
+    return direct or {section.course_id for section in sections
+                      if section.credits and matches_interest(section, preference)}
+
+
+def interest_fit_notes(request, snapshot, candidate, alternatives):
     eligible = eligible_sections(snapshot.sections, request)
-    planned = [section for section in candidate.sections if section.credits]
+    planned = {section.course_id for section in candidate.sections if section.credits}
+    alternate = {section.course_id for item in alternatives for section in item.candidate.sections if section.credits}
     completed = completed_course_codes(request.profile.completed_courses)
     notes = []
     for interest in request.profile.interests:
         program = interest_program(interest)
+        matches = preference_courses(snapshot.sections, interest)
+        if planned & matches:
+            continue
+        if alternate & matches:
+            codes = ", ".join(sorted(alternate & matches)[:3])
+            notes.append(f"Other valid schedules include {codes} for your interest in {interest}.")
+            continue
+        if any(section.course_id in matches for section in eligible):
+            notes.append(f"Some sections related to {interest} were individually eligible. The search found no fit "
+                         "in the recommended schedule given degree progress and schedule conflicts.")
+            continue
         if not program:
-            if not any(matches_interest(section, interest) for section in planned):
-                notes.append(f"No verified course match for {interest} made this schedule.")
+            notes.append(f"No verified course match for {interest} made this schedule.")
             continue
-        if any(section.course_id.split()[0] in program.subjects for section in planned):
-            continue
-        if any(section.course_id.split()[0] in program.subjects for section in eligible):
-            notes.append(f"No {program.name} course made this schedule. Some sections were individually eligible, "
-                         "but the final recommendation also accounts for degree progress and schedule conflicts.")
-            continue
-        offerings = [section for section in snapshot.sections if section.course_id.split()[0] in program.subjects]
         reasons = set()
-        for section in offerings:
+        for section in snapshot.sections:
+            if section.course_id not in matches:
+                continue
             if section.course_id in completed:
                 reasons.add("already completed")
             elif section.status != "open":
@@ -137,6 +153,7 @@ def interest_fit_notes(request, snapshot, candidate):
         detail = f" The catalog showed sections with these limits: {', '.join(sorted(reasons))}." if reasons else ""
         notes.append(f"No eligible {program.name} section was verified for this term.{detail}")
     return notes
+
 
 def automatic_alternatives(major, requirements):
     # A student may explicitly request another course in these slots, but
@@ -549,6 +566,21 @@ class SchedulingAgent:
         target = request.profile.course_count
         all_indices = tuple(i for i, choices in enumerate(bundles) if choices)
         candidates = {}
+        minor = planning_minor(request.profile) if not focus and not previous else None
+        def try_anchors(indices, anchors, capacity, ceiling):
+            stop_at = min(ceiling, len(candidates) + capacity)
+            if len(candidates) >= stop_at:
+                return
+            mixes = {frozenset(s.course_id for s in candidate.sections) for candidate in candidates.values()}
+            phase = (examined + 2_000, monotonic() + .045)
+            for candidate in proposals(target, indices, phase, anchors=anchors):
+                mix = frozenset(s.course_id for s in candidate.sections)
+                if mix not in mixes:
+                    candidates[candidate.id] = candidate
+                    mixes.add(mix)
+                if len(candidates) >= stop_at:
+                    break
+
         if use_load_target and limit > 1:
             degree_courses = {course for rule in requirements if requirement_priority(rule) >= 2
                               for course in rule.courses}
@@ -569,31 +601,40 @@ class SchedulingAgent:
                     if len(candidates) >= max(1, limit // (2 if cs_related else 3)):
                         break
 
+            minor_indices = []
+            if minor:
+                possible_minor = preference_courses(
+                    (section for i in all_indices for bundle in bundles[i] for section in bundle), minor
+                )
+                minor_indices = [i for i in all_indices if groups[i][0].course_id in possible_minor][:12]
+
             interests = request.profile.interests
-            if interests:
-                by_interest = [sorted((i for i in all_indices if max(matches_interest(s, interest) for s in groups[i])),
-                                      key=lambda i: (-max(matches_interest(s, interest) for s in groups[i]), i))
-                               for interest in interests]
-                # Give each interest and its strongest cross-department match a chance to anchor a schedule.
-                interest_courses = list(dict.fromkeys(
-                    i for rank in range(6) for matches in by_interest for i in matches[rank:rank + 1]))[:16]
+            by_interest = [sorted((i for i in all_indices if max(matches_interest(s, interest) for s in groups[i])),
+                                  key=lambda i: (-max(matches_interest(s, interest) for s in groups[i]), i))
+                           for interest in interests]
+            # Give each interest and its strongest cross-department match a chance to anchor a schedule.
+            interest_courses = list(dict.fromkeys(
+                i for rank in range(6) for matches in by_interest for i in matches[rank:rank + 1]))[:16]
+            if interest_courses:
+                interest_limit = max(len(candidates), limit - (2 if minor_indices else 0))
+                # Explore both a degree-first term and combinations that cover several interests.
+                pools = (
+                    tuple(dict.fromkeys((*priority_indices, *interest_courses))),
+                    tuple(dict.fromkeys((*interest_courses, *priority_indices))),
+                    tuple(dict.fromkeys((*interest_courses, *all_indices))),
+                )
+                for pool in dict.fromkeys(pools):
+                    try_anchors(pool, interest_courses, 2, interest_limit)
+
+            if minor_indices:
+                # Try one minor course alongside degree progress, including a mix with other interests.
+                try_anchors(priority_indices, minor_indices, 1, limit)
                 if interest_courses:
-                    mixes = {frozenset(s.course_id for s in candidate.sections) for candidate in candidates.values()}
-                    # Try fitting an elective around degree courses first, then around any eligible courses.
-                    pools = [priority_indices, all_indices] if priority_indices != all_indices else [all_indices]
-                    for indices in pools:
-                        stop_at = min(limit, len(candidates) + (4 if len(pools) == 1 else 2))
-                        phase = (examined + 2_000, monotonic() + .06)
-                        # Search with other interest matches near the anchor so a single
-                        # recommendation can cover several interests.
-                        pool = tuple(dict.fromkeys((*interest_courses, *indices)))
-                        for candidate in proposals(target, pool, phase, anchors=interest_courses):
-                            mix = frozenset(s.course_id for s in candidate.sections)
-                            if mix not in mixes:
-                                candidates[candidate.id] = candidate
-                                mixes.add(mix)
-                            if len(candidates) >= stop_at:
-                                break
+                    leading_interests = [matches[0] for matches in by_interest if matches]
+                    combined = tuple(dict.fromkeys((*leading_interests, *priority_indices)))
+                    try_anchors(combined, minor_indices, 1, limit)
+                if all_indices != priority_indices:
+                    try_anchors(all_indices, minor_indices, 1, limit)
 
             preferred_load = target or (policy["targets"][0] if policy and policy["targets"] else None)
             major_target = min(major_suffix[0], preferred_load or 4)
@@ -693,7 +734,8 @@ class Validator:
         if request.profile.course_count and count_courses(candidate.sections) != request.profile.course_count:
             codes.add("COURSE_COUNT_MISMATCH")
         credited_courses = [s.course_id for s in candidate.sections if s.credits]
-        if len(credited_courses) != len(set(credited_courses)):
+        unique_courses = set(credited_courses)
+        if len(credited_courses) != len(unique_courses) or any(len(unique_courses & group) > 1 for group in COURSE_ALIASES):
             codes.add("DUPLICATE_COURSE")
         if len({s.id for s in candidate.sections}) != len(candidate.sections):
             codes.add("DUPLICATE_SECTION")
@@ -951,7 +993,9 @@ class EvaluationAgent:
         completed = completed_course_codes(request.profile.completed_courses)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
-        minor = planning_minor(request.profile)
+        minor = planning_minor(request.profile) if not previous and not focus else None
+        minor_courses = preference_courses(snapshot.sections, minor) if minor else set()
+        final_term = request.term == request.profile.graduation_term
         technical = applied_math_bs_technical_codes(request.profile.major, snapshot.sections)
         major_focus = 3 if (request.profile.major in {APMA_CODE, "SEAS-MECE-BS", "SEAS-EEE-BS"} or (
             request.profile.year >= 4 and request.profile.major.endswith(("-CS-BS", "-CS-BA"))
@@ -982,9 +1026,7 @@ class EvaluationAgent:
             major_count = len(courses & major_courses)
             cs_related = cs_degree_related(request.profile, candidate.sections, snapshot.requirements, major_courses,
                                             credited=credited)
-            minor_match = max((matches_interest(section, minor) for section in candidate.sections
-                               if section.course_id not in major_courses and credited.get(section.course_id, 0) < 2),
-                              default=0) if minor else 0
+            minor_fit = bool(courses & minor_courses)
             concentration = 0
             related_electives = 0
             if ((request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4)
@@ -1006,13 +1048,15 @@ class EvaluationAgent:
                 -len(courses & preferred), -professors if snapshot.demo else 0,
                 -major_count if request.profile.major == APMA_CODE else 0,
                 -len(courses & technical),
+                -levels[1] if final_term and (minor or request.profile.interests) else 0,
                 -interest_coverage if not snapshot.demo else 0, -direct_interest_coverage if not snapshot.demo else 0,
                 -interest_fit if not snapshot.demo else 0,
-                -(major_count if snapshot.demo else min(major_count, major_focus)), -professors, -major_count,
+                -(major_count if snapshot.demo else min(major_count, major_focus)), -professors,
+                -major_count, -minor_fit,
                 concentration, -len(courses & cs_related) if not snapshot.demo else 0,
                 -sum(major_adjacent(code) for code in courses & technical),
                 -related_electives, -levels[1],
-                unrelated if not snapshot.demo else 0, -minor_match,
+                unrelated if not snapshot.demo else 0,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
                                     if credited.get(course, 0) <= 1}
@@ -1322,7 +1366,9 @@ class PlanningWorkflow:
                 f"This schedule is below the school's {policy['average_credits']:g}-credit average for eight-term "
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
-        preference_notes = interest_fit_notes(request, snapshot, winner.candidate) if request.profile.interests and not snapshot.demo else []
+        preference_notes = interest_fit_notes(request, snapshot, winner.candidate, alternatives) if (
+            request.profile.interests and not snapshot.demo
+        ) else []
         if not snapshot.demo and request.profile.major == APMA_CODE:
             technical = applied_math_bs_technical_codes(APMA_CODE, winner.candidate.sections)
             assigned = course_requirement_priorities(
@@ -1334,11 +1380,19 @@ class PlanningWorkflow:
                 preference_notes.append("Applied Mathematics technical elective options include " +
                                         ", ".join(sorted(technical)) + ". Confirm elective credit with your adviser.")
         if (minor := planning_minor(request.profile)) and not snapshot.demo:
-            matches = sorted({s.course_id for s in winner.candidate.sections if matches_interest(s, minor)})
+            minor_courses = preference_courses(snapshot.sections, minor)
+            matches = sorted({s.course_id for s in winner.candidate.sections} & minor_courses)
+            alternatives_with_minor = sorted({s.course_id for item in alternatives
+                                              for s in item.candidate.sections} & minor_courses)
             if matches:
                 preference_notes.append(f"Related to your {minor} minor: {', '.join(matches)}. Confirm minor credit in Stellic.")
+            elif alternatives_with_minor:
+                preference_notes.append(
+                    f"Other valid schedules include {', '.join(alternatives_with_minor[:3])} for your {minor} minor. "
+                    "The recommended schedule prioritizes your degree progress. Confirm minor credit in Stellic."
+                )
             else:
-                preference_notes.append(f"No verified course related to your {minor} minor made this schedule.")
+                preference_notes.append(f"The search found no verified fit for your {minor} minor within this schedule.")
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
                               demo=snapshot.demo, scoring_version=SCORING_VERSION, warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
