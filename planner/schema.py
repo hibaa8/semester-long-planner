@@ -236,6 +236,7 @@ class ScheduleResult(StrictModel):
     rubric: dict[str, float] = Field(default_factory=dict)
     load_guidance: str | None = None
     major_fit_note: str | None = None
+    interest_fit_notes: list[str] = Field(default_factory=list)
     revision_note: str | None = None
     generated_count: int
     validated_count: int

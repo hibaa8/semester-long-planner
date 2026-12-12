@@ -17,7 +17,7 @@ from .coursework import catalog_expectations
 from .directory import bulletin_index_fingerprint, directory_rows, merge_directory
 from .guardrails import public_evidence_get
 from .major_registry import MAJORS
-from .preference_evidence import TEACHING_STYLES, catalog_search_terms, normalized_name, same_instructor, supports_style
+from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest_program, normalized_name, same_instructor, supports_style
 from .programs import (
     APMA_CODE, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS,
     CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
@@ -404,7 +404,7 @@ def elective_rules(sections, major="SEAS-CS-BS"):
     ]
 
 
-async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None) -> TermSnapshot:
+async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, policies, *, stored=None, interest_urls=()) -> TermSnapshot:
     if major not in PROGRAM_URLS:
         raise SourceUnavailable("The Columbia Bulletin program could not be matched for this school and major.")
     if term not in TERM_DATES:
@@ -460,7 +460,7 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                 *(f"{COLLEGE}/{subject}/" for subject in related),
                 f"{CORE}/university-writing/", f"{CORE}/art-humanities/", f"{CORE}/music-humanities/"]
         core_rules = engineering_core_rules(ENGINEERING_CORE)
-    urls = list(dict.fromkeys(url for url in urls if url))
+    urls = list(dict.fromkeys(url for url in (*urls, *interest_urls) if url))
 
     async def fetch(url):
         with span("tool", "Fetch Columbia Bulletin", source=url) as details:
@@ -696,7 +696,9 @@ class LivePlanner:
 
     async def load_snapshot(self, request):
         term, major = request.term, request.profile.major
-        key = term, major
+        interest_urls = tuple(sorted({program.catalog_url or program.url for interest in request.profile.interests
+                                      if (program := interest_program(interest))}))
+        key = term, major, interest_urls
         with span("skill", "Load term sections and program rules", term=term) as details:
             cached = self.snapshots.get(key)
             if cached and monotonic() < cached[0]:
@@ -705,7 +707,8 @@ class LivePlanner:
             else:
                 async with httpx.AsyncClient(timeout=httpx.Timeout(8, connect=4), follow_redirects=True,
                                              transport=self.transport) as client:
-                    snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored)
+                    snapshot = await fetch_snapshot(client, term, major, self.policies, stored=self.stored,
+                                                    interest_urls=interest_urls)
                 self.snapshots[key] = (monotonic() + 300, snapshot)
                 details["cache_hit"] = False
             details.update(section_count=len(snapshot.sections), snapshot_id=snapshot.id)

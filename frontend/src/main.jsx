@@ -299,6 +299,7 @@ function Schedule({ result, calendarEnabled, onSelect, onSkip, comparable, selec
       {result.demo && <span className="mode">Demo data</span>}</div>
     {result.revision_note && <p>{result.revision_note}</p>}
     {result.major_fit_note && <p className="major-fit"><Sparkles size={15} aria-hidden="true" />{result.major_fit_note}</p>}
+    {result.interest_fit_notes?.map(note => <p key={note} className="muted">{note}</p>)}
     <Metrics entries={[[ 'Courses', courseCount ], [ 'Credits', candidate.credits ], [ 'Valid schedules', `${result.validated_count} / ${result.generated_count}` ], [ 'Score', `${(score * 10).toFixed(2)} / 10` ]]} />
     <ul className="courses">{candidate.sections.map(section => {
       const meetings = [...new Set((section.meetings || []).map(m => displayTime.format(new Date(m.start))))];

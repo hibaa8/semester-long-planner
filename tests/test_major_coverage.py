@@ -74,3 +74,73 @@ class MajorCoverage(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(major_course_codes(major, snapshot.sections, snapshot.requirements), {"SOCI UN1000"})
                     self.assertTrue(any("Check which courses count toward your major" in warning for warning in snapshot.warnings))
+
+    async def test_interest_catalog_is_loaded_and_cached_with_the_profile(self):
+        from planner.sources import LivePlanner
+
+        profile = ProfileSettings(school="SEAS", major="CS", year=4, max_credits=21,
+                                  term="2027-spring", graduation_term="2029-spring", interests=["psychology"])
+        planner = LivePlanner(None, [])
+        snapshot = demo_snapshot()
+        with patch("planner.sources.fetch_snapshot", new_callable=AsyncMock, return_value=snapshot) as fetch:
+            await planner.load_snapshot(profile.to_plan_input())
+            await planner.load_snapshot(profile.to_plan_input())
+            self.assertEqual(fetch.await_count, 1)
+            self.assertEqual(fetch.await_args.kwargs["interest_urls"], (MAJORS["CC-PSYC-BA"].url,))
+            profile.interests = ["history"]
+            await planner.load_snapshot(profile.to_plan_input())
+            self.assertEqual(fetch.await_count, 2)
+            self.assertEqual(fetch.await_args.kwargs["interest_urls"], (MAJORS["CC-HISTORY-BA"].url,))
+
+    def test_direct_psychology_course_beats_passing_mentions_and_explains_exclusions(self):
+        from datetime import timedelta
+
+        from planner.preference_evidence import interest_evidence
+        from planner.workflow import PlanningWorkflow
+
+        fixture = demo_snapshot()
+        template = fixture.sections[0]
+        cases = (
+            ("COMS W4172", "3D User Interfaces and Augmented Reality", ""),
+            ("COMS W4460", "Technology Entrepreneurship", "Build new products and launch companies."),
+            ("IEOR E4998", "Management of Technology Innovation", ""),
+            ("POLS GU4280", "American Social Science", "An overview of political science and psychology."),
+            ("GAPP IA2100", "Public Policy", "Discuss links to history and psychology."),
+            ("PSYC UN2235", "Thinking and Decision Making", ""),
+            ("PSYC UN1001", "The Science of Psychology", ""),
+        )
+        offered = []
+        meeting = template.meetings[0]
+        for index, (code, title, description) in enumerate(cases):
+            offered.append(template.model_copy(update={
+                "id": code, "course_id": code, "title": title, "description": description, "topics": [],
+                "catalog_terms": [], "credits": 3, "status": "open", "prerequisites": [],
+                "meetings": [meeting.model_copy(update={
+                    "start": meeting.start + timedelta(hours=index * 2), "end": meeting.end + timedelta(hours=index * 2),
+                })],
+            }))
+        snapshot = fixture.model_copy(update={"demo": False, "sections": offered, "requirements": [], "reviews": []})
+        profile = ProfileSettings(school="SEAS", major="CS", year=4, max_credits=15,
+                                  term=fixture.term, graduation_term="2029-spring",
+                                  interests=["psychology", "entrepreneurship"], completed_course_codes=["PSYC UN1001"])
+        self.assertEqual(interest_evidence(offered[5], "psychology"), "subject area")
+        self.assertIsNone(interest_evidence(offered[3], "psychology"))
+        self.assertIsNone(interest_evidence(offered[4], "psychology"))
+        self.assertIsNone(interest_evidence(offered[5], "clinical psychology"))
+        workflow = PlanningWorkflow()
+        result = workflow.run(profile.to_plan_input(), snapshot)
+        self.assertEqual(result.type, "schedule_result", result)
+        codes = {section.course_id for section in result.recommended.candidate.sections}
+        self.assertEqual(len(codes), 5)
+        self.assertIn("PSYC UN2235", codes)
+        self.assertIn("COMS W4460", codes)
+        self.assertNotIn("PSYC UN1001", codes)
+        self.assertEqual(result.interest_fit_notes, [])
+
+        offered[5] = offered[5].model_copy(update={"prerequisites": [["PSYC UN2210"]]})
+        result = workflow.run(profile.to_plan_input(), snapshot.model_copy(update={"sections": offered}))
+        self.assertEqual(result.type, "schedule_result", result)
+        self.assertTrue(all(not s.course_id.startswith("PSYC ") for s in result.recommended.candidate.sections))
+        self.assertIn("No eligible Psychology section", result.interest_fit_notes[0])
+        self.assertIn("already completed", result.interest_fit_notes[0])
+        self.assertIn("prerequisites unmet", result.interest_fit_notes[0])

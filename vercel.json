@@ -4,7 +4,7 @@
   "functions": {
     "app.py": {
       "maxDuration": 120,
-      "includeFiles": "{docs/columbia-evaluation-degree-fit.md,docs/columbia-evaluation-degree-fit.json,planner/resources/supabase-root-2021.pem,planner/resources/columbia-bulletin-index.json}"
+      "includeFiles": "{docs/columbia-evaluation-degree-fit.md,docs/columbia-evaluation-degree-fit.json,planner/resources/supabase-root-2021.pem,planner/resources/columbia-bulletin-index.json,planner/resources/columbia-majors.json}"
     }
   }
 }

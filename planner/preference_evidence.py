@@ -3,6 +3,8 @@ from collections import Counter
 from functools import lru_cache
 from unicodedata import combining, normalize
 
+from .major_registry import MAJORS, resolve_major
+
 
 def normalized_name(text):
     parts = text.split(",", 1)
@@ -138,22 +140,47 @@ def interest_strength(title, description, topics, interest, catalog_terms=()):
     return int(words <= topic_words(" ".join(terms)))
 
 
+DIRECT_INTEREST_MATCH = 3
+
+
+@lru_cache(maxsize=1024)
+def interest_program(interest):
+    """Resolve a broad discipline through the same published program names as profiles."""
+    wanted = INTEREST_PREFIX.sub("", interest_phrase(interest))
+    for school in ("CC", "GS", "SEAS"):
+        if code := resolve_major(school, wanted):
+            return MAJORS[code]
+    return None
+
+
 def matches_interest(section, interest):
+    program = interest_program(interest)
+    if program and section.course_id.split()[0] in program.subjects:
+        return DIRECT_INTEREST_MATCH
     strength = interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
+    if program and strength < 2:
+        # A passing catalog mention is insufficient for a named discipline.
+        return 0
     return strength or int(subject_matches_interest(section, interest))
 
 
 def subject_matches_interest(section, interest):
     wanted = INTEREST_PREFIX.sub("", interest_phrase(interest))
     family = next((group[0] for group in INTERESTS if wanted in group), wanted)
-    return family in SUBJECT_TOPICS.get(section.course_id.split()[0], ())
+    subject = section.course_id.split()[0]
+    program = interest_program(interest)
+    return (program is not None and subject in program.subjects) or family in SUBJECT_TOPICS.get(subject, ())
 
 
 def interest_evidence(section, interest):
-    strength = interest_strength(section.title, section.description, tuple(section.topics), interest, tuple(section.catalog_terms))
-    if strength:
-        return "course title" if strength == 2 else "catalog topics"
-    return "subject area" if subject_matches_interest(section, interest) else None
+    strength = matches_interest(section, interest)
+    if strength == DIRECT_INTEREST_MATCH:
+        return "subject area"
+    if strength == 2:
+        return "course title"
+    if strength == 1:
+        return "subject area" if subject_matches_interest(section, interest) else "catalog topics"
+    return None
 
 
 TEACHING_STYLES = (
