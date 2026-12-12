@@ -176,6 +176,38 @@ class Workflows(unittest.TestCase):
         result = PlanningWorkflow().run(inputs, fixture.model_copy(update={"demo": False}))
         self.assertIn("BELOW_RECOMMENDED_COURSE_COUNT", result.codes)
 
+    def test_schedule_covers_multiple_interests_and_excludes_completed_course_aliases(self):
+        fixture, inputs = demo_snapshot(), request()
+        base = fixture.sections[0]
+        cases = [
+            ("CSOR W4231", "Analysis of Algorithms I"),
+            ("ELEN E4830", "Image Processing and Computer Vision"),
+            ("MECE E4602", "Introduction to Robotics"),
+            ("COMS W4460", "Technology Entrepreneurship"),
+            ("MATH UN2015", "Linear Algebra and Probability"),
+            ("COMS W4800", "Computer Science Topics"),
+            ("ECON UN1105", "Principles of Economics"),
+        ]
+        offered = []
+        for i, (code, title) in enumerate(cases):
+            meeting = base.meetings[0]
+            offered.append(base.model_copy(update={
+                "id": code, "course_id": code, "title": title, "prerequisites": [],
+                "meetings": [meeting.model_copy(update={
+                    "start": meeting.start + timedelta(days=i), "end": meeting.end + timedelta(days=i),
+                })],
+            }))
+        inputs.profile.max_credits = 15
+        inputs.profile.completed_courses = ["comsw4231"]
+        inputs.profile.interests = ["robotics", "entrepreneurship"]
+        snapshot = fixture.model_copy(update={"demo": False, "sections": offered, "requirements": [], "reviews": []})
+        result = PlanningWorkflow().run(inputs, snapshot)
+        self.assertEqual(result.type, "schedule_result", result)
+        for item in (result.recommended, *result.alternatives):
+            self.assertNotIn("CSOR W4231", {section.course_id for section in item.candidate.sections})
+        courses = {section.course_id for section in result.recommended.candidate.sections}
+        self.assertTrue({"ELEN E4830", "MECE E4602", "COMS W4460"} <= courses, courses)
+
     def test_only_validator_and_evaluation_can_remove_candidates(self):
         workflow, inputs, snapshot = PlanningWorkflow(), request(), demo_snapshot()
         built, limited = workflow.scheduling.generate(workflow.preferences.order(inputs, snapshot), inputs)
@@ -548,6 +580,7 @@ class Api(unittest.TestCase):
                 "instead of advanced programming what classes could i take?",
                 "instead of advanced programming what cs classes could i take?",
                 "what can I take instead of advanced programming?",
+                "if i wanted to drop advanced programming what could i replace it with",
             ):
                 with self.subTest(query=query):
                     answer = ask(query)
@@ -564,6 +597,48 @@ class Api(unittest.TestCase):
                              {ai.id, ui.id, *(s.id for s in rest)})
             self.assertEqual(client.get("/v1/plans/selected").json()["selected_candidate_id"], schedule.id)
             model.assert_not_awaited()
+
+    def test_cs_alternative_uses_current_profile_instead_of_plan_history(self):
+        from planner.storage import PlanRecord
+
+        fixture, old_inputs = demo_snapshot(), request()
+        old_inputs.profile.interests = ["AI"]
+        result = PlanningWorkflow().run(old_inputs, fixture)
+        current = result.recommended.candidate
+        base = current.sections[0]
+        meeting = base.meetings[0]
+        options = [
+            base.model_copy(update={
+                "id": code, "course_id": code, "title": title, "prerequisites": [],
+                "meetings": [meeting.model_copy(update={
+                    "start": meeting.start + timedelta(days=12), "end": meeting.end + timedelta(days=12),
+                })],
+            })
+            for code, title in (("CSOR W4231", "Analysis of Algorithms I"),
+                                ("COMS W4701", "Artificial Intelligence"), ("COMS W4733", "Computational Robotics"))
+        ]
+        snapshot = fixture.model_copy(update={"sections": [*fixture.sections, *options]})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model="test-model"))
+        self.addCleanup(app.state.store.close)
+        app.dependency_overrides[identity] = lambda: self.user
+        app.state.store.put("plans", self.user, result.plan_id,
+                            PlanRecord(result=result, inputs=old_inputs, snapshot=snapshot, selected=result))
+        client = TestClient(app)
+        valid = client.put("/v1/profile", json={
+            "school": "SEAS", "major": "CS", "year": 4, "term": fixture.term, "graduation_term": "2029-spring",
+            "max_credits": 15, "interests": ["robotics"], "completed_course_codes": ["COMS W4231", "COMS W4701"],
+        })
+        self.assertEqual(valid.status_code, 200, valid.text)
+
+        with patch("planner.api.contextual_guidance", new_callable=AsyncMock) as inference:
+            response = client.post("/v1/chat/messages", json={
+                "message": "whats a good alternative cs class", "client_message_id": str(uuid4()),
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        answer = response.json()["result"]
+        self.assertEqual([card["sections"][0]["course_id"] for card in answer["course_suggestions"]], ["COMS W4733"])
+        self.assertIn("your interest in robotics", answer["course_suggestions"][0]["fit_reason"])
+        inference.assert_not_awaited()
 
     def test_who_is_teaching_by_title_uses_the_selected_section_and_culpa(self):
         from planner.storage import PlanRecord

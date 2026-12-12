@@ -2,7 +2,7 @@ from statistics import mean
 
 from .course_load import load_guidance
 from .preference_evidence import interest_evidence, matches_interest, phrase, same_instructor
-from .programs import computer_science_subject, major_course_codes
+from .programs import computer_science_subject, completed_course_codes, major_course_codes
 from .review_summary import summarize_reviews
 from .schema import Candidate, CourseSuggestion
 from .workflow import allowed_times, automatic_alternatives, eligible_sections, linked_bundle, requirement_assignment, section_excluded
@@ -30,7 +30,7 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
 
     fixed = [meeting for section in schedule.sections for meeting in section.meetings]
     existing = {section.course_id for section in schedule.sections}
-    unavailable_courses = existing | ({replacing} if replacing else set())
+    unavailable_courses = completed_course_codes([*existing, *([replacing] if replacing else [])])
     request = inputs.model_copy(update={
         "profile": profile.model_copy(update={
             "min_credits": max(0, profile.min_credits - schedule.credits) if replacing else 0,
@@ -48,7 +48,7 @@ def fitting_sections(workflow, inputs, snapshot, schedule, *, cs_only=False, hum
         pool = [section for section in pool if section.course_id.partition(" ")[0] == department]
     eligible = eligible_sections(pool, request)
     available = {section.id for section in eligible}
-    covered = existing | set(profile.completed_courses)
+    covered = existing | completed_course_codes(profile.completed_courses)
     redundant = set().union(*(choices - set(profile.preferred_courses)
                               for choices in automatic_alternatives(profile.major, snapshot.requirements)
                               if choices & covered))
@@ -98,9 +98,9 @@ def cs_watchlist(workflow, inputs, snapshot, schedule, *, replacing=None, limit=
     """Explain why published CS options missed the verified shortlist."""
     profile = inputs.profile
     cap = suggestion_credit_cap(profile)
-    completed = set(profile.completed_courses)
+    completed = completed_course_codes(profile.completed_courses)
     existing = {section.course_id for section in schedule.sections}
-    excluded = existing | completed | {replacing}
+    excluded = completed_course_codes([*existing, *completed, *([replacing] if replacing else [])])
     watchlist = []
     for group in workflow.preferences.order(inputs, snapshot, planned=sorted(existing)):
         code = group[0].course_id
@@ -175,7 +175,7 @@ def suggestion_card(sections, reviews, *, recommend_instructor=False):
     return CourseSuggestion(sections=sections, review_summary=" ".join(lines), review_source=matched[0].source)
 
 def addition_reason(section, inputs, snapshot, schedule):
-    completed = set(inputs.profile.completed_courses)
+    completed = completed_course_codes(inputs.profile.completed_courses)
     planned = [item.course_id for item in schedule.sections if item.credits]
     assigned = requirement_assignment(snapshot.requirements, completed, [*planned, section.course_id])
     rules = [snapshot.requirements[index].source.title for (index, _), code in assigned.items()

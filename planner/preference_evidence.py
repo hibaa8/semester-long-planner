@@ -55,6 +55,7 @@ INTERESTS = (
 )
 
 RELATED_TOPICS = {
+    "robotics": ("computer vision", "industrial automation", "motion planning", "sensor fusion", "robot control"),
     "linguistics": ("syntax", "phonetics", "phonology", "morphology", "sociolinguistics", "language acquisition"),
     "natural language processing": ("speech recognition", "machine translation", "language modeling", "language models"),
     "cognition": ("psycholinguistics", "language acquisition", "cognitive neuroscience"),
@@ -94,7 +95,9 @@ def interest_strength(title, description, topics, interest, catalog_terms=()):
     if any(f" {alias} " in body or alias in catalog_terms for alias in aliases):
         return 1
     related = RELATED_TOPICS.get(aliases[0], ())
-    if any(f" {topic} " in primary or f" {topic} " in body or topic in catalog_terms for topic in related):
+    if any(f" {topic} " in primary for topic in related):
+        return 2
+    if any(f" {topic} " in body or topic in catalog_terms for topic in related):
         return 1
     # For interests without a predefined synonym, match both meaningful words
     # in the catalog. Require more than a lone generic token.
