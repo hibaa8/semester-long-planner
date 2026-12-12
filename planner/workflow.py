@@ -23,9 +23,24 @@ from .schema import (
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v20"
+SCORING_VERSION = "columbia-rubric-v21"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
+
+# Columbia's Spring 2027 Directory identifies these lectures as having required
+# discussions. The section feed can list the two components without linking them.
+SPRING_2027_POLITICAL_SCIENCE_DISCUSSIONS = {
+    "POLS UN3100", "POLS UN3173", "POLS GU4134", "POLS GU4280", "POLS GU4712", "POLS GU4722",
+}
+
+
+def required_discussion_unverified(section, term):
+    return (
+        term == "2027-spring"
+        and section.credits > 0
+        and section.course_id in SPRING_2027_POLITICAL_SCIENCE_DISCUSSIONS
+        and not section.linked_section_ids
+    )
 
 
 def major_adjacent(code):
@@ -84,6 +99,7 @@ def eligible_sections(sections, request, *, calendar_exempt=()):
         and section.meetings and section.prerequisites is not None
         and (not section.prerequisites or any(set(option) <= completed for option in section.prerequisites))
         and not needs_college_seminar_permission(section.course_id)
+        and not required_discussion_unverified(section, request.term)
         and (not profile.major.startswith("CC-") or set(CORE_PREREQUISITES.get(section.course_id, ())) <= completed)
         and (profile.major != "SEAS-CS-BS" or cs_physics_sequence_matches(section.course_id, completed))
         and all(allowed_times(meeting, profile) for meeting in section.meetings)
@@ -144,6 +160,8 @@ def interest_fit_notes(request, snapshot, candidate, alternatives):
                 reasons.add("closed or unconfirmed")
             elif needs_college_seminar_permission(section.course_id):
                 reasons.add("instructor permission required")
+            elif required_discussion_unverified(section, request.term):
+                reasons.add("required discussion details unverified")
             elif section.prerequisites is None:
                 reasons.add("enrollment or prerequisite details unverified")
             elif section.prerequisites and not any(set(option) <= completed for option in section.prerequisites):
@@ -760,7 +778,7 @@ class Validator:
                 codes.add("PREREQ_UNKNOWN")
             elif section.prerequisites and not any(set(group) <= completed for group in section.prerequisites):
                 codes.add("PREREQ_UNMET")
-            if not set(section.linked_section_ids) <= section_ids:
+            if required_discussion_unverified(section, request.term) or not set(section.linked_section_ids) <= section_ids:
                 codes.add("LINKED_SECTION_MISSING")
             if not section.meetings:
                 codes.add("MEETING_TIME_UNKNOWN")

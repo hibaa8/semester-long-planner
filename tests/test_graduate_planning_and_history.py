@@ -10,7 +10,7 @@ from planner.fixture import demo_snapshot
 from planner.major_registry import APPLIED_MATH_MS, mentioned_major, resolve_major
 from planner.programs import applied_math_ms_rules
 from planner.schema import Candidate, Citation, ProfileSettings, Requirement
-from planner.workflow import PlanningWorkflow
+from planner.workflow import PlanningWorkflow, eligible_sections
 
 
 class GraduatePlanning(unittest.TestCase):
@@ -123,7 +123,7 @@ class GraduatePlanning(unittest.TestCase):
             ("IEOR E4511", "Industry Projects in Analytics and Operations Research", 3),
             ("IEOR E4998", "Technology Innovation and Entrepreneurship", 3),
             ("ASTR BC1754", "Stars, Galaxies, and Cosmology", 3),
-            ("POLS GU4280", "Rationalizing the World", 4),
+            ("POLS GU4434", "Ethnic Politics across Post-Soviet Eurasia", 4),
             ("POLS UN2601", "International Politics", 4),
         ])
         requirements = [
@@ -160,7 +160,7 @@ class GraduatePlanning(unittest.TestCase):
             }).json()["result"]
         self.assertEqual(revised["type"], "schedule_result", revised)
         self.assertEqual({section["course_id"] for section in revised["recommended"]["candidate"]["sections"]},
-                         {*required, "ASTR BC1754", "POLS GU4280"})
+                         {*required, "ASTR BC1754", "POLS GU4434"})
 
         # Once all five slots advance required coursework, show the preference matches in alternatives.
         for code in ("IEOR E4511", "IEOR E4998"):
@@ -171,7 +171,28 @@ class GraduatePlanning(unittest.TestCase):
         result = PlanningWorkflow().run(profile.to_plan_input(), snapshot)
         self.assertEqual({section.course_id for section in result.recommended.candidate.sections}, first)
         self.assertTrue(any("Other valid schedules include ASTR BC1754" in note for note in result.interest_fit_notes))
-        self.assertTrue(any("Other valid schedules include POLS GU4280" in note for note in result.interest_fit_notes))
+        self.assertTrue(any("Other valid schedules include POLS GU4434" in note for note in result.interest_fit_notes))
+
+    def test_political_science_lecture_requires_a_verified_discussion(self):
+        snapshot = demo_snapshot()
+        lecture, discussion, standalone = self.offerings(snapshot, [
+            ("POLS GU4134", "Modern Political Thought", 4),
+            ("POLS GU4135", "Modern Political Thought Discussion", 0),
+            ("POLS GU4434", "Ethnic Politics", 4),
+        ])
+        request = self.profile(major="CS", degree_level="undergraduate", year=4).to_plan_input()
+        validator = PlanningWorkflow().validator
+        eligible = eligible_sections([lecture, standalone], request)
+        self.assertEqual(eligible, [standalone])
+        single = Candidate(id="lecture-only", sections=[lecture], credits=lecture.credits)
+        self.assertIn("LINKED_SECTION_MISSING", validator.errors(single, request, snapshot.model_copy(update={"sections": [lecture]})))
+
+        linked = lecture.model_copy(update={"linked_section_ids": [discussion.id]})
+        discussion = discussion.model_copy(update={"course_id": lecture.course_id})
+        bundle = Candidate(id="with-discussion", sections=[linked, discussion], credits=linked.credits)
+        self.assertEqual(eligible_sections([linked, discussion], request), [linked, discussion])
+        linked_snapshot = snapshot.model_copy(update={"sections": [linked, discussion]})
+        self.assertNotIn("LINKED_SECTION_MISSING", validator.errors(bundle, request, linked_snapshot))
 
     def test_applied_math_uses_technical_options_when_few_direct_courses_fit(self):
         base = demo_snapshot()
