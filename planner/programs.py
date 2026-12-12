@@ -2,7 +2,7 @@
 
 import re
 
-from .major_registry import MAJORS
+from .major_registry import APPLIED_MATH_MS, MAJORS
 from .schema import Citation, Requirement
 
 COLLEGE = "https://bulletin.columbia.edu/columbia-college/departments-instruction"
@@ -24,7 +24,7 @@ ARTS_PROGRAMS = {
     "GS-POLS-BA": f"{GS}/majors-concentrations/political-science/",
 }
 APMA_CODE = "SEAS-APMA-BS"
-MODELED_PROGRAMS = {"SEAS-CS-BS", "SEAS-EEE-BS", "SEAS-MECE-BS", APMA_CODE, *ARTS_PROGRAMS}
+MODELED_PROGRAMS = {"SEAS-CS-BS", "SEAS-EEE-BS", "SEAS-MECE-BS", APMA_CODE, APPLIED_MATH_MS, *ARTS_PROGRAMS}
 PROGRAM_URLS = {code: program.url for code, program in MAJORS.items()}
 COLLEGE_SUBJECTS = ("statistics", "sociology", "philosophy", "anthropology", "economics",
                     "mathematics", "psychology", "political-science")
@@ -120,6 +120,44 @@ def applied_mathematics_rules():
         Requirement(source=Citation(id=f"seas-apma-{index}", kind="requirement", title=title, url=url),
                     courses=courses, count=1)
         for index, (title, courses) in enumerate(groups, 1)
+    ]
+
+
+
+# Named electives in the Columbia Engineering Applied Mathematics MS Bulletin.
+# Other departmental electives need individual confirmation.
+APPLIED_MATH_MS_ELECTIVES = frozenset("""
+COMS W4232,COMS W4236,COMS W4241,COMS W4252,COMS W4281,COMS W4701,COMS W4705,COMS W4771,
+IEOR E4003,IEOR E4004,IEOR E4007,IEOR E4106,IEOR E4150,IEOR E4403,IEOR E4407,IEOR E4700,
+APPH E4100,CHAP E4120,APPH E4200,APPH E4210,APPH E4300,APPH E6101,APPH E6102,
+PHYS GU4003,PHYS GU4019,EESC GU4008,EESC GU4040,EESC GU4925,EESC GR6928,STAT GU4001,
+BINF GU4001,BMEN E4420,ELEN E4815,ELEN E4810,EEME E4600,NBHV GU4359,STAT GU4606
+""".replace("\n", "").split(","))
+
+
+def applied_math_ms_core(code):
+    return (bool(re.fullmatch(r"APMA [A-Z]{1,2}[4-9]\d{3}", code))
+            and code not in {"APMA E4901", "APMA E4903", "APMA E6100"})
+
+
+def applied_math_ms_section(section):
+    code = section.course_id
+    return (applied_math_ms_core(code) or code in APPLIED_MATH_MS_ELECTIVES
+            or (bool(re.fullmatch(r"MATH (?:GU|GR|G)[4-9]\d{3}", code))
+                and "seminar" not in section.title.casefold()))
+
+
+def applied_math_ms_rules(sections):
+    published = {section.course_id for section in sections if applied_math_ms_section(section)}
+    core = {code for code in published if applied_math_ms_core(code)}
+    url = PROGRAM_URLS[APPLIED_MATH_MS]
+    return [
+        Requirement(source=Citation(id="seas-apma-ms-core", kind="requirement",
+                                    title="Applied Mathematics MS graduate core", url=url),
+                    courses=sorted(core), count=5),
+        Requirement(source=Citation(id="seas-apma-ms-electives", kind="requirement",
+                                    title="Applied Mathematics MS approved electives", url=url),
+                    courses=sorted(published | APPLIED_MATH_MS_ELECTIVES), count=5),
     ]
 
 

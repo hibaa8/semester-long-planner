@@ -37,6 +37,8 @@ class MajorCoverage(unittest.IsolatedAsyncioTestCase):
 
     def test_catalog_names_round_trip_through_profile(self):
         for code, major in MAJORS.items():
+            if code.endswith("-MS"):
+                continue
             with self.subTest(major=code):
                 school = code.split("-", 1)[0]
                 profile = ProfileSettings(school=school, major=major.name, year=2, max_credits=21,

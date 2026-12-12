@@ -353,7 +353,8 @@ function ChatScheduleSummary({ candidate, previous, selected, isCurrent, onViewC
   </section>;
 }
 
-const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', year: '2',
+const defaults = { term: '2027-spring', school: 'SEAS', major: 'Computer Science', degree_level: 'undergraduate',
+  minor: '', graduate_credits_remaining: '', year: '2',
   graduation_term: '2029-spring', max_credits: '18', interests: '', preferred_workload: '',
   preferred_courses: '', preferred_instructors: '', earliest_start: '', latest_end: '' };
 const workloadOptions = { light: 'Light', balanced: 'Balanced', challenging: 'Challenging' };
@@ -390,7 +391,9 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
   function applySaved(profile) {
     if (!profile) return;
     const { completed_course_codes, interests, preferred_courses, preferred_instructors, ...fields } = profile;
-    setForm({ ...defaults, ...fields, interests: interests.join(', '),
+    const degreeLevel = fields.degree_level ?? (/(?:\bMS|\bM\.S\.|-MS)\)?$/i.test(fields.major)
+      ? 'masters' : 'undergraduate');
+    setForm({ ...defaults, ...fields, degree_level: degreeLevel, interests: interests.join(', '),
       preferred_courses: preferred_courses?.join(', ') || '', preferred_instructors: preferred_instructors?.join(', ') || '' });
     setCourses(completed_course_codes.map(code => ({ code, selected: true })));
   }
@@ -509,6 +512,9 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         ...form,
         school: form.school.trim(),
         major: form.major.trim(),
+        minor: form.minor.trim() || null,
+        graduate_credits_remaining: form.degree_level === 'masters' && form.graduate_credits_remaining
+          ? Number(form.graduate_credits_remaining) : null,
         year: Number(form.year),
         max_credits: Number(form.max_credits),
         interests: split(form.interests),
@@ -537,9 +543,16 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       {select('term', 'Target term', targetTerms.map(term => [term, termLabel(term)]))}
       {select('graduation_term', 'Graduation term', graduationTerms.map(term => [term, termLabel(term)]))}
       {field('school', 'School', { placeholder: 'SEAS, Columbia College, or General Studies', required: true, maxLength: 160 })}
-      {field('major', 'Major', { placeholder: 'e.g. Computer Science', required: true, maxLength: 160 })}
-      {field('year', 'Year', { type: 'number', min: 1, max: 8, required: true })}
+      {select('degree_level', 'Degree level', [['undergraduate', 'Undergraduate'], ['masters', 'Master’s']])}
+      {field('major', form.degree_level === 'masters' ? 'Program' : 'Major', {
+        placeholder: form.degree_level === 'masters' ? 'Applied Mathematics' : 'e.g. Computer Science', required: true, maxLength: 160,
+      })}
+      {field('minor', 'Minor (optional)', { placeholder: 'e.g. Statistics', maxLength: 160 })}
+      {field('year', 'Year in program', { type: 'number', min: 1, max: 8, required: true })}
       {field('max_credits', 'Max credits', { type: 'number', min: 12, max: 21, step: 0.5, required: true })}
+      {form.degree_level === 'masters' && field('graduate_credits_remaining', 'MS credits remaining (optional)', {
+        type: 'number', min: 1, max: 30, step: 0.5,
+      })}
       <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
       {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
       <details className="notes wide">
@@ -1050,6 +1063,10 @@ function JudgeEvidence({ judgment }) {
 function App({ uploadConfig, onSignOut, accountEmail }) {
   const [input, setInput] = useState('');
   const [conversation, setConversation] = useState(null);
+  const [recentChats, setRecentChats] = useState([]);
+  const [historyPending, setHistoryPending] = useState(false);
+  const [historyError, setHistoryError] = useState('');
+  const openingHistory = useRef(false);
   const [turns, setTurns] = useState([]);
   const [openEvaluation, setOpenEvaluation] = useState(null);
   const [comparisonCommand, setComparisonCommand] = useState(null);
@@ -1093,6 +1110,34 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
       if (!signal?.aborted) setSavedPlanError('Could not load your saved schedule.');
     }
   }
+  function applyNotebook(data) {
+    setConversation(data.conversation_id);
+    setTurns(data.turns.map(({ message, reply }) => ({
+      id: reply.message_id, message, result: reply.result, followUp: reply.follow_up,
+    })));
+  }
+
+  async function reopenChat(id) {
+    if (pending || openingHistory.current || id === conversation && page === 'chat') return;
+    notebookTouched.current = true;
+    openingHistory.current = true;
+    setHistoryPending(true);
+    setHistoryError('');
+    try {
+      const { data } = await api(`/v1/chat/notebook?conversation_id=${encodeURIComponent(id)}`);
+      applyNotebook(data);
+      setReviewedDraft(null);
+      setSentDraft(null);
+      setCompareSaved(false);
+      openChat();
+    } catch {
+      setHistoryError('Could not open this chat. Try again.');
+    } finally {
+      openingHistory.current = false;
+      setHistoryPending(false);
+    }
+  }
+
   useEffect(() => {
     const controller = new AbortController();
     api('/health').then(({ data }) => {
@@ -1108,10 +1153,12 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
     refreshSavedPlan(controller.signal);
     api('/v1/chat/notebook', undefined, { signal: controller.signal }).then(({ data }) => {
       if (controller.signal.aborted || notebookTouched.current) return;
-      setConversation(data.conversation_id);
-      setTurns(data.turns.map(({ message, reply }) => ({
-        id: reply.message_id, message, result: reply.result, followUp: reply.follow_up,
-      })));
+      applyNotebook(data);
+    }).catch(() => {});
+    api('/v1/chat/history', undefined, { signal: controller.signal }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      setRecentChats(current => [...current, ...data.filter(chat =>
+        !current.some(item => item.conversation_id === chat.conversation_id))].slice(0, 3));
     }).catch(() => {});
 
     return () => controller.abort();
@@ -1131,7 +1178,7 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
   }
 
   async function send(message, { fresh = false } = {}) {
-    if (pending || !message.trim()) return;
+    if (pending || openingHistory.current || !message.trim()) return;
     notebookTouched.current = true;
     const oneShot = /^one[ -]shot$/i.test(message.trim());
     if (oneShot) {
@@ -1158,6 +1205,8 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
         ...(conversation && !fresh ? { conversation_id: conversation } : {}),
       });
       setConversation(data.conversation_id);
+      setRecentChats(previous => [{ conversation_id: data.conversation_id, title: message.trim().replace(/\s+/g, ' ').slice(0, 100) },
+        ...previous.filter(chat => chat.conversation_id !== data.conversation_id)].slice(0, 3));
       if (data.result.type === 'schedule_result') setCompareSaved(false);
       setTurns(previous => previous.map(t => t.id === id ? { ...t, result: data.result, followUp: data.follow_up, runId } : t));
     } catch (err) {
@@ -1202,8 +1251,10 @@ function App({ uploadConfig, onSignOut, accountEmail }) {
 
   return <div className="workspace">
     <a className="skip-link" href="#workspace-main">Skip to content</a>
-    <WorkspaceNav page={page} onPage={next => { setBuilding(false); setPage(next); }} email={accountEmail} onSignOut={onSignOut} newChatDisabled={pending || !turns.length}
-      onNewChat={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); openChat(); }} />
+    <WorkspaceNav page={page} onPage={next => { setBuilding(false); setPage(next); }} email={accountEmail} onSignOut={onSignOut} newChatDisabled={pending || historyPending || !turns.length}
+      recentChats={recentChats} onOpenChat={reopenChat} conversation={conversation} historyPending={historyPending || pending}
+      historyError={historyError}
+      onNewChat={() => { notebookTouched.current = true; setConversation(null); setTurns([]); setReviewedDraft(null); setSentDraft(null); openChat(); }} />
     <main id="workspace-main" className="workspace-main" tabIndex={-1}>
     <header className="workspace-heading">
       <h1>{page === 'chat' ? 'Planner chat' : page === 'schedule'

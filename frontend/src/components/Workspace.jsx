@@ -13,7 +13,8 @@ export function Brand() {
     <span>Semester Planner</span></span>;
 }
 
-export function WorkspaceNav({ page, onPage, onNewChat, newChatDisabled, email, onSignOut }) {
+export function WorkspaceNav({ page, onPage, onNewChat, newChatDisabled, email, onSignOut,
+  recentChats, onOpenChat, conversation, historyPending, historyError }) {
   return <header className="workspace-rail">
     <Brand />
     <button className="new-chat" type="button" disabled={newChatDisabled} onClick={onNewChat}>
@@ -25,6 +26,14 @@ export function WorkspaceNav({ page, onPage, onNewChat, newChatDisabled, email, 
         <Icon size={17} aria-hidden="true" /><span>{label}</span>
       </button>)}
     </nav>
+    {recentChats.length > 0 && <details className="recent-chats">
+      <summary>Recent chats</summary>
+      <ul>{recentChats.map(chat => <li key={chat.conversation_id}>
+        <button type="button" title={chat.title} aria-current={page === 'chat' && conversation === chat.conversation_id ? 'true' : undefined}
+          disabled={historyPending} onClick={() => onOpenChat(chat.conversation_id)}>{chat.title}</button>
+      </li>)}</ul>
+      {historyError && <p role="alert">{historyError}</p>}
+    </details>}
     {onSignOut && <div className="account">
       {email && <><span className="account-avatar" aria-hidden="true">{email[0].toUpperCase()}</span>
         <span className="account-email" title={email}>{email}</span></>}

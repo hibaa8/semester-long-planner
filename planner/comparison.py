@@ -19,7 +19,7 @@ from .course_load import load_guidance
 from .coursework import (assess_workload, community_evidence, course_level, estimated_workload_fit,
                          published_coursework, reported_weekly_hours)
 from .preference_evidence import interest_evidence
-from .major_registry import MAJORS
+from .major_registry import APPLIED_MATH_MS, MAJORS
 from .programs import ENGINEERING_CORE, MECE_SEQUENCE, PROGRAM_URLS, requirement_priority, sequence_courses
 from .tracing import span
 from .workflow import eligible_sections, linked_bundle, requirement_assignment
@@ -248,7 +248,7 @@ async def generate_one_shot(model, inputs, snapshot, workflow, *, section_pool=N
                              if key not in {"profile", "term"}},
         "sources": {
             "program_bulletin": PROGRAM_URLS.get(inputs.profile.major),
-            "engineering_core": ENGINEERING_CORE if inputs.profile.major.startswith("SEAS-") else None,
+            "engineering_core": ENGINEERING_CORE if inputs.profile.major.startswith("SEAS-") and inputs.profile.major != APPLIED_MATH_MS else None,
             "public_course_directory": "https://doc.sis.columbia.edu/",
             "registration": "https://registrar.columbia.edu/content/class-registration-students",
             "student_reviews": "https://culpa.info/",

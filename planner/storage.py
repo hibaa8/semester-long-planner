@@ -125,6 +125,27 @@ class SQLiteStore:
             ).fetchall()
         return [self.adapters[kind].validate_json(row[0]) for row in rows]
 
+    def recent_chats(self, owner):
+        with self.lock:
+            return self.db.execute("""
+                SELECT json_extract(data, '$[1].conversation_id'), json_extract(data, '$[0].message')
+                FROM records
+                WHERE seq IN (
+                    SELECT MAX(seq) FROM records WHERE kind='messages' AND owner=?
+                    GROUP BY json_extract(data, '$[1].conversation_id')
+                )
+                ORDER BY seq DESC LIMIT 12
+                """, (str(owner),)).fetchall()
+
+    def chat_turns(self, owner, conversation_id):
+        with self.lock:
+            rows = self.db.execute("""
+                SELECT data FROM records
+                WHERE kind='messages' AND owner=? AND json_extract(data, '$[1].conversation_id')=?
+                ORDER BY seq DESC LIMIT 20
+                """, (str(owner), str(conversation_id))).fetchall()
+        return [self.adapters["messages"].validate_json(row[0]) for row in reversed(rows)]
+
     def delete(self, kind, owner, record_id):
         with self.lock:
             self.db.execute("DELETE FROM records WHERE kind=? AND owner=? AND record_id=?",
@@ -194,6 +215,28 @@ class PostgresStore:
                 ORDER BY seq DESC LIMIT %s
                 """, (kind, str(owner), None if limit == -1 else limit))
             return [self.adapters[kind].validate_json(row[0]) for row in cursor.fetchall()]
+
+    def recent_chats(self, owner):
+        with self.cursor() as cursor:
+            cursor.execute("""
+                SELECT data->1->>'conversation_id' AS conversation_id, data->0->>'message' AS message
+                FROM planner.run_state
+                WHERE seq IN (
+                    SELECT MAX(seq) FROM planner.run_state WHERE kind='messages' AND owner=%s
+                    GROUP BY data->1->>'conversation_id'
+                )
+                ORDER BY seq DESC LIMIT 12
+                """, (str(owner),))
+            return cursor.fetchall()
+
+    def chat_turns(self, owner, conversation_id):
+        with self.cursor() as cursor:
+            cursor.execute("""
+                SELECT data::text FROM planner.run_state
+                WHERE kind='messages' AND owner=%s AND data->1->>'conversation_id'=%s
+                ORDER BY seq DESC LIMIT 20
+                """, (str(owner), str(conversation_id)))
+            return [self.adapters["messages"].validate_json(row[0]) for row in reversed(cursor.fetchall())]
 
     def delete(self, kind, owner, record_id):
         with self.cursor(write=True) as cursor:

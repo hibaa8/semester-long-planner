@@ -131,7 +131,7 @@ async def public_evidence_get(client, url, *, params=None):
     path_allowed = any(parsed.path == path or (path.endswith("/") and parsed.path.startswith(path))
                        for path in paths)
     if parsed.hostname == "culpa.info":
-        path_allowed |= bool(re.fullmatch(r"/api/review/course/[0-9]+", parsed.path))
+        path_allowed |= bool(re.fullmatch(r"/api/review/(?:course|professor)/[0-9]+", parsed.path))
     if (
         parsed.scheme != "https" or parsed.netloc != parsed.hostname or parsed.query or parsed.fragment
         or "\\" in parsed.path or "%" in parsed.path or ".." in parsed.path.split("/") or not path_allowed
