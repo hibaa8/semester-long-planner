@@ -638,7 +638,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         latest = saved.to_plan_input() if saved else None
         if latest is None or previous is None:
             return latest or previous
-        fields = {"major", "year", "graduation_term", "max_credits", "interests", "completed_courses",
+        if previous.profile.major != latest.profile.major:
+            return latest
+        fields = {"major", "minor", "year", "graduation_term", "min_credits", "max_credits", "interests", "completed_courses",
                   "preferred_workload", "preferred_courses", "preferred_instructors", "earliest_start", "latest_end"}
         updates = latest.profile.model_dump(include=fields)
         return previous.model_copy(update={"profile": previous.profile.model_copy(update=updates)})
@@ -874,18 +876,28 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                 for body, saved in store.for_owner("messages", user, limit=25)
                 if blocked_request(body.message) is None]
 
-    @api.get("/v1/chat/notebook")
-    def notebook(response: Response, user: Student):
+    def visible_chats(user):
+        return [(chat_id, " ".join(message.split())[:100]) for chat_id, message in store.recent_chats(user)
+                if blocked_request(message) is None][:3]
+
+    @api.get("/v1/chat/history")
+    def chat_history(response: Response, user: Student):
         response.headers["Cache-Control"] = "private, no-store"
-        messages = [(body, reply) for body, reply in store.for_owner("messages", user, limit=60)
-                    if blocked_request(body.message) is None]
-        if not messages:
-            return {"conversation_id": None, "turns": []}
-        conversation_id = messages[0][1].conversation_id
-        return {"conversation_id": conversation_id, "turns": [
-            {"message": body.message, "reply": reply}
-            for body, reply in reversed(messages) if reply.conversation_id == conversation_id
-        ][-20:]}
+        return [{"conversation_id": chat_id, "title": message} for chat_id, message in visible_chats(user)]
+
+    @api.get("/v1/chat/notebook")
+    def notebook(response: Response, user: Student, conversation_id: UUID | None = None):
+        response.headers["Cache-Control"] = "private, no-store"
+        if conversation_id is None:
+            recent = visible_chats(user)
+            if not recent:
+                return {"conversation_id": None, "turns": []}
+            conversation_id = UUID(recent[0][0])
+        elif store.get("conversations", user, conversation_id) is None:
+            raise HTTPException(404, "Conversation not found.")
+        turns = [{"message": body.message, "reply": reply}
+                 for body, reply in store.chat_turns(user, conversation_id) if blocked_request(body.message) is None]
+        return {"conversation_id": conversation_id if turns else None, "turns": turns}
 
     def baseline_key(record):
         return f"{record.result.plan_id}:{record.result.recommended.candidate.id}:{baseline_model}:{ONE_SHOT_VERSION}"
@@ -1854,8 +1866,9 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         outcome = saved.to_plan_input()
                         if outcome is None:
                             outcome = Blocked(codes=["UNSUPPORTED_PROGRAM"], message=(
-                                f"I couldn’t match the saved major “{saved.major}” to an undergraduate program "
-                                f"at “{saved.school}”. Enter your school and the program name as listed in the Columbia Bulletin."
+                                f"I couldn’t match “{saved.major}” at “{saved.school}” for the selected degree level. "
+                                "Check the school, degree level and program name. Graduate planning currently covers "
+                                "Columbia Engineering’s Applied Mathematics MS."
                             ))
                         else:
                             with span("skill", "Use saved profile"):

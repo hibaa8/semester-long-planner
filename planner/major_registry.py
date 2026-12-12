@@ -1,4 +1,4 @@
-"""Undergraduate programs listed by the Columbia Bulletin for each school."""
+"""Programs listed by the Columbia Bulletin for each school."""
 
 import json
 import re
@@ -19,6 +19,15 @@ MAJORS = {
     code: Major(row["name"], row["url"], tuple(row["subjects"]), row.get("catalog_url"))
     for code, row in json.loads(files("planner").joinpath("resources", "columbia-majors.json").read_text()).items()
 }
+
+APPLIED_MATH_MS = "SEAS-APMA-MS"
+MAJORS[APPLIED_MATH_MS] = Major(
+    "Applied Mathematics MS",
+    "https://bulletin.columbia.edu/columbia-engineering/academic-departments-programs/"
+    "applied-physics-applied-mathematics/graduate-programs/applied-mathematics-ms/",
+    ("APMA", "MATH"),
+    MAJORS["SEAS-APMA-BS"].catalog_url,
+)
 
 SCHOOL_NAMES = {"SEAS": "Columbia Engineering", "CC": "Columbia College", "GS": "General Studies"}
 SCHOOL_ALIASES = {
@@ -63,19 +72,29 @@ NAMES_BY_SCHOOL = {
 }
 
 
-def resolve_major(school: str, major: str) -> str | None:
+def resolve_major(school: str, major: str, degree_level: str | None = None) -> str | None:
     school_code = SCHOOLS_BY_ALIAS.get(_words(school))
     if not school_code:
         return None
     code = major.strip().upper()
     if code in MAJORS:
-        return code if code.startswith(school_code + "-") else None
-    key = _major_key(major)
+        if (not code.startswith(school_code + "-") or (degree_level == "masters" and code != APPLIED_MATH_MS)
+                or (degree_level == "undergraduate" and code == APPLIED_MATH_MS)):
+            return None
+        return code
+    graduate_suffix = r" (?:ms|m s|masters|master s|master of science)$"
+    explicit_masters = bool(re.search(graduate_suffix, _words(major)))
+    if degree_level == "undergraduate" and explicit_masters:
+        return None
+    wants_masters = degree_level == "masters" or explicit_masters
+    key = _major_key(re.sub(graduate_suffix, "", _words(major)))
     aliases = ENGINEERING_ALIASES if school_code == "SEAS" else ARTS_ALIASES
     for alias, name in (*aliases.items(), *COMMON_ALIASES.items()):
         if key == _major_key(alias):
             key = _major_key(name)
             break
+    if wants_masters:
+        return APPLIED_MATH_MS if school_code == "SEAS" and key == "appliedmathematics" else None
     return NAMES_BY_SCHOOL[school_code].get(key)
 
 
@@ -90,7 +109,10 @@ def mentioned_major(message: str) -> str | None:
         candidates = (name for name in _MENTION_NAMES if subject.startswith(name + " "))
     else:
         candidates = (name for name in _MENTION_NAMES if f" {name} " in query)
+    graduate = bool(re.search(r"\b(?:master s|masters|master of science|ms|m s)\b", query))
     for candidate in candidates:
+        if graduate:
+            return resolve_major(school or "SEAS", candidate, "masters")
         if school:
             return resolve_major(school, candidate)
         default = "SEAS" if _major_key(candidate) in {"cs", "computerscience"} else "CC"

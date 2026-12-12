@@ -16,12 +16,13 @@ import httpx
 from .coursework import catalog_expectations
 from .directory import bulletin_index_fingerprint, directory_rows, merge_directory
 from .guardrails import public_evidence_get
-from .major_registry import MAJORS
+from .major_registry import APPLIED_MATH_MS, MAJORS
 from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest_program, normalized_name, same_instructor, supports_style
 from .programs import (
     APMA_CODE, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS,
     CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
-    PSYCHOLOGY_SPECIAL_ELECTIVE, applied_mathematics_rules, college_core_rules, college_rules,
+    PSYCHOLOGY_SPECIAL_ELECTIVE, applied_math_ms_rules, applied_math_ms_section, applied_mathematics_rules,
+    college_core_rules, college_rules,
     computer_science_subject, engineering_core_rules, environmental_engineering_rules,
     expand_college_science, gs_core_rules, mechanical_engineering_rules,
 )
@@ -146,8 +147,29 @@ def prerequisites(block, code):
         # The printed alternative has two course codes run together. Use the
         # clear Data Structures and Discrete Math path through the requirement.
         return [["COMS W3134", "COMS W3203"]]
+    # These Bulletin entries duplicate current course codes with legacy designators.
+    # Require the listed modern coursework and leave adviser-approved equivalents unresolved.
+    math_requirements = {
+        "MATH GU4007": [["MATH UN3007"]],
+        "MATH GU4041": [["MATH UN1102", "MATH UN1202", "MATH UN2010"]],
+        "MATH GU4042": [["MATH UN1102", "MATH UN1202", "MATH UN2010"]],
+        "MATH GU4043": [["MATH GU4041", "MATH GU4042"]],
+        "MATH GU4045": [["MATH GU4041", "MATH GU4042", "MATH UN3007"]],
+        "MATH GU4155": [["MATH GU4061"], ["MATH UN3007"]],
+        "APMA E4008": [["APMA E3101", "APMA E4007"]],
+        "APPH E6102": [["APPH E6101"]],
+    }.get(code)
+    if math_requirements:
+        current = {f"{subject} {designation}{number}" for subject, designation, number in COURSE.findall(sentence)
+                   if designation in {"UN", "GU", "E"}}
+        if current == {value for group in math_requirements for value in group}:
+            return math_requirements
+    if code == "APMA E4200" and "course in ordinary differential equations" in sentence.casefold():
+        return [["MATH UN2030"]]
+    if code == "STAT GU4001" and "calculus through multiple integration and infinite sums" in sentence.casefold():
+        return [["MATH UN1102", course] for course in ("MATH UN1202", "MATH UN1205", "APMA E2000")]
     expression = re.sub(r"^prerequisites?:\s*", "", sentence, flags=re.I)
-    expression = re.sub(r"[;., ]+or (?:instructor['’]s permission|permission of the instructor|the equivalent)[. ]*$", "", expression,
+    expression = re.sub(r"[;., ]+or (?:instructor['’]s permission|permission of the instructor|(?:the )?equivalents?)[. ]*$", "", expression,
                         flags=re.I).strip(" .")
     # Only accept unambiguous OR lists or ANDs of parenthesized OR lists.
     groups = re.split(r"(?<=\))\s+and\s+(?=\()", expression, flags=re.I)
@@ -422,7 +444,11 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     is_gs = major.startswith("GS-")
     has_major_rules = major in MODELED_PROGRAMS
     core_pages = [f"{CORE}/{page}/" for page in CORE_COURSES]
-    if not is_engineering:
+    if major == APPLIED_MATH_MS:
+        urls = [program_url, program.catalog_url, *(f"{COLLEGE}/{subject}/" for subject in ("mathematics", "statistics", "physics")),
+                *(f"{BULLETIN}/{subject}/" for subject in (*SUBJECTS, "electrical-engineering", "biomedical-engineering"))]
+        core_rules = []
+    elif not is_engineering:
         urls = [program_url]
         if major in ARTS_PROGRAMS:
             urls.extend(f"{COLLEGE}/{subject}/" for subject in COLLEGE_SUBJECTS)
@@ -502,6 +528,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
     # These section designations belong to different undergraduate schools.
     other_school = {"CC", "GS"} - ({"GS"} if major.startswith("GS-") else {"CC"})
     section_records = [section for section in section_records if section.course_id.split()[1][:2] not in other_school]
+    if major == APPLIED_MATH_MS:
+        section_records = [section for section in section_records if applied_math_ms_section(section)]
     if not section_records:
         raise SourceUnavailable("Columbia Bulletin returned no section records for this term.")
     coverage = (f"Checked all {len(rows):,} Directory listings. Matched {len(section_records):,} section records "
@@ -514,6 +542,8 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
         requirements.extend(mechanical_engineering_rules())
     elif major == APMA_CODE:
         requirements.extend(applied_mathematics_rules())
+    elif major == APPLIED_MATH_MS:
+        requirements.extend(applied_math_ms_rules([*templates.values(), *section_records]))
     elif major in ARTS_PROGRAMS:
         requirements.extend(college_rules(major, [*templates.values(), *section_records],
                                           special_electives=special_electives))
@@ -556,6 +586,9 @@ async def fetch_snapshot(client: httpx.AsyncClient, term: str, major: str, polic
                             *(["Applied Mathematics planning includes named courses and published substitutions. "
                                "Confirm the required APMA E2001 recitation and any adviser-approved choices in Vergil or Stellic."]
                               if major == APMA_CODE else []),
+                            *(["The MS requires APMA E6100 Research Seminar separately from the 30 degree credits. "
+                               "Confirm its registration and any department-approved electives with APAM."]
+                              if major == APPLIED_MATH_MS else []),
                             f"Standard weekly meetings follow the term calendar at {CALENDAR}. Verify section-specific exceptions in Vergil.",
                             *["An additional Bulletin subject page was unavailable." for item in results
                               if isinstance(item, BaseException)],
@@ -696,7 +729,7 @@ class LivePlanner:
 
     async def load_snapshot(self, request):
         term, major = request.term, request.profile.major
-        interest_urls = tuple(sorted({program.catalog_url or program.url for interest in request.profile.interests
+        interest_urls = tuple(sorted({program.catalog_url or program.url for interest in (*request.profile.interests, request.profile.minor or "")
                                       if (program := interest_program(interest))}))
         key = term, major, interest_urls
         with span("skill", "Load term sections and program rules", term=term) as details:

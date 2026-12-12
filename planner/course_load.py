@@ -1,4 +1,8 @@
-"""Published undergraduate load guidance used for planning and evaluation."""
+"""Published Columbia course-load guidance used for planning and evaluation."""
+
+from .major_registry import APPLIED_MATH_MS
+
+ENGINEERING_MASTERS_POLICY = "https://www.engineering.columbia.edu/academics/academic-resources/academic-policies"
 
 ENGINEERING_HANDBOOK = (
     "https://www.engineering.columbia.edu/sites/default/files/2026-08/"
@@ -9,6 +13,19 @@ GS_ENROLLMENT = "https://bulletin.columbia.edu/general-studies/academic-policies
 
 
 def load_guidance(major):
+    if major == APPLIED_MATH_MS:
+        return {
+            "school": "Columbia Engineering",
+            "average_credits": None,
+            "targets": (),
+            "regular_max": 15,
+            "source": ENGINEERING_MASTERS_POLICY,
+            "description": (
+                "Full-time Engineering master’s study typically takes 12–15 credits in a regular term. "
+                "The Applied Mathematics MS includes five core courses, five electives, and the separate "
+                "zero-credit APMA E6100 seminar."
+            ),
+        }
     if major.startswith("SEAS-"):
         return {
             "school": "Columbia Engineering",
@@ -54,6 +71,11 @@ def recommendation_counts(profile):
     college = profile.major.startswith("CC-")
     if profile.course_count is not None:
         return (profile.course_count,)
+    if profile.major == APPLIED_MATH_MS:
+        # The course catalog includes electives with different credit values.
+        count = max(1, int((profile.min_credits + 2) // 3))
+        preferred = max(count, 5) if profile.preferred_workload == "challenging" and profile.max_credits >= 15 else count
+        return tuple(dict.fromkeys((preferred, count, count + 1)))
     if profile.preferred_workload == "challenging":
         return (6,)
     if engineering:
@@ -64,6 +86,8 @@ def recommendation_counts(profile):
 
 
 def minimum_recommended_courses(major):
+    if major == APPLIED_MATH_MS:
+        return None
     return 5 if major.startswith("SEAS-") else 4 if major.startswith("CC-") else None
 
 

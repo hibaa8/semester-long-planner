@@ -7,13 +7,14 @@ from time import monotonic
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+from .major_registry import APPLIED_MATH_MS, MAJORS
 from .tracing import span
 from .course_load import count_courses, load_guidance, minimum_recommended_courses, recommendation_counts
 from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
                          peak_weekly_class_hours, published_coursework, reported_weekly_hours)
 from .preference_evidence import (DIRECT_INTEREST_MATCH, interest_evidence, interest_program, matches_interest,
                                   review_supports_style, same_instructor)
-from .programs import (MODELED_PROGRAMS, CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
+from .programs import (APMA_CODE, MODELED_PROGRAMS, applied_math_ms_section, CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
                        computer_science_subject, completed_course_codes, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
@@ -62,8 +63,8 @@ def eligible_sections(sections, request, *, calendar_exempt=()):
     return [
         section for section in sections
         if section.course_id not in completed and section.status == "open"
-        and (not section.course_id[-4:].isdigit() or int(section.course_id[-4:]) < 5000
-             or section.course_id in preferred)
+        and (applied_math_ms_section(section) if profile.major == APPLIED_MATH_MS else
+             not section.course_id[-4:].isdigit() or int(section.course_id[-4:]) < 5000 or section.course_id in preferred)
         and not section_excluded(section, profile)
         and section.meetings and section.prerequisites is not None
         and (not section.prerequisites or any(set(option) <= completed for option in section.prerequisites))
@@ -258,6 +259,8 @@ class PreferencesAgent:
     def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=(), section_pool=None) -> list[list[Section]]:
         completed = completed_course_codes(request.profile.completed_courses)
         interests = set(request.profile.interests)
+        if request.profile.minor:
+            interests.add(request.profile.minor)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         assigned = requirement_assignment(snapshot.requirements, completed, planned)
         needed = defaultdict(int)
@@ -534,10 +537,11 @@ class SchedulingAgent:
                     if len(candidates) >= max(1, limit // 3):
                         break
 
-            if request.profile.interests:
+            interests = [*request.profile.interests, *([request.profile.minor] if request.profile.minor else [])]
+            if interests:
                 by_interest = [sorted((i for i in all_indices if max(matches_interest(s, interest) for s in groups[i])),
                                       key=lambda i: (-max(matches_interest(s, interest) for s in groups[i]), i))
-                               for interest in request.profile.interests]
+                               for interest in interests]
                 # Give each interest and its strongest cross-department match a chance to anchor a schedule.
                 interest_courses = list(dict.fromkeys(
                     i for rank in range(6) for matches in by_interest for i in matches[rank:rank + 1]))[:16]
@@ -638,6 +642,15 @@ class Validator:
             return ["SECTION_NOT_OFFERED"]
         completed = completed_course_codes(request.profile.completed_courses)
         codes = set()
+        if request.profile.major == APPLIED_MATH_MS:
+            if any(not applied_math_ms_section(section) for section in candidate.sections):
+                codes.add("COURSE_OUTSIDE_PROGRAM")
+            elif snapshot.requirements:
+                finished = requirement_assignment(snapshot.requirements, completed)
+                planned = requirement_assignment(snapshot.requirements, completed,
+                                                 [section.course_id for section in candidate.sections if section.credits])
+                if len(planned) - len(finished) < count_courses(candidate.sections):
+                    codes.add("GRADUATE_REQUIREMENT_SLOTS_FILLED")
         if not candidate.sections or not request.profile.min_credits <= candidate.credits <= request.profile.max_credits:
             codes.add("CREDITS_OUT_OF_RANGE")
         if abs(sum(s.credits for s in candidate.sections) - candidate.credits) > 1e-8:
@@ -930,6 +943,8 @@ class EvaluationAgent:
             interest_fit = sum(sum(sorted((strength for strength in strengths if strength), reverse=True)[:2])
                                for strengths in interest_matches)
             major_count = len(courses & major_courses)
+            minor_match = max((matches_interest(section, request.profile.minor) for section in candidate.sections),
+                              default=0) if request.profile.minor else 0
             concentration = 0
             related_electives = 0
             if ((request.profile.major == "SEAS-CS-BS" and request.profile.year >= 4)
@@ -950,7 +965,7 @@ class EvaluationAgent:
                 -interest_coverage if not snapshot.demo else 0, -direct_interest_coverage if not snapshot.demo else 0,
                 -interest_fit if not snapshot.demo else 0,
                 -levels[2], -(major_count if snapshot.demo else min(major_count, major_focus)), -professors, -major_count,
-                -levels[1], concentration, -related_electives,
+                -minor_match, -levels[1], concentration, -related_electives,
                 unrelated if not snapshot.demo else 0,
             )
             elective_departments = {course.split()[0] for course in courses - major_courses
@@ -1075,6 +1090,22 @@ class PlanningWorkflow:
                 f"credit and course-count limits. {len(valid)} of {len(candidates)} candidates passed. "
                 f"Rejection reasons: {reasons or 'none'}."
             )
+        if valid and not snapshot.demo and not previous and not focus and request.profile.major in MAJORS:
+            major_code = request.profile.major
+            major_courses = major_course_codes(major_code, snapshot.sections, snapshot.requirements)
+            major_courses.update(course for rule in snapshot.requirements if requirement_priority(rule) >= 3
+                                 for course in rule.courses)
+            planned_major_minimum = 2 if major_code == APMA_CODE else 1
+            valid = [candidate for candidate in valid
+                     if len({section.course_id for section in candidate.sections if section.credits}
+                            & major_courses) >= planned_major_minimum]
+            if not valid:
+                return Blocked(
+                    snapshot_id=snapshot.id, search_limited=limited, rejections=rejected,
+                    codes=["MAJOR_FIT_UNAVAILABLE"],
+                    message=f"I couldn’t verify a full schedule with enough coursework for {MAJORS[major_code].name}.",
+                    suggested_change="Check whether more sections are available, or tell me which required courses or electives you can take.",
+                )
         if not valid:
             counts = Counter(code for rejection in rejected for code in rejection.codes)
             suggestion = None
@@ -1086,6 +1117,17 @@ class PlanningWorkflow:
                     if any(not self.validator.errors(c, relaxed, snapshot) for c in candidates):
                         suggestion = f"If flexible, remove the block {block.start.isoformat()} to {block.end.isoformat()}."
                         break
+            if request.profile.major == APPLIED_MATH_MS:
+                options = list(dict.fromkeys(
+                    f"{group[0].course_id} — {group[0].title}" for group in groups
+                ))[:5]
+                advice = ("Individually eligible sections to check in Vergil: " + ", ".join(options) + "."
+                          if options else "Check open APMA sections and ask APAM about prerequisites or approved alternatives.")
+                return Blocked(snapshot_id=snapshot.id, search_limited=limited, rejections=rejected,
+                               codes=["RECOMMENDED_LOAD_UNAVAILABLE", *counts],
+                               message=f"I couldn’t verify a {request.profile.min_credits:g}–{request.profile.max_credits:g} "
+                                       "credit schedule using only classes that count toward Applied Mathematics MS.",
+                               suggested_change=advice)
             if targets:
                 counts_text = " or ".join(map(str, targets))
                 return Blocked(
@@ -1228,10 +1270,17 @@ class PlanningWorkflow:
                 f"This schedule is below the school's {policy['average_credits']:g}-credit average for eight-term "
                 "graduation. Check accumulated credits and remaining requirements when planning future terms."
             )
+        preference_notes = interest_fit_notes(request, snapshot, winner.candidate) if request.profile.interests and not snapshot.demo else []
+        if request.profile.minor and not snapshot.demo:
+            minor = request.profile.minor
+            matches = sorted({s.course_id for s in winner.candidate.sections if matches_interest(s, minor)})
+            if matches:
+                preference_notes.append(f"Related to your {minor} minor: {', '.join(matches)}. Confirm minor credit in Stellic.")
+            else:
+                preference_notes.append(f"No verified course related to your {minor} minor made this schedule.")
         return ScheduleResult(plan_id=uuid4(), snapshot_id=snapshot.id, source_as_of=snapshot.as_of,
                               demo=snapshot.demo, scoring_version=SCORING_VERSION, warnings=warnings, generated_count=len(candidates),
                               validated_count=len(valid), search_limited=limited, recommended=winner,
                               alternatives=alternatives, rejected=rejected, rubric=score_rubric(request.profile),
                               load_guidance=policy["description"] if policy else None, major_fit_note=major_fit_note,
-                              interest_fit_notes=interest_fit_notes(request, snapshot, winner.candidate)
-                              if request.profile.interests and not snapshot.demo else [])
+                              interest_fit_notes=preference_notes)

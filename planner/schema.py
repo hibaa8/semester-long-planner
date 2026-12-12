@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .major_registry import resolve_major
+from .major_registry import APPLIED_MATH_MS, resolve_major
 
 
 class StrictModel(BaseModel):
@@ -38,6 +38,7 @@ WorkloadPreference = Literal["light", "balanced", "challenging"]
 
 class Profile(StrictModel):
     major: Code
+    minor: ShortText | None = None
     year: int = Field(ge=1, le=8)
     completed_courses: list[Code] = Field(max_length=200)
     graduation_term: Code
@@ -78,6 +79,9 @@ class PlanInput(StrictModel):
 class ProfileSettings(StrictModel):
     school: ShortText
     major: ShortText
+    degree_level: Literal["undergraduate", "masters"] | None = None
+    minor: ShortText | None = None
+    graduate_credits_remaining: float | None = Field(default=None, gt=0, le=30)
     term: Annotated[str, Field(pattern=r"^20\d{2}-(spring|summer|fall)$")]
     graduation_term: Annotated[str, Field(pattern=r"^20\d{2}-(spring|summer|fall)$")]
     year: int = Field(ge=1, le=8)
@@ -99,12 +103,22 @@ class ProfileSettings(StrictModel):
         return self
 
     def to_plan_input(self) -> PlanInput | None:
-        code = resolve_major(self.school, self.major)
+        code = resolve_major(self.school, self.major, self.degree_level)
         if code is None:
             return None
+        if code == APPLIED_MATH_MS:
+            cap = min(self.max_credits, 15 if self.year == 1 else 9)
+            if self.graduate_credits_remaining is not None:
+                cap = min(cap, self.graduate_credits_remaining)
+            minimum = min(12, cap)
+        else:
+            cap = min(self.max_credits, 18) if code.startswith(("CC-", "GS-")) else self.max_credits
+            minimum = 12
+        if cap < minimum:
+            return None
         return PlanInput(term=self.term, profile=Profile(
-            major=code, year=self.year, graduation_term=self.graduation_term,
-            min_credits=12, max_credits=min(self.max_credits, 18) if code.startswith(("CC-", "GS-")) else self.max_credits,
+            major=code, minor=self.minor, year=self.year, graduation_term=self.graduation_term,
+            min_credits=minimum, max_credits=cap,
             interests=self.interests,
             preferred_workload=self.preferred_workload,
             preferred_courses=self.preferred_courses or [],
