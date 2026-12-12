@@ -52,6 +52,7 @@ COURSE_SUGGESTIONS = re.compile(
     r"|fit(?:s)? (?:around |with )?(?:my|the)|(?:don['’]t|do not|won['’]t) (?:overlap|conflict))\b"
     r"|\b(?:what(?: are(?: some)?)?|which) (?:other |additional )?(?:(?:cs|computer science|humanities) )?(?:courses?|class(?:es)?|electives?) "
     r"(?:can|could|should) i (?:add|take)\b"
+    r"|\b(?:what|which|any)\b[^.!?]*\balternative\s+(?:(?:cs|computer science)\s+)?(?:courses?|class(?:es)?|electives?)\b"
     r"|\b(?:take|add) (?:another|one more|an additional)\b[^.!?]*\b(?:course|class)\b.*\b(?:suggestions?|recommendations?)\b",
     re.I,
 )
@@ -84,7 +85,7 @@ REPLACEMENT_ADVICE = re.compile(
     r"|\b(?:if i|should i) (?:drop|remove)\b", re.I,
 )
 REPLACEMENT_QUESTION = re.compile(
-    r"\bwhat(?: else)? (?:can|could|should) i (?:take|add)\b"
+    r"\bwhat(?: else)? (?:can|could|should) i (?:take|add|replace)\b"
     r"|\b(?:what|which) (?:class(?:es)?|courses?|electives?)\b[^.!?]*\breplac(?:e|ing)\b", re.I,
 )
 BUSINESS_COURSE_BROWSE = re.compile(
@@ -123,7 +124,7 @@ CS_REPLACEMENT = re.compile(
     r"|\b(?:class(?:es)?|courses?|electives?) (?:in|from) (?:cs|computer science)\b", re.I,
 )
 CS_COURSE_QUESTION = re.compile(
-    r"\b(?:what|which|any|are there|show me|list|suggest|recommend)\b"
+    r"\b(?:what(?:['’]?s)?|which|any|are there|show me|list|suggest|recommend)\b"
     r"(?![^.!?]*\b(?:should|could|can) i (?:drop|remove|withdraw)\b)[^.!?]*"
     r"\b(?:(?:cs|computer science) (?:class(?:es)?|courses?|electives?)"
     r"|(?:class(?:es)?|courses?|electives?|add|take)\b[^.!?]*\b(?:in|from) (?:cs|computer science))\b", re.I,

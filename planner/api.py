@@ -633,6 +633,16 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
 
         return await run_in_threadpool(cloud_operation, load)
 
+    async def current_profile_inputs(user, previous=None):
+        saved = await read_profile(user)
+        latest = saved.to_plan_input() if saved else None
+        if latest is None or previous is None:
+            return latest or previous
+        fields = {"major", "year", "graduation_term", "max_credits", "interests", "completed_courses",
+                  "preferred_workload", "preferred_courses", "preferred_instructors", "earliest_start", "latest_end"}
+        updates = latest.profile.model_dump(include=fields)
+        return previous.model_copy(update={"profile": previous.profile.model_copy(update=updates)})
+
     @api.put("/v1/profile", response_model_exclude_none=True)
     async def save_profile(body: ProfileSettings, user: Student) -> ProfileSettings:
         def save():
@@ -1198,8 +1208,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
     async def suggest_courses(user, query, topic, *, replacement=False):
         record = selected_plan_for(user)
         selected = record.view() if record else await selected_plan(Response(), user)
-        saved = await read_profile(user) if record is None else None
-        inputs = record.inputs if record else saved.to_plan_input() if saved else None
+        inputs = await current_profile_inputs(user, record.inputs if record else None)
         if inputs is None:
             return Message(message="Save your planning profile so I can check which Columbia courses match your completed courses and availability.")
         term = requested_term(query) or inputs.term
@@ -1548,7 +1557,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
         library_lookup = inputs is None and library_hours_question(query)
         drafting_requested = bool(inputs is None and EMAIL_DRAFT.search(query))
         policy_lookup = (policy_query(body.message, conversation.last_policy)
-                         if inputs is None and not (drafting_requested or export_requested or compound_drop) else None)
+                         if inputs is None and not (drafting_requested or export_requested or compound_drop or replacing_for_advice) else None)
         registration_requested = bool(inputs is None and not (drafting_requested or export_requested)
                                       and not (new_schedule or suggesting_courses or policy_lookup) and REGISTRATION_QUESTION.search(query))
         viewing_saved = bool(inputs is None and SAVED_SCHEDULE.search(query) and not FRESH_PLAN.search(query))
@@ -1675,8 +1684,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             outcome = await library_hours_answer(query, today=local_date)
         elif browsing_business and not drafting_requested and intent and intent.action != "unsupported":
             active = selected_plan_for(user)
-            saved = await read_profile(user) if active is None else None
-            profile = active.inputs if active else saved.to_plan_input() if saved else None
+            profile = await current_profile_inputs(user, active.inputs if active else None)
             with span("agent", "Academic Research Agent"):
                 outcome = research.business_courses(profile, active.selected if active else None,
                                                     active.snapshot if active else snapshot, requested)
@@ -1763,7 +1771,8 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                     "Checked the current plan and earlier candidates before scheduling again. "
                     "Kept the existing profile and applied the requested changes."
                 )
-            profile_data = recent.inputs.profile.model_dump()
+            latest_inputs = await current_profile_inputs(user, recent.inputs)
+            profile_data = latest_inputs.profile.model_dump()
             if updates.get("preferred_workload") and count is None:
                 profile_data["course_count"] = None
             for included, excluded, normalize in (
@@ -1886,10 +1895,7 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
             elif intent.action == "research":
                 with span("tool", "Read academic research context") as details:
                     research_plan = (recent.selected or recent.result) if recent else None
-                    research_profile = recent.inputs if recent else conversation.profile
-                    if research_profile is None:
-                        saved = await read_profile(user)
-                        research_profile = saved.to_plan_input() if saved else None
+                    research_profile = await current_profile_inputs(user, recent.inputs if recent else conversation.profile)
                     research_snapshot = recent.snapshot if recent else snapshot
                     details["has_schedule_context"] = research_plan is not None
                 if reviewing_professor or (research_plan and COURSE_WORKLOAD_QUESTION.search(query)
@@ -1920,15 +1926,11 @@ def create_app(snapshot: TermSnapshot | None = None, router: ChatRouter | None =
                         context_plan = (recent if about_proposal else active) or recent
                         current_plan = (context_plan.selected or context_plan.result) if context_plan else None
                         course_snapshot = context_plan.snapshot if context_plan else snapshot
-                        current_profile = context_plan.inputs if context_plan else conversation.profile
+                        current_profile = await current_profile_inputs(
+                            user, context_plan.inputs if context_plan else conversation.profile,
+                        )
                         if current_plan is None and cloud_students and catalog:
                             current_plan = await run_in_threadpool(cloud_operation, catalog.latest_selected_schedule, user)
-                            if current_plan and current_profile is None:
-                                saved = await read_profile(user)
-                                current_profile = saved.to_plan_input() if saved else None
-                        if current_profile is None and not current_plan:
-                            saved = await read_profile(user)
-                            current_profile = saved.to_plan_input() if saved else None
                         details.update(has_schedule_context=current_plan is not None, semester_items=len(events))
                     with span("skill", "Give grounded semester guidance") as details:
                         outcome = (None if drafting_requested or (

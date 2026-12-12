@@ -12,15 +12,15 @@ from .course_load import count_courses, load_guidance, minimum_recommended_cours
 from .coursework import (COURSE_LEVEL_GUIDE, assess_workload, course_level, estimated_workload_fit,
                          peak_weekly_class_hours, published_coursework, reported_weekly_hours)
 from .preference_evidence import interest_evidence, matches_interest, review_supports_style, same_instructor
-from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, major_course_codes,
-                       computer_science_subject, needs_college_seminar_permission, requirement_priority, sequence_courses)
+from .programs import (CORE_PREREQUISITES, CS_BA_EQUIVALENTS, CS_EQUIVALENTS, COURSE_ALIASES, major_course_codes,
+                       computer_science_subject, completed_course_codes, needs_college_seminar_permission, requirement_priority, sequence_courses)
 from .schema import (
     Blocked, Candidate, Citation, PlanInput, Rejection, ReviewContext, ScheduleResult,
     ScoredCandidate, Section, TermSnapshot,
 )
 
 NEW_YORK = ZoneInfo("America/New_York")
-SCORING_VERSION = "columbia-rubric-v16"
+SCORING_VERSION = "columbia-rubric-v17"
 QUANTITATIVE_DEPARTMENTS = {"MATH", "STAT", "APMA"}
 CS_RELATED_DEPARTMENTS = {"ELEN", "ENGI", "IEOR", "ORCA", "ORCS", "APMA", "MATH", "STAT"}
 
@@ -56,7 +56,7 @@ def section_excluded(section, profile):
 
 def eligible_sections(sections, request, *, calendar_exempt=()):
     profile = request.profile
-    completed = {" ".join(code.upper().split()) for code in profile.completed_courses}
+    completed = completed_course_codes(profile.completed_courses)
     preferred = {" ".join(code.upper().split()) for code in profile.preferred_courses}
     return [
         section for section in sections
@@ -156,6 +156,14 @@ def _assign_requirements(requirements, completed, planned):
         for slot in range(rule.count):
             for course in rule.courses:
                 choices[course].append((rule_index, slot))
+    for aliases in COURSE_ALIASES:
+        slots = sorted({slot for code in aliases for slot in choices[code]})
+        for code in aliases:
+            choices[code] = slots
+    completed = set(completed)
+    for aliases in COURSE_ALIASES:
+        duplicates = sorted(completed & aliases)
+        completed.difference_update(duplicates[1:])
     assignment = {}
     ids = [rule.source.id for rule in requirements]
     restrictions = (CS_EQUIVALENTS if any(key.startswith("seas-cs-") for key in ids) else
@@ -210,7 +218,7 @@ def course_requirement_priorities(requirements, completed, courses):
 
 class PreferencesAgent:
     def order(self, request: PlanInput, snapshot: TermSnapshot, *, planned=(), section_pool=None) -> list[list[Section]]:
-        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        completed = completed_course_codes(request.profile.completed_courses)
         interests = set(request.profile.interests)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         assigned = requirement_assignment(snapshot.requirements, completed, planned)
@@ -286,7 +294,7 @@ class SchedulingAgent:
         """Generate bounded hypotheses. The independent validator decides validity."""
         start = monotonic()
         examined = 0
-        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        completed = completed_course_codes(request.profile.completed_courses)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         alternatives = defaultdict(set)
         for choices in automatic_alternatives(request.profile.major, requirements):
@@ -488,9 +496,9 @@ class SchedulingAgent:
                     if len(candidates) >= max(1, limit // 3):
                         break
 
-            if request.profile.interests and not focus and not previous:
-                by_interest = [sorted((i for i in all_indices if matches_interest(groups[i][0], interest)),
-                                      key=lambda i: (-matches_interest(groups[i][0], interest), i))
+            if request.profile.interests:
+                by_interest = [sorted((i for i in all_indices if max(matches_interest(s, interest) for s in groups[i])),
+                                      key=lambda i: (-max(matches_interest(s, interest) for s in groups[i]), i))
                                for interest in request.profile.interests]
                 # Give each interest and its strongest cross-department match a chance to anchor a schedule.
                 interest_courses = list(dict.fromkeys(
@@ -502,7 +510,10 @@ class SchedulingAgent:
                     for indices in pools:
                         stop_at = min(limit, len(candidates) + (4 if len(pools) == 1 else 2))
                         phase = (examined + 2_000, monotonic() + .06)
-                        for candidate in proposals(target, indices, phase, anchors=interest_courses):
+                        # Search with other interest matches near the anchor so a single
+                        # recommendation can cover several interests.
+                        pool = tuple(dict.fromkeys((*interest_courses, *indices)))
+                        for candidate in proposals(target, pool, phase, anchors=interest_courses):
                             mix = frozenset(s.course_id for s in candidate.sections)
                             if mix not in mixes:
                                 candidates[candidate.id] = candidate
@@ -587,7 +598,7 @@ class Validator:
         canonical = {section.id: section for section in snapshot.sections}
         if any(canonical.get(s.id) != s or s.status != "open" for s in candidate.sections):
             return ["SECTION_NOT_OFFERED"]
-        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        completed = completed_course_codes(request.profile.completed_courses)
         codes = set()
         if not candidate.sections or not request.profile.min_credits <= candidate.credits <= request.profile.max_credits:
             codes.add("CREDITS_OUT_OF_RANGE")
@@ -680,7 +691,7 @@ def score_rubric(profile):
 
 class EvaluationAgent:
     def score(self, candidate, evidence, request, snapshot):
-        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        completed = completed_course_codes(request.profile.completed_courses)
         courses = {s.course_id for s in candidate.sections}
         interests = {x.casefold() for x in request.profile.interests}
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
@@ -851,7 +862,7 @@ class EvaluationAgent:
         missing = {candidate.id: len(focus.missing(candidate, contexts[candidate.id])) if focus else 0
                    for candidate in valid}
         sequence = sequence_courses(request.profile, snapshot.requirements, request.term)
-        completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+        completed = completed_course_codes(request.profile.completed_courses)
         major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
         preferred = {" ".join(code.upper().split()) for code in request.profile.preferred_courses}
         major_focus = 3 if (request.profile.major in {"SEAS-MECE-BS", "SEAS-EEE-BS"} or (
@@ -874,10 +885,11 @@ class EvaluationAgent:
                 and not any(same_instructor(section.instructor, name) for name in request.profile.preferred_instructors)
                 for section in candidate.sections
             )
-            interest_coverage = sum(max((matches_interest(section, interest) for section in candidate.sections
-                                         if section.credits), default=0) for interest in request.profile.interests)
-            interest_fit = sum(max((matches_interest(section, interest) for interest in request.profile.interests), default=0)
-                               for section in candidate.sections if section.credits)
+            interest_matches = [tuple(matches_interest(section, interest) for section in candidate.sections
+                                      if section.credits) for interest in request.profile.interests]
+            interest_coverage = sum(any(strengths) for strengths in interest_matches)
+            interest_fit = sum(sum(sorted((strength for strength in strengths if strength), reverse=True)[:2])
+                               for strengths in interest_matches)
             major_count = len(courses & major_courses)
             concentration = 0
             related_electives = 0
@@ -895,9 +907,9 @@ class EvaluationAgent:
                 ) - 2)
             progress_tier = (
                 -sum(course in sequence and priority >= (3 if snapshot.demo else 2) for course, priority in credited.items()),
-                -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3], -levels[2],
-                -(major_count if snapshot.demo else min(major_count, major_focus)), -professors,
-                -interest_coverage if not snapshot.demo else 0, -interest_fit if not snapshot.demo else 0, -major_count,
+                -levels[4], -len(courses & preferred), -professors if snapshot.demo else 0, -levels[3],
+                -interest_coverage if not snapshot.demo else 0, -interest_fit if not snapshot.demo else 0,
+                -levels[2], -(major_count if snapshot.demo else min(major_count, major_focus)), -professors, -major_count,
                 -levels[1], concentration, -related_electives,
                 unrelated if not snapshot.demo else 0,
             )
@@ -1127,7 +1139,7 @@ class PlanningWorkflow:
         major_fit_note = None
         if not snapshot.demo and snapshot.requirements:
             major_courses = major_course_codes(request.profile.major, snapshot.sections, snapshot.requirements)
-            completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+            completed = completed_course_codes(request.profile.completed_courses)
             courses = {section.course_id for section in winner.candidate.sections if section.credits}
             credited = course_requirement_priorities(snapshot.requirements, completed, courses)
             related = (courses & major_courses) | {course for course, priority in credited.items() if priority >= 3}
@@ -1142,7 +1154,7 @@ class PlanningWorkflow:
         if snapshot.requirements and not any(
             priorities.get(source.id, 0) >= 3 for source in winner.citations
         ):
-            completed = {" ".join(code.upper().split()) for code in request.profile.completed_courses}
+            completed = completed_course_codes(request.profile.completed_courses)
             major_rules = [rule for rule in snapshot.requirements if priorities[rule.source.id] >= 3]
             assigned = requirement_assignment(major_rules, completed)
             outstanding = {

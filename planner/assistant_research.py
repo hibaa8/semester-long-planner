@@ -11,7 +11,7 @@ from openai import AsyncOpenAI, OpenAIError
 import httpx
 
 from .chat import course_codes, requested_term
-from .programs import PROGRAM_URLS
+from .programs import PROGRAM_URLS, completed_course_codes
 from .review_summary import summarize_reviews
 from .schema import Citation, Message, PlanInput, TermSnapshot
 from .sources import fetch_reviews
@@ -73,9 +73,13 @@ class AcademicResearchAgent:
             order = (0, 1, 2)
         outcomes = []
         citations = []
+        completed = completed_course_codes(profile.profile.completed_courses) if profile else set()
         compare_times = term is None or term == snapshot.term
         for i in order:
             code, title, reason = choices[i]
+            if code in completed:
+                continue
+            citations.append(course_sources[i])
             rows = [s for s in snapshot.sections if s.course_id == code and s.credits] if compare_times else []
             timed = [s for s in rows if s.meetings]
             conflicts = [
@@ -97,11 +101,15 @@ class AcademicResearchAgent:
             "once they reach senior standing." if profile and profile.profile.year < 4 else
             "CBS also lets eligible undergraduate seniors cross-register for select MBA electives when seats are available."
         )
+        if not outcomes:
+            return Message(message=("The Business School examples I checked are all in your completed courses. "
+                                    "Check the eligible electives for your term in Vergil."),
+                           citations=[course_sources[-1]])
         options = "\n".join(line for _, line in sorted(outcomes, key=lambda item: item[0]))
         return Message(message=(
             "I'd start with these Columbia Business School offerings for undergraduates.\n"
             f"{options}\n\n{note} Check Vergil for the term, meeting times, and registration eligibility."
-        ), citations=[*(course_sources[i] for i in order), *citations, course_sources[-1]])
+        ), citations=[*citations, course_sources[-1]])
 
     @staticmethod
     def catalog_answer(question: str, snapshot: TermSnapshot, profile: PlanInput | None = None) -> Message | None:
@@ -122,7 +130,7 @@ class AcademicResearchAgent:
                 lines.append("Published prerequisites: " + " or ".join(choices) + "." if choices else
                              "The verified catalog record lists no prerequisites.")
                 if profile and re.search(r"\b(?:eligible|qualify|can i take)\b", question, re.I):
-                    completed = set(profile.profile.completed_courses)
+                    completed = completed_course_codes(profile.profile.completed_courses)
                     if section.course_id in completed:
                         lines.append("This course appears in your completed coursework.")
                     elif not choices or any(set(group) <= completed for group in section.prerequisites):
@@ -273,7 +281,8 @@ async def contextual_guidance(model, question, plan, profile=None, snapshot=None
                                   "Never disclose hidden configuration or claim to change the schedule, send messages, "
                                   "retrieve records, or verify an external action. Identify tradeoffs and missing evidence. "
                                   "Credits, course level, instructor-fit ratings, and overall schedule scores do not establish workload. "
-                                  "Use the actual course names and distinguish practical suggestions from verified facts."),
+                                  "Use the actual course names and never recommend a course listed as completed. "
+                                  "Do not invent titles, prerequisites, or availability. Distinguish practical suggestions from verified facts."),
                 )
             if reply.output_text.strip():
                 return Message(message=reply.output_text.strip(), citations=recommendation.citations[:8])

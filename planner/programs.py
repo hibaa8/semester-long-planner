@@ -1,5 +1,7 @@
 """Source URLs and verified requirement rules for supported Columbia programs."""
 
+import re
+
 from .schema import Citation, Requirement
 
 COLLEGE = "https://bulletin.columbia.edu/columbia-college/departments-instruction"
@@ -53,6 +55,25 @@ CS_BA_EQUIVALENTS = (
     {"COMS W4771", "COMS W4721"},
 )
 CS_DEPARTMENTS = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
+
+
+# Columbia Engineering lists COMS W4231 and CSOR W4231 as the same course.
+# https://bulletin.engineering.columbia.edu/files/seasbulletin/bulletin_06_07.pdf#page=122
+COURSE_ALIASES = (frozenset({"COMS W4231", "CSOR W4231"}),)
+
+
+def completed_course_codes(codes):
+    normalized = set()
+    for code in codes:
+        text = " ".join(code.upper().split())
+        match = re.fullmatch(r"([A-Z]{2,5})\s+([A-Z]{1,2})\s*(\d{4})", text) or re.fullmatch(
+            r"([A-Z]{2,5}?)(UN|GU|BC|CC|GS|[A-Z])\s*(\d{4})", text,
+        )
+        normalized.add(f"{match[1]} {match[2]}{match[3]}" if match else text)
+    for aliases in COURSE_ALIASES:
+        if normalized & aliases:
+            normalized.update(aliases)
+    return normalized
 
 
 def computer_science_subject(subject):
