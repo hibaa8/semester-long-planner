@@ -106,6 +106,23 @@ class Sources(unittest.TestCase):
                 for course in completed:
                     self.assertFalse(any(set(option) <= set(completed) - {course} for option in options))
 
+    def test_astronomy_checks_required_preparation_without_requiring_a_suggested_lab(self):
+        block = BeautifulSoup(
+            '<div><span class="prereq">Prerequisites: Recommended preparation: high school algebra.</span>'
+            '<span class="coreq">Corequisites: Suggested parallel laboratory course: ASTR C1904.</span></div>',
+            "html.parser",
+        ).div
+        self.assertEqual(prerequisites(block, "ASTR BC1754"), [])
+        block.select_one(".coreq").string = "Corequisites: ASTR UN1904."
+        self.assertIsNone(prerequisites(block, "ASTR BC1754"))
+        block = BeautifulSoup(
+            '<div><span class="prereq">Prerequisites: One year of calculus-based physics.</span></div>', "html.parser",
+        ).div
+        options = prerequisites(block, "ASTR UN3105")
+        self.assertIn(["PHYS UN1401", "PHYS UN1402"], options)
+        self.assertIn(["PHYS UN1601", "PHYS UN1602"], options)
+        self.assertFalse(any(set(option) <= {"PHYS UN1401", "PHYS UN1602"} for option in options))
+
     def test_lecture_description_in_sibling_can_verify_intro_has_no_prerequisites(self):
         html = course(4, "M").replace("<p class=\"courseblockdesc\">An introductory course.</p>",
                                      '<p class="courseblockdesc"></p>'

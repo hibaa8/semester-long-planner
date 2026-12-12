@@ -113,6 +113,66 @@ class GraduatePlanning(unittest.TestCase):
         self.assertIn("AHIS UN2405", codes)
         self.assertNotIn("PSYC UN2235", codes)
 
+    def test_saved_minor_and_interest_fill_available_slots_in_a_fresh_plan(self):
+        base = demo_snapshot()
+        required = ("COMS W3157", "CSEE W3827", "CSOR W4231")
+        offerings = self.offerings(base, [
+            (required[0], "Advanced Programming", 3),
+            (required[1], "Fundamentals of Computer Systems", 3),
+            (required[2], "Analysis of Algorithms", 3),
+            ("IEOR E4511", "Industry Projects in Analytics and Operations Research", 3),
+            ("IEOR E4998", "Technology Innovation and Entrepreneurship", 3),
+            ("ASTR BC1754", "Stars, Galaxies, and Cosmology", 3),
+            ("POLS GU4280", "Rationalizing the World", 4),
+            ("POLS UN2601", "International Politics", 4),
+        ])
+        requirements = [
+            Requirement(source=Citation(id=f"seas-cs-core-{index}", kind="requirement", title=code),
+                        courses=[code], count=1)
+            for index, code in enumerate(required)
+        ]
+        requirements.append(Requirement(
+            source=Citation(id="seas-cs-technical-electives", kind="requirement", title="General technical electives"),
+            courses=["IEOR E4511", "IEOR E4998"], count=2,
+        ))
+        snapshot = base.model_copy(update={"demo": False, "sections": offerings,
+                                          "requirements": requirements, "reviews": []})
+        app = create_app(snapshot=snapshot, router=ChatRouter(model=""))
+        self.addCleanup(app.state.store.close)
+        owner = uuid4()
+        app.dependency_overrides[identity] = lambda: owner
+        profile = self.profile(major="CS", degree_level="undergraduate", year=4,
+                               completed_course_codes=["COMS W3134", "POLS UN2601"])
+        with TestClient(app) as client:
+            saved = client.put("/v1/profile", json=profile.model_dump(mode="json"))
+            self.assertEqual(saved.status_code, 200, saved.text)
+            original = client.post("/v1/chat/messages", json={
+                "message": "Plan my schedule", "client_message_id": str(uuid4()),
+            }).json()
+            first = {section["course_id"] for section in original["result"]["recommended"]["candidate"]["sections"]}
+            self.assertEqual(first, {*required, "IEOR E4511", "IEOR E4998"})
+            profile = profile.model_copy(update={"interests": ["astronomy"], "minor": "Political Science"})
+            saved = client.put("/v1/profile", json=profile.model_dump(mode="json"))
+            self.assertEqual(saved.status_code, 200, saved.text)
+            revised = client.post("/v1/chat/messages", json={
+                "message": "Plan my schedule", "client_message_id": str(uuid4()),
+                "conversation_id": original["conversation_id"],
+            }).json()["result"]
+        self.assertEqual(revised["type"], "schedule_result", revised)
+        self.assertEqual({section["course_id"] for section in revised["recommended"]["candidate"]["sections"]},
+                         {*required, "ASTR BC1754", "POLS GU4280"})
+
+        # Once all five slots advance required coursework, show the preference matches in alternatives.
+        for code in ("IEOR E4511", "IEOR E4998"):
+            requirements.insert(0, Requirement(
+                source=Citation(id=f"seas-cs-required-{code}", kind="requirement", title=code), courses=[code], count=1,
+            ))
+        snapshot = snapshot.model_copy(update={"requirements": requirements})
+        result = PlanningWorkflow().run(profile.to_plan_input(), snapshot)
+        self.assertEqual({section.course_id for section in result.recommended.candidate.sections}, first)
+        self.assertTrue(any("Other valid schedules include ASTR BC1754" in note for note in result.interest_fit_notes))
+        self.assertTrue(any("Other valid schedules include POLS GU4280" in note for note in result.interest_fit_notes))
+
     def test_applied_math_uses_technical_options_when_few_direct_courses_fit(self):
         base = demo_snapshot()
         offerings = self.offerings(base, [

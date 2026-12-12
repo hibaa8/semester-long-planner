@@ -21,7 +21,7 @@ from .preference_evidence import TEACHING_STYLES, catalog_search_terms, interest
 from .programs import (
     APMA_CODE, ARTS_PROGRAMS, COLLEGE, COLLEGE_SUBJECTS, CORE, CORE_COURSES, CS_DEPARTMENTS,
     CS_PROGRAM, ENGINEERING, ENGINEERING_CORE, GS, MODELED_PROGRAMS, PROGRAM_URLS,
-    PSYCHOLOGY_SPECIAL_ELECTIVE, applied_math_ms_rules, applied_math_ms_section, applied_mathematics_rules,
+    PSYCHOLOGY_SPECIAL_ELECTIVE, SEAS_CS_SCIENCE, applied_math_ms_rules, applied_math_ms_section, applied_mathematics_rules,
     college_core_rules, college_rules,
     computer_science_subject, engineering_core_rules, engineering_cs_science_rules, environmental_engineering_rules,
     expand_college_science, gs_core_rules, mechanical_engineering_rules,
@@ -83,7 +83,12 @@ def core_list_rules(html, url, term):
 
 
 def prerequisites(block, code):
-    if block.select_one(".coreq"):
+    if corequisite := block.select_one(".coreq"):
+        prerequisite = block.select_one(".prereq")
+        if (code == "ASTR BC1754" and prerequisite
+                and "recommended preparation" in prerequisite.get_text(" ", strip=True).casefold()
+                and "suggested parallel laboratory" in corequisite.get_text(" ", strip=True).casefold()):
+            return []
         return None
     if code == "COMS W4721":
         # DSI's course description requires linear algebra plus probability/statistics.
@@ -125,6 +130,9 @@ def prerequisites(block, code):
             return []
         else:
             return None
+    if code == "ASTR UN3105" and "one year of calculus-based physics" in sentence.casefold():
+        # The introductory two-semester Engineering sequences satisfy the published preparation.
+        return [list(pair) for pair in zip(SEAS_CS_SCIENCE[0][1], SEAS_CS_SCIENCE[1][1])]
     if code in {"COMS W3203", "CSEE W3827"} and "introductory" in sentence.lower() and "programming" in sentence.lower():
         # Sufficient known courses, rather than a claim that other introductions do not qualify.
         return [["COMS W1004"], ["COMS W1007"], ["ENGI E1006"]]

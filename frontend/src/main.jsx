@@ -370,6 +370,7 @@ const IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp,.png,.jpeg,.jpg,.webp';
 
 function Profile({ pending, mode, planningTerms, uploadConfig }) {
   const [form, setForm] = useState(defaults);
+  const [savedPreferences, setSavedPreferences] = useState({ interests: '', minor: '' });
   const [courses, setCourses] = useState([]);
   const [manualCodes, setManualCodes] = useState('');
   const [notice, setNotice] = useState('');
@@ -395,6 +396,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       ? 'masters' : 'undergraduate');
     setForm({ ...defaults, ...fields, degree_level: degreeLevel, interests: interests.join(', '),
       preferred_courses: preferred_courses?.join(', ') || '', preferred_instructors: preferred_instructors?.join(', ') || '' });
+    setSavedPreferences({ interests: interests.join(', '), minor: fields.minor || '' });
     setCourses(completed_course_codes.map(code => ({ code, selected: true })));
   }
 
@@ -525,6 +527,7 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
         preferred_workload: form.preferred_workload || null,
         completed_course_codes: updatedCourses.filter(course => course.selected).map(course => course.code.trim()).filter(Boolean),
       }, { method: 'PUT' });
+      setSavedPreferences({ interests: form.interests, minor: form.minor });
       setCourses(updatedCourses);
       setManualCodes('');
       setLoadError('');
@@ -553,7 +556,10 @@ function Profile({ pending, mode, planningTerms, uploadConfig }) {
       {form.degree_level === 'masters' && field('graduate_credits_remaining', 'MS credits remaining (optional)', {
         type: 'number', min: 1, max: 30, step: 0.5,
       })}
-      <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}</div>
+      <div className="wide">{field('interests', 'Interests', { placeholder: 'AI, machine learning' })}
+        {(form.interests !== savedPreferences.interests || form.minor !== savedPreferences.minor) &&
+          <p className="muted" role="status">Save your profile to use these changes in new schedules.</p>}
+      </div>
       {select('preferred_workload', 'Preferred workload', [['', 'No preference'], ...Object.entries(workloadOptions)])}
       <details className="notes wide">
         <summary>Course and time preferences</summary>

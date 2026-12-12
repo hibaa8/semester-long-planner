@@ -62,7 +62,10 @@ CS_DEPARTMENTS = {"COMS", "CSEE", "CSOR", "CSBM", "CSME", "CSCI"}
 
 # Columbia Engineering lists COMS W4231 and CSOR W4231 as the same course.
 # https://bulletin.engineering.columbia.edu/files/seasbulletin/bulletin_06_07.pdf#page=122
-COURSE_ALIASES = (frozenset({"COMS W4231", "CSOR W4231"}),)
+COURSE_ALIASES = (
+    frozenset({"COMS W4231", "CSOR W4231"}),
+    frozenset({"ASTR BC1754", "ASTR UN1404"}),  # Barnard's catalog prohibits credit for both.
+)
 
 
 def completed_course_codes(codes):
